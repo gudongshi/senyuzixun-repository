@@ -7700,7 +7700,14 @@ async function extractDocumentText(doc) {
             }
           ));
 
-          const pageOcrText = response.data?.output?.choices?.[0]?.message?.content || '';
+          const rawContent = response.data?.output?.choices?.[0]?.message?.content;
+          // v17.1.10: qwen4-max 多模态响应 content 可能是数组 [{text:"..."}]
+          let pageOcrText = '';
+          if (typeof rawContent === 'string') {
+            pageOcrText = rawContent;
+          } else if (Array.isArray(rawContent)) {
+            pageOcrText = rawContent.map(c => c.text || '').join('');
+          }
           console.log(`📄 [PDF-OCR兜底] 第${i}页 OCR: ${pageOcrText.length} 字符`);
           ocrParts.push(pageOcrText);
         } catch (pageErr) {
