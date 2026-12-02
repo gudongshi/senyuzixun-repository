@@ -14,16 +14,128 @@
       </head>
   <body>
     <div id="root"></div>
-    <!-- ⚠️ 清除所有旧 PWA Service Worker（解决旧缓存干扰） -->
-    <script>
-      if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.getRegistrations().then(function(registrations) {
-          for (var i = 0; i < registrations.length; i++) {
-            registrations[i].unregister();
-            console.log('🧹 [SW] 已注销旧 Service Worker:', registrations[i].scope);
-          }
-        });
+    <!-- 🔄 缓存自清理模块：每次页面加载时清除所有旧 SW 和 Cache Storage -->
+    <style>
+      /* Toast 提示样式（内联，避免加载 CSS 文件时的缓存问题） */
+      .__senyu_update_toast {
+        position: fixed;
+        right: 24px;
+        bottom: 24px;
+        z-index: 99999;
+        max-width: 360px;
+        padding: 14px 20px;
+        background: #1a1a2e;
+        color: #e0e0e0;
+        border-radius: 10px;
+        box-shadow: 0 8px 32px rgba(0,0,0,0.35);
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+        font-size: 14px;
+        line-height: 1.6;
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+        animation: __senyu_slideUp 0.35s ease-out;
       }
+      .__senyu_update_toast .__icon { font-size: 18px; flex-shrink: 0; margin-top: 1px; }
+      .__senyu_update_toast .__body { flex: 1; min-width: 0; }
+      .__senyu_update_toast .__title { font-weight: 600; color: #fff; margin-bottom: 2px; }
+      .__senyu_update_toast .__hint { color: #94a3b8; font-size: 12px; margin-top: 4px; }
+      .__senyu_update_toast .__close {
+        flex-shrink: 0;
+        background: none;
+        border: none;
+        color: #64748b;
+        cursor: pointer;
+        font-size: 16px;
+        padding: 0 2px;
+        line-height: 1;
+      }
+      .__senyu_update_toast .__close:hover { color: #fff; }
+      @keyframes __senyu_slideUp {
+        from { opacity: 0; transform: translateY(16px); }
+        to   { opacity: 1; transform: translateY(0); }
+      }
+    </style>
+    <script>
+      (function() {
+        var CLEANUP_KEY = '__senyu_sw_cleanup_v3';
+        var BUILD_VERSION = '1'; // ★ 发版时递增此数字，触发一次 Toast 提示
+
+        function showUpdateToast() {
+          // 避免重复弹出
+          if (document.querySelector('.__senyu_update_toast')) return;
+
+          var toast = document.createElement('div');
+          toast.className = '__senyu_update_toast';
+          toast.innerHTML =
+            '<span class="__icon">🔔</span>' +
+            '<div class="__body">' +
+              '<div class="__title">系统已更新</div>' +
+              '<div>检测到新版本，页面缓存已自动清理。</div>' +
+              '<div class="__hint">请按 <kbd style="background:#334155;padding:1px 6px;border-radius:3px;">Ctrl+F5</kbd> 强制刷新以获取最新内容</div>' +
+            '</div>' +
+            '<button class="__close" title="关闭">✕</button>';
+
+          document.body.appendChild(toast);
+
+          // 点击关闭按钮移除
+          toast.querySelector('.__close').addEventListener('click', function() {
+            toast.style.opacity = '0';
+            toast.style.transition = 'opacity 0.2s';
+            setTimeout(function() { if (toast.parentNode) toast.parentNode.removeChild(toast); }, 200);
+          });
+
+          // 15 秒后自动消失
+          setTimeout(function() {
+            if (toast.parentNode) {
+              toast.style.opacity = '0';
+              toast.style.transition = 'opacity 0.3s';
+              setTimeout(function() { if (toast.parentNode) toast.parentNode.removeChild(toast); }, 300);
+            }
+          }, 15000);
+        }
+
+        if ('serviceWorker' in navigator) {
+          // 步骤 1：注销所有旧的 Service Worker
+          navigator.serviceWorker.getRegistrations().then(function(registrations) {
+            var unregisterPromises = [];
+            for (var i = 0; i < registrations.length; i++) {
+              unregisterPromises.push(registrations[i].unregister());
+              console.log('🧹 [SW清理] 已注销旧 Service Worker:', registrations[i].scope);
+            }
+            return Promise.all(unregisterPromises);
+          }).then(function() {
+            // 步骤 2：清空所有 Cache Storage（PWA 遗留的预缓存）
+            if ('caches' in window) {
+              return caches.keys().then(function(keys) {
+                var deletePromises = [];
+                for (var i = 0; i < keys.length; i++) {
+                  deletePromises.push(caches.delete(keys[i]));
+                  console.log('🧹 [缓存清理] 已删除 CacheStorage:', keys[i]);
+                }
+                return Promise.all(deletePromises);
+              });
+            }
+          }).then(function() {
+            // 步骤 3：如果是首次清理（版本号变化），弹出 Toast 提示
+            var lastCleanup = localStorage.getItem(CLEANUP_KEY);
+            if (lastCleanup !== BUILD_VERSION) {
+              localStorage.setItem(CLEANUP_KEY, BUILD_VERSION);
+              console.log('🔔 [缓存清理] 检测到新版本，弹出更新提示');
+              // 等 DOM 就绪后再弹 Toast
+              if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', showUpdateToast);
+              } else {
+                showUpdateToast();
+              }
+            } else {
+              console.log('✅ [缓存清理] 缓存已是最新版本');
+            }
+          }).catch(function(err) {
+            console.warn('⚠️ [缓存清理] 清理过程出现异常（不影响正常使用）:', err);
+          });
+        }
+      })();
     </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>

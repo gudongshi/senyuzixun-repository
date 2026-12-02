@@ -1,13 +1,13 @@
 ﻿import { useState, type ReactNode } from 'react';
 import {
   LayoutDashboard, ClipboardList, ShieldCheck, Globe, Settings,
-  Menu, X, LogOut, ChevronLeft, Printer, BookOpen, FolderOpen, Receipt, FileText,
+  Menu, X, LogOut, ChevronLeft, Printer, BookOpen, FolderOpen, Receipt, FileText, FileSpreadsheet,
 } from 'lucide-react';
 
 // ============================================================
 // 类型
 // ============================================================
-export type PageKey = 'home' | 'qualifications' | 'siteHub' | 'print' | 'knowledgeBase' | 'myFiles' | 'oaApproval' | 'invoiceExtractor' | 'contractExtractor' | 'settings';
+export type PageKey = 'home' | 'qualifications' | 'siteHub' | 'print' | 'knowledgeBase' | 'myFiles' | 'oaApproval' | 'invoiceExtractor' | 'contractExtractor' | 'contractLedger' | 'settings';
 
 export interface NavItem {
   key: PageKey;
@@ -26,6 +26,7 @@ export const NAV_ITEMS: NavItem[] = [
   { key: 'oaApproval',  label: '📋 OA 审批',   icon: ClipboardList },
   { key: 'invoiceExtractor', label: '🧾 发票提取器', icon: Receipt },
   { key: 'contractExtractor', label: '📄 合同提取', icon: FileText },
+  { key: 'contractLedger', label: '📑 合同台账', icon: FileSpreadsheet },
   { key: 'settings',    label: '系统设置',     icon: Settings },
 ];
 

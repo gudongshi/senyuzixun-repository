@@ -2668,6 +2668,7 @@ const FIELD_MAP_TO_DB = {
   projectDuration: '项目工期',
   actualCost: '实际成本',
   expenseType: '支出类型',
+  contract_id: 'contract_id',
 };
 
 // 字段映射：中文数据库字段 → 英文响应
@@ -2725,6 +2726,7 @@ function mapDbToResponse(dbRecord) {
     result[enKey] = dbRecord[cnKey] !== undefined ? dbRecord[cnKey] : null;
   }
   result.aiAnalysisResult = dbRecord.ai_analysis_result;
+  result.contractId = dbRecord.contract_id;
   result.createdAt = dbRecord.created_at;
   result.updatedAt = dbRecord.updated_at;
   return result;
@@ -9834,6 +9836,404 @@ ${projectList}
   } catch (err) {
     console.error('❌ 周报提醒定时任务失败:', err);
   }
+});
+
+// ══════════════════════════════════════════════════════════════
+// v17.2: 合同台账 API（contracts / receivables / payables / supplements）
+// ══════════════════════════════════════════════════════════════
+
+// GET /api/contracts/years — 获取所有去重合同年份
+// 用 SQL DISTINCT 在 DB 层去重，不拉全表数据到 Node.js
+app.get('/api/contracts/years', authMiddleware, async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from('contracts')
+      .select('contract_year')
+      .not('contract_year', 'is', null);
+
+    if (error) throw error;
+
+    // DB 层 SELECT DISTINCT 无法直接用 supabase-js，用 Set 在内存去重（size ≤ 唯一年份数，远小于 3619 行）
+    const years = [...new Set((data || []).map(r => r.contract_year).filter(Boolean))].sort((a, b) => b - a);
+    res.json({ success: true, data: years });
+  } catch (err) {
+    console.error('❌ 获取合同年份失败:', err.message);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// GET /api/contracts/search?keyword=&limit=20 — 远程搜索（Combobox 用）
+app.get('/api/contracts/search', authMiddleware, async (req, res) => {
+  try {
+    const keyword = (req.query.keyword || '').trim();
+    const limit = Math.min(parseInt(req.query.limit) || 20, 50);
+
+    if (!keyword) {
+      return res.json({ success: true, data: [] });
+    }
+
+    const kw = keyword.replace(/%/g, '\\%').replace(/_/g, '\\_');
+    const { data, error } = await supabase
+      .from('contracts')
+      .select('id, contract_code, contract_name, client_name')
+      .or(`contract_name.ilike.%${kw}%,contract_code.ilike.%${kw}%,client_name.ilike.%${kw}%`)
+      .order('sign_date', { ascending: false })
+      .limit(limit);
+
+    if (error) throw error;
+
+    res.json({ success: true, data: data || [] });
+  } catch (err) {
+    console.error('❌ 搜索合同失败:', err.message);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// GET /api/contracts — 分页列表
+app.get('/api/contracts', authMiddleware, async (req, res) => {
+  try {
+    const page = Math.max(parseInt(req.query.page) || 1, 1);
+    const limit = Math.min(Math.max(parseInt(req.query.limit) || 10, 1), 100);
+    const year = parseInt(req.query.year) || null;
+    const keyword = (req.query.keyword || '').trim();
+    const offset = (page - 1) * limit;
+
+    let query = supabase
+      .from('contracts')
+      .select('id, contract_code, contract_name, client_name, amount_total, sign_date, contract_year', { count: 'exact' });
+
+    if (year) {
+      query = query.eq('contract_year', year);
+    }
+    if (keyword) {
+      const kw = keyword.replace(/%/g, '\\%').replace(/_/g, '\\_');
+      query = query.or(`contract_name.ilike.%${kw}%,contract_code.ilike.%${kw}%,client_name.ilike.%${kw}%`);
+    }
+
+    query = query.order('sign_date', { ascending: false }).range(offset, offset + limit - 1);
+
+    const { data, error, count } = await query;
+    if (error) throw error;
+
+    console.log(`📑 GET /api/contracts page=${page} limit=${limit} year=${year || '-'} keyword="${keyword}" → ${data?.length || 0} rows, total=${count}`);
+    res.json({ success: true, data: data || [], total: count || 0 });
+  } catch (err) {
+    console.error('❌ 获取合同列表失败:', err.message);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// GET /api/contracts/:id — 合同详情（含补充协议）
+app.get('/api/contracts/:id', authMiddleware, async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) {
+      return res.status(400).json({ success: false, error: '无效的合同 ID' });
+    }
+
+    const { data: contract, error } = await supabase
+      .from('contracts')
+      .select('*')
+      .eq('id', id)
+      .single();
+
+    if (error) {
+      if (error.code === 'PGRST116') {
+        return res.status(404).json({ success: false, error: '合同不存在' });
+      }
+      throw error;
+    }
+
+    // 一并查询补充协议
+    const { data: supplements, error: suppErr } = await supabase
+      .from('contract_supplements')
+      .select('*')
+      .eq('contract_id', id)
+      .order('sign_date', { ascending: false });
+
+    if (suppErr) {
+      console.warn(`⚠️ 查询补充协议失败: ${suppErr.message}`);
+    }
+
+    console.log(`📑 GET /api/contracts/${id} — ${contract.contract_name}`);
+    res.json({
+      success: true,
+      data: contract,
+      supplements: supplements || [],
+    });
+  } catch (err) {
+    console.error('❌ 获取合同详情失败:', err.message);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// GET /api/contracts/:id/receivables — 应收款子表全量
+app.get('/api/contracts/:id/receivables', authMiddleware, async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) {
+      return res.status(400).json({ success: false, error: '无效的合同 ID' });
+    }
+
+    const { data, error } = await supabase
+      .from('contract_receivables')
+      .select('*')
+      .eq('contract_id', id)
+      .order('invoice_date', { ascending: false });
+
+    if (error) throw error;
+
+    res.json({ success: true, data: data || [] });
+  } catch (err) {
+    console.error('❌ 获取应收款失败:', err.message);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// GET /api/contracts/:id/payables — 应付款子表全量
+app.get('/api/contracts/:id/payables', authMiddleware, async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) {
+      return res.status(400).json({ success: false, error: '无效的合同 ID' });
+    }
+
+    const { data, error } = await supabase
+      .from('contract_payables')
+      .select('*')
+      .eq('contract_id', id)
+      .order('id', { ascending: true });
+
+    if (error) throw error;
+
+    res.json({ success: true, data: data || [] });
+  } catch (err) {
+    console.error('❌ 获取应付款失败:', err.message);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// ══════════════════════════════════════════════════════════════
+// v17.3: 合同 CRUD API
+// ══════════════════════════════════════════════════════════════
+
+// POST /api/contracts — 创建合同
+app.post('/api/contracts', authMiddleware, async (req, res) => {
+  try {
+    const { contract_name, contract_code } = req.body;
+    if (!contract_name) {
+      return res.status(400).json({ success: false, error: '合同名称不能为空' });
+    }
+    const record = {};
+    const allowedCols = [
+      'contract_name','contract_code','contract_full_code','total_word_data','total_sequence',
+      'contract_year','client_name','party_b','party_b_manager','party_a_manager',
+      'cooperating_unit','sign_date','receive_date','effective_date','expire_date',
+      'validity_period','status','settle_status','payment_type',
+      'investment_nature','service_categories','project_domain','project_category',
+      'project_scale','project_area','contract_department','contract_type','contract_mode',
+      'amount_original','amount_total','amount_contract','investment_amount',
+      'amount_management','amount_supervision','amount_tech','amount_bidding','amount_cost','amount_appraisal',
+      'service_content','payment_terms','settlement_terms','key_terms',
+      'keywords','remarks','attachment_urls','creator',
+    ];
+    for (const col of allowedCols) {
+      if (req.body[col] !== undefined) record[col] = req.body[col];
+    }
+    const { data, error } = await supabase.from('contracts').insert(record).select().single();
+    if (error) throw error;
+    console.log(`✅ 合同已创建 id=${data.id} ${data.contract_code}`);
+    res.status(201).json({ success: true, data });
+  } catch (err) {
+    console.error('❌ 创建合同失败:', err.message);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// PUT /api/contracts/:id — 更新合同
+app.put('/api/contracts/:id', authMiddleware, async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) return res.status(400).json({ success: false, error: '无效 ID' });
+    const record = {};
+    const allowedCols = [
+      'contract_name','contract_code','contract_full_code','total_word_data','total_sequence',
+      'contract_year','client_name','party_b','party_b_manager','party_a_manager',
+      'cooperating_unit','sign_date','receive_date','effective_date','expire_date',
+      'validity_period','status','settle_status','payment_type',
+      'investment_nature','service_categories','project_domain','project_category',
+      'project_scale','project_area','contract_department','contract_type','contract_mode',
+      'amount_original','amount_total','amount_contract','investment_amount',
+      'amount_management','amount_supervision','amount_tech','amount_bidding','amount_cost','amount_appraisal',
+      'service_content','payment_terms','settlement_terms','key_terms',
+      'keywords','remarks','attachment_urls','creator',
+    ];
+    for (const col of allowedCols) {
+      if (req.body[col] !== undefined) record[col] = req.body[col];
+    }
+    const { data, error } = await supabase.from('contracts').update(record).eq('id', id).select().single();
+    if (error) throw error;
+    console.log(`✅ 合同已更新 id=${id}`);
+    res.json({ success: true, data });
+  } catch (err) {
+    console.error('❌ 更新合同失败:', err.message);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// DELETE /api/contracts/:id — 删除合同（CASCADE 清理子表）
+app.delete('/api/contracts/:id', authMiddleware, async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) return res.status(400).json({ success: false, error: '无效 ID' });
+    const { error } = await supabase.from('contracts').delete().eq('id', id);
+    if (error) throw error;
+    console.log(`🗑️ 合同已删除 id=${id}`);
+    res.json({ success: true, message: '合同已删除' });
+  } catch (err) {
+    console.error('❌ 删除合同失败:', err.message);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// POST /api/contracts/:id/receivables — 新增应收记录
+app.post('/api/contracts/:id/receivables', authMiddleware, async (req, res) => {
+  try {
+    const contract_id = parseInt(req.params.id);
+    if (isNaN(contract_id)) return res.status(400).json({ success: false, error: '无效 ID' });
+    const record = { contract_id };
+    const cols = ['invoice_date','invoice_content','invoice_info','invoice_amount','receive_date','receive_amount','client_name','department','business_line','remark'];
+    for (const c of cols) { if (req.body[c] !== undefined) record[c] = req.body[c]; }
+    const { data, error } = await supabase.from('contract_receivables').insert(record).select().single();
+    if (error) throw error;
+    res.status(201).json({ success: true, data });
+  } catch (err) {
+    console.error('❌ 新增应收失败:', err.message);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// POST /api/contracts/:id/payables — 新增应付记录
+app.post('/api/contracts/:id/payables', authMiddleware, async (req, res) => {
+  try {
+    const contract_id = parseInt(req.params.id);
+    if (isNaN(contract_id)) return res.status(400).json({ success: false, error: '无效 ID' });
+    const record = { contract_id };
+    const cols = ['payment_item','invoice_content','invoice_info','payment_condition','payment_ratio','expected_payment_date','amount','paid_amount','remain_amount'];
+    for (const c of cols) { if (req.body[c] !== undefined) record[c] = req.body[c]; }
+    const { data, error } = await supabase.from('contract_payables').insert(record).select().single();
+    if (error) throw error;
+    res.status(201).json({ success: true, data });
+  } catch (err) {
+    console.error('❌ 新增应付失败:', err.message);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// POST /api/contracts/:id/supplements — 新增补充协议
+app.post('/api/contracts/:id/supplements', authMiddleware, async (req, res) => {
+  try {
+    const contract_id = parseInt(req.params.id);
+    if (isNaN(contract_id)) return res.status(400).json({ success: false, error: '无效 ID' });
+    const record = { contract_id };
+    const cols = ['supplement_name','project_name','contract_code','client_name','total_investment','scale','validity_period','amount','sign_date','business_line','remark'];
+    for (const c of cols) { if (req.body[c] !== undefined) record[c] = req.body[c]; }
+    const { data, error } = await supabase.from('contract_supplements').insert(record).select().single();
+    if (error) throw error;
+    res.status(201).json({ success: true, data });
+  } catch (err) {
+    console.error('❌ 新增补充协议失败:', err.message);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// PUT /api/contracts/:id/receivables/:subId — 修改应收记录
+app.put('/api/contracts/:id/receivables/:subId', authMiddleware, async (req, res) => {
+  try {
+    const subId = parseInt(req.params.subId);
+    if (isNaN(subId)) return res.status(400).json({ success: false, error: '无效子记录 ID' });
+    const record = {};
+    const cols = ['invoice_date','invoice_content','invoice_info','invoice_amount','receive_date','receive_amount','client_name','department','business_line','remark'];
+    for (const c of cols) { if (req.body[c] !== undefined) record[c] = req.body[c]; }
+    const { data, error } = await supabase.from('contract_receivables').update(record).eq('id', subId).select().single();
+    if (error) throw error;
+    res.json({ success: true, data });
+  } catch (err) { console.error('❌ 修改应收失败:', err.message); res.status(500).json({ success: false, error: err.message }); }
+});
+
+// DELETE /api/contracts/:id/receivables/:subId — 删除应收记录
+app.delete('/api/contracts/:id/receivables/:subId', authMiddleware, async (req, res) => {
+  try {
+    const subId = parseInt(req.params.subId);
+    if (isNaN(subId)) return res.status(400).json({ success: false, error: '无效子记录 ID' });
+    const { error } = await supabase.from('contract_receivables').delete().eq('id', subId);
+    if (error) throw error;
+    res.json({ success: true, message: '已删除' });
+  } catch (err) { console.error('❌ 删除应收失败:', err.message); res.status(500).json({ success: false, error: err.message }); }
+});
+
+// PUT /api/contracts/:id/payables/:subId — 修改应付记录
+app.put('/api/contracts/:id/payables/:subId', authMiddleware, async (req, res) => {
+  try {
+    const subId = parseInt(req.params.subId);
+    if (isNaN(subId)) return res.status(400).json({ success: false, error: '无效子记录 ID' });
+    const record = {};
+    const cols = ['payment_item','invoice_content','invoice_info','payment_condition','payment_ratio','expected_payment_date','amount','paid_amount','remain_amount'];
+    for (const c of cols) { if (req.body[c] !== undefined) record[c] = req.body[c]; }
+    const { data, error } = await supabase.from('contract_payables').update(record).eq('id', subId).select().single();
+    if (error) throw error;
+    res.json({ success: true, data });
+  } catch (err) { console.error('❌ 修改应付失败:', err.message); res.status(500).json({ success: false, error: err.message }); }
+});
+
+// DELETE /api/contracts/:id/payables/:subId — 删除应付记录
+app.delete('/api/contracts/:id/payables/:subId', authMiddleware, async (req, res) => {
+  try {
+    const subId = parseInt(req.params.subId);
+    if (isNaN(subId)) return res.status(400).json({ success: false, error: '无效子记录 ID' });
+    const { error } = await supabase.from('contract_payables').delete().eq('id', subId);
+    if (error) throw error;
+    res.json({ success: true, message: '已删除' });
+  } catch (err) { console.error('❌ 删除应付失败:', err.message); res.status(500).json({ success: false, error: err.message }); }
+});
+
+// PUT /api/contracts/:id/supplements/:subId — 修改补充协议
+app.put('/api/contracts/:id/supplements/:subId', authMiddleware, async (req, res) => {
+  try {
+    const subId = parseInt(req.params.subId);
+    if (isNaN(subId)) return res.status(400).json({ success: false, error: '无效子记录 ID' });
+    const record = {};
+    const cols = ['supplement_name','project_name','contract_code','client_name','total_investment','scale','validity_period','amount','sign_date','business_line','remark'];
+    for (const c of cols) { if (req.body[c] !== undefined) record[c] = req.body[c]; }
+    const { data, error } = await supabase.from('contract_supplements').update(record).eq('id', subId).select().single();
+    if (error) throw error;
+    res.json({ success: true, data });
+  } catch (err) { console.error('❌ 修改补充协议失败:', err.message); res.status(500).json({ success: false, error: err.message }); }
+});
+
+// DELETE /api/contracts/:id/supplements/:subId — 删除补充协议
+app.delete('/api/contracts/:id/supplements/:subId', authMiddleware, async (req, res) => {
+  try {
+    const subId = parseInt(req.params.subId);
+    if (isNaN(subId)) return res.status(400).json({ success: false, error: '无效子记录 ID' });
+    const { error } = await supabase.from('contract_supplements').delete().eq('id', subId);
+    if (error) throw error;
+    res.json({ success: true, message: '已删除' });
+  } catch (err) { console.error('❌ 删除补充协议失败:', err.message); res.status(500).json({ success: false, error: err.message }); }
+});
+
+// GET /api/contracts/:id/file-fees — 文件费记录
+app.get('/api/contracts/:id/file-fees', authMiddleware, async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) return res.status(400).json({ success: false, error: '无效 ID' });
+    // 先查合同编号
+    const { data: contract } = await supabase.from('contracts').select('contract_code').eq('id', id).single();
+    if (!contract) return res.status(404).json({ success: false, error: '合同不存在' });
+    const { data, error } = await supabase.from('contract_file_fees').select('*').eq('contract_code', contract.contract_code).order('invoice_date', { ascending: false });
+    if (error) throw error;
+    res.json({ success: true, data: data || [] });
+  } catch (err) { console.error('❌ 获取文件费失败:', err.message); res.status(500).json({ success: false, error: err.message }); }
 });
 
 // ============================================================

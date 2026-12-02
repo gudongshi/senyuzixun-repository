@@ -15,6 +15,7 @@ import MyFiles from './MyFiles';
 import OAApproval from './OAApproval';
 import InvoiceExtractor from './InvoiceExtractor';
 import ContractExtractor from './ContractExtractor';
+import ContractLedger from './ContractLedger';
 import ErrorBoundary from '../components/ErrorBoundary';
 import TaskDetailDrawer from '../components/TaskDetailDrawer';
 import StaffQualificationManager from '../components/StaffQualificationManager';
@@ -57,6 +58,7 @@ interface Project {
   projectDuration: string | null;
   clientName?: string;
   taskCount: number;
+  contractId?: number | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -248,18 +250,28 @@ function ConfirmDialog({
 // ProjectFormModal 子组件（新建/编辑）
 // ============================================================
 function ProjectFormModal({
-  open, project, onClose, onSuccess
+  open, project, onClose, onSuccess, pendingContractId
 }: {
   open: boolean;
   project: Project | null;
   onClose: () => void;
   onSuccess: () => void;
+  pendingContractId?: string | null;
 }) {
   const [loading, setLoading] = useState(false);
   const [clients, setClients] = useState<{ id: number; client_name: string }[]>([]);
   const [clientsLoading, setClientsLoading] = useState(false);
   const [quickClientOpen, setQuickClientOpen] = useState(false);
   const [quickClientLoading, setQuickClientLoading] = useState(false);
+  // ── 合同搜索 Combobox 状态 ──
+  const [contractSearchOpen, setContractSearchOpen] = useState(false);
+  const [contractSearchKeyword, setContractSearchKeyword] = useState('');
+  const [contractSearchResults, setContractSearchResults] = useState<{ id: number; contract_code: string | null; contract_name: string; client_name: string | null }[]>([]);
+  const [contractSearchLoading, setContractSearchLoading] = useState(false);
+  const [contractSearchError, setContractSearchError] = useState<string | null>(null);
+  const [selectedContractId, setSelectedContractId] = useState<string>('');
+  const [selectedContractLabel, setSelectedContractLabel] = useState('');
+  const contractDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [quickClientForm, setQuickClientForm] = useState({
     client_name: '',
     contact_person: '',
@@ -388,6 +400,56 @@ function ProjectFormModal({
     }
   };
 
+  // ── 合同搜索（防抖）──
+  const searchContracts = useCallback((kw: string) => {
+    if (!kw.trim()) {
+      setContractSearchResults([]);
+      setContractSearchError(null);
+      return;
+    }
+    setContractSearchLoading(true);
+    setContractSearchError(null);
+    fetch(`/api/contracts/search?keyword=${encodeURIComponent(kw.trim())}&limit=20`)
+      .then(r => r.json())
+      .then(d => {
+        if (d.success) {
+          setContractSearchResults(d.data || []);
+        } else {
+          setContractSearchError(d.error || '搜索失败');
+          setContractSearchResults([]);
+        }
+      })
+      .catch(err => {
+        setContractSearchError(err.message);
+        setContractSearchResults([]);
+      })
+      .finally(() => setContractSearchLoading(false));
+  }, []);
+
+  // ── 外部传入 pendingContractId → 预填合同选择──
+  useEffect(() => {
+    if (open && pendingContractId) {
+      setSelectedContractId(pendingContractId);
+      // 反查合同名称用于展示（异步，不阻塞渲染）
+      fetch(`/api/contracts/${pendingContractId}`)
+        .then(r => r.json())
+        .then(d => {
+          if (d.success && d.data) {
+            setSelectedContractLabel(`${d.data.contract_code || ''} — ${d.data.contract_name}`);
+          }
+        })
+        .catch(() => {});
+    }
+  }, [open, pendingContractId]);
+
+  // ── 弹窗打开时，若没有预填合同需求，清空已选合同（防止跨次状态泄漏）──
+  useEffect(() => {
+    if (open && !project && !pendingContractId) {
+      setSelectedContractId('');
+      setSelectedContractLabel('');
+    }
+  }, [open, project, pendingContractId]);
+
   useEffect(() => {
     if (project) {
       console.log('📋 编辑模式回填数据:', project);
@@ -415,6 +477,22 @@ function ProjectFormModal({
         businessType: project.businessType || '',
         implementationStatus: project.implementationStatus || '未开始',
       });
+      // 如果项目已关联合同，回填合同选择
+      if ((project as any).contractId) {
+        setSelectedContractId(String((project as any).contractId));
+        // 尝试反查合同标签
+        fetch(`/api/contracts/${(project as any).contractId}`)
+          .then(r => r.json())
+          .then(d => {
+            if (d.success && d.data) {
+              setSelectedContractLabel(`${d.data.contract_code || ''} — ${d.data.contract_name}`);
+            }
+          })
+          .catch(() => {});
+      } else {
+        setSelectedContractId('');
+        setSelectedContractLabel('');
+      }
     } else {
       setForm({
         contractNumber: '',
@@ -440,6 +518,10 @@ function ProjectFormModal({
         businessType: '',
         implementationStatus: '',
       });
+      if (!pendingContractId) {
+        setSelectedContractId('');
+        setSelectedContractLabel('');
+      }
     }
   }, [project, open]);
 
@@ -485,6 +567,9 @@ function ProjectFormModal({
       };
 
       console.log('📤 提交项目表单:', body);
+
+      // 关联合同：selectedContractId 为空字符串时不关联（null），避免 Number('') → 0
+      body.contract_id = selectedContractId ? Number(selectedContractId) : null;
 
       const url = isEdit ? `/api/projects/${project.id}` : '/api/projects';
       const method = isEdit ? 'PUT' : 'POST';
@@ -652,6 +737,112 @@ function ProjectFormModal({
                   onChange={e => updateField('projectTeam', e.target.value)}
                   placeholder="请输入人员姓名，用逗号分隔，如：张三, 李四, 王五" />
               </div>
+            </div>
+          </div>
+
+          {/* 关联合同 */}
+          <div className="border-t border-slate-700/50 pt-4">
+            <h3 className="text-sm text-slate-200 font-semibold mb-3">📑 关联合同（选填）</h3>
+            <div className="relative">
+              {/* 搜索输入框 */}
+              <div className="flex items-center gap-2">
+                <div className="flex-1 relative">
+                  <input
+                    type="text"
+                    className={inputClass}
+                    value={selectedContractId ? selectedContractLabel : contractSearchKeyword}
+                    onChange={e => {
+                      if (selectedContractId) {
+                        // 用户修改 → 清除已选
+                        setSelectedContractId('');
+                        setSelectedContractLabel('');
+                        setContractSearchKeyword(e.target.value);
+                        if (contractDebounceRef.current) clearTimeout(contractDebounceRef.current);
+                        contractDebounceRef.current = setTimeout(() => {
+                          searchContracts(e.target.value);
+                        }, 300);
+                      } else {
+                        setContractSearchKeyword(e.target.value);
+                        if (contractDebounceRef.current) clearTimeout(contractDebounceRef.current);
+                        contractDebounceRef.current = setTimeout(() => {
+                          searchContracts(e.target.value);
+                        }, 300);
+                      }
+                      setContractSearchOpen(true);
+                    }}
+                    onFocus={() => {
+                      if (contractSearchResults.length > 0 || contractSearchKeyword.trim()) {
+                        setContractSearchOpen(true);
+                      }
+                    }}
+                    placeholder="按合同编号 / 名称 / 甲方搜索..."
+                  />
+                  {contractSearchLoading && (
+                    <div className="absolute right-3 top-1/2 -translate-y-1/2">
+                      <Loader2 className="size-4 animate-spin text-slate-400" />
+                    </div>
+                  )}
+                </div>
+                {selectedContractId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedContractId('');
+                      setSelectedContractLabel('');
+                      setContractSearchKeyword('');
+                      setContractSearchResults([]);
+                      setContractSearchOpen(false);
+                    }}
+                    className="p-2 rounded-lg text-slate-400 hover:text-red-400 hover:bg-red-500/10 transition-colors"
+                    title="清除选择"
+                  >
+                    <X size={16} />
+                  </button>
+                )}
+              </div>
+
+              {/* 下拉结果列表 */}
+              {contractSearchOpen && !selectedContractId && (
+                <div className="absolute z-20 mt-1 w-full bg-slate-800 border border-slate-600 rounded-lg shadow-xl max-h-60 overflow-y-auto">
+                  {contractSearchError ? (
+                    <p className="px-4 py-3 text-sm text-red-400">{contractSearchError}</p>
+                  ) : contractSearchResults.length === 0 ? (
+                    <p className="px-4 py-3 text-sm text-slate-400">
+                      {contractSearchKeyword.trim() ? '未找到匹配合同' : '输入关键词搜索'}
+                    </p>
+                  ) : (
+                    contractSearchResults.map(c => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedContractId(String(c.id));
+                          setSelectedContractLabel(`${c.contract_code || '无编号'} — ${c.contract_name}`);
+                          setContractSearchKeyword('');
+                          setContractSearchOpen(false);
+                          setContractSearchResults([]);
+                        }}
+                        className="w-full text-left px-4 py-2.5 hover:bg-slate-700 transition-colors border-b border-slate-700/30 last:border-0"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="text-slate-200 text-sm font-medium truncate flex-1">{c.contract_name}</span>
+                          <span className="text-slate-400 text-xs ml-2 shrink-0">{c.contract_code || '-'}</span>
+                        </div>
+                        {c.client_name && (
+                          <p className="text-slate-500 text-xs mt-0.5 truncate">{c.client_name}</p>
+                        )}
+                      </button>
+                    ))
+                  )}
+                </div>
+              )}
+              {/* 点击外部关闭下拉 */}
+              {contractSearchOpen && !selectedContractId && (
+                <div
+                  className="fixed inset-0 z-10"
+                  onClick={() => setContractSearchOpen(false)}
+                />
+              )}
             </div>
           </div>
 
@@ -2104,6 +2295,9 @@ export default function ProjectManager() {
   const [reportManagerModalOpen, setReportManagerModalOpen] = useState(false);
   const [staffQualManagerOpen, setStaffQualManagerOpen] = useState(false);
 
+  // ── 合同台账 → 新建项目关联 ──
+  const [pendingContractId, setPendingContractId] = useState<string | null>(null);
+
   // ---- 侧边栏导航（F5 刷新保持当前页）----
   const [activePage, setActivePage] = useState<PageKey>(() => {
     const saved = sessionStorage.getItem('activePage');
@@ -2311,6 +2505,14 @@ export default function ProjectManager() {
   const handleCreate = () => {
     setEditingProject(null);
     setFormModalOpen(true);
+  };
+
+  // ── 合同台账 → 新建项目 → 预填 contractId（React 18 自动批处理，无需 setTimeout）──
+  const handleCreateFromContract = (contractId: string | null) => {
+    if (contractId) setPendingContractId(contractId);
+    setEditingProject(null);
+    setFormModalOpen(true);
+    setActivePage('home');
   };
 
   // 打开编辑弹窗
@@ -2823,8 +3025,9 @@ export default function ProjectManager() {
       <ProjectFormModal
         open={formModalOpen}
         project={editingProject}
-        onClose={() => { setFormModalOpen(false); setEditingProject(null); }}
-        onSuccess={() => fetchProjects(pagination.page)}
+        onClose={() => { setFormModalOpen(false); setEditingProject(null); setPendingContractId(null); }}
+        onSuccess={() => { fetchProjects(pagination.page); setPendingContractId(null); }}
+        pendingContractId={pendingContractId}
       />
 
       <ProjectDetailDrawer
@@ -3414,6 +3617,11 @@ export default function ProjectManager() {
           <div className="flex-1 flex flex-col min-h-screen">
             <ContractExtractor />
           </div>
+        )}
+
+        {/* ── 合同台账 v17.2 ── */}
+        {activePage === 'contractLedger' && (
+          <ContractLedger onCreateProject={handleCreateFromContract} />
         )}
 
         {/* ── 系统设置页面（占位）── */}
