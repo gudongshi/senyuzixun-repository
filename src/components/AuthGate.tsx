@@ -9,7 +9,9 @@ import { useState, useEffect, createContext, useContext, type ReactNode } from '
 // 4. 已登录 → 通过 UserContext 提供用户信息（含 RBAC 字段），渲染 children
 // 5. 未登录 → 显示「钉钉登录」按钮，跳转钉钉 OAuth 授权页
 // 6. 检测中 → 全屏 loading spinner
-// 7. role === 'guest' 且 status === 'inactive' → 显示"无权限"页面
+// 7. 网络异常 → 显示重试按钮，保留登录态（不清除 Cookie）
+// 8. 401/403/role 缺失 → 清除 Cookie 并自动重载页面
+// 9. role === 'guest' → 显示"无权限"页面
 // ============================================================
 
 const APP_ID = import.meta.env.VITE_DINGTALK_APP_ID as string;
@@ -50,6 +52,8 @@ export function AuthGate({ children, loginError }: AuthGateProps) {
   const [user, setUser] = useState<UserInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [networkRetry, setNetworkRetry] = useState(false); // 网络异常时允许重试
+  const [retryCount, setRetryCount] = useState(0);          // 重试计数器，变化时触发 useEffect 重新执行
 
   useEffect(() => {
     let cancelled = false;
@@ -75,42 +79,90 @@ export function AuthGate({ children, loginError }: AuthGateProps) {
       return true;
     };
 
-    fetch('/api/dingtalk/me')
-      .then((r) => r.json())
-      .then((data) => {
-        if (cancelled) return;
-        if (data.success) {
-          const u = data.user;
-          setUser({
-            id: u.id || 0,
-            userId: u.userId || '',
-            user_id: u.user_id || '',
-            name: u.name || '',
-            department: u.department || null,
-            position: u.position || null,
-            role: u.role || 'guest',
-            can_view_contract: u.can_view_contract || false,
-            can_edit_contract: u.can_edit_contract || false,
-            loginTime: u.loginTime,
-          });
-        } else if (!useDevMock()) {
-          setError(data.error || '未登录');
-        }
-      })
-      .catch(() => {
-        if (cancelled) return;
-        if (!useDevMock()) {
-          setError('网络错误，请检查网络连接');
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+    // v18.0: 前端 Cookie 清理 + 重载（仅用于明确鉴权失败场景）
+    const clearTokenAndReload = (reason: string) => {
+      if (cancelled) return;
+      console.warn('🗑️ [AuthGate] 鉴权失败，清除 Cookie 并重载:', reason);
+      document.cookie = 'token=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/;';
+      document.cookie = 'token=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/; domain=' + window.location.hostname;
+      // 短暂延迟确保 Cookie 写入后再刷新
+      setTimeout(() => { if (!cancelled) window.location.reload(); }, 150);
+    };
+
+    const checkSession = () => {
+      setNetworkRetry(false);
+
+      fetch('/api/dingtalk/me')
+        .then((r) => {
+          // ═══ 先检查 HTTP 状态码 ═══
+          if (!cancelled) {
+            if (r.status === 401 || r.status === 403) {
+              // 鉴权失败 → 清除 Cookie + 重载到登录页
+              console.warn('🗑️ [AuthGate] HTTP', r.status, '→ 清除 Cookie 并重载');
+              clearTokenAndReload(`HTTP ${r.status}`);
+              return null; // 中断后续处理
+            }
+          }
+          // 200 或其他状态码 → 继续解析响应体
+          return r.json().catch(() => null);
+        })
+        .then((data) => {
+          if (cancelled) return;
+
+          // clearTokenAndReload 中断时 data 为 null
+          if (data === null) return;
+
+          if (data && data.success) {
+            const u = data.user;
+            // v18.0: 检查是否为新版 RBAC token（旧 token 无 role 或 role 为 undefined）
+            if (u.role === undefined || u.role === null) {
+              console.warn('🗑️ [AuthGate] 旧版 token 检测（role 字段缺失），清除并重载');
+              clearTokenAndReload('旧版 token（无 role 字段）');
+              return;
+            }
+            setUser({
+              id: u.id || 0,
+              userId: u.userId || '',
+              user_id: u.user_id || '',
+              name: u.name || '',
+              department: u.department || null,
+              position: u.position || null,
+              role: u.role || 'guest',
+              can_view_contract: u.can_view_contract || false,
+              can_edit_contract: u.can_edit_contract || false,
+              loginTime: u.loginTime,
+            });
+          } else if (data && !data.success) {
+            // 后端明确返回失败（但不是 401/403，通常不会到这里）
+            console.warn('🗑️ [AuthGate] 后端返回失败:', data.error);
+            clearTokenAndReload(data.error || '未登录');
+          } else if (!useDevMock()) {
+            // data 为 null（JSON 解析失败，但 HTTP 不是 401/403）
+            setError('响应异常，请重试');
+            setNetworkRetry(true);
+          }
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          // ═══ 网络超时/断网/跨域 → 保留登录态，显示重试 ═══
+          console.warn('🌐 [AuthGate] 网络异常（保留 Cookie，允许重试）:', err.message);
+          if (!useDevMock()) {
+            setError('网络异常，请检查网络连接后重试');
+            setNetworkRetry(true);
+            setLoading(false); // 停止 spinner，展示重试 UI
+          }
+        })
+        .finally(() => {
+          if (!cancelled && !networkRetry) setLoading(false);
+        });
+    };
+
+    checkSession();
 
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [retryCount]); // 仅在首次挂载和主动重试时触发
 
   // ── 检测中 ──
   if (loading) {
@@ -126,7 +178,7 @@ export function AuthGate({ children, loginError }: AuthGateProps) {
 
   // ── 已登录 → 透传 children（通过 Context 提供用户信息）──
   if (user) {
-    // v18.0: RBAC — guest 且 inactive 的用户无任何权限
+    // v18.0: RBAC — guest 用户无任何权限
     if (user.role === 'guest') {
       return (
         <div className="flex items-center justify-center h-screen bg-gradient-to-br from-blue-50 to-indigo-100">
@@ -190,12 +242,29 @@ export function AuthGate({ children, loginError }: AuthGateProps) {
           <p className="text-sm text-gray-500">请使用钉钉账号登录后查看</p>
         </div>
 
+        {/* 错误提示 */}
         {displayError && (
           <div className="w-full px-3 py-2 bg-red-50 border border-red-100 rounded-lg">
             <p className="text-xs text-red-600 text-center">{displayError}</p>
           </div>
         )}
 
+        {/* 网络异常时显示重试按钮 */}
+        {networkRetry && (
+          <button
+            onClick={() => {
+              setLoading(true);
+              setError(null);
+              setNetworkRetry(false);
+              setRetryCount((c) => c + 1); // 递增计数器触发 useEffect 重新请求
+            }}
+            className="w-full py-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-medium transition-colors"
+          >
+            重新连接
+          </button>
+        )}
+
+        {/* 调试信息：如果 URL 中有 code，显示出来并提供复制按钮 */}
         {codeFromUrl && (
           <div className="w-full p-3 bg-gray-50 border border-gray-200 rounded-lg text-xs">
             <p className="font-mono text-gray-700 break-all">
@@ -213,15 +282,18 @@ export function AuthGate({ children, loginError }: AuthGateProps) {
           </div>
         )}
 
-        <a
-          href={loginUrl}
-          className="inline-flex items-center gap-2 px-8 py-3 bg-blue-500 hover:bg-blue-600 text-white font-medium rounded-lg transition-colors shadow-md hover:shadow-lg active:scale-95"
-        >
-          <svg className="size-5" viewBox="0 0 24 24" fill="currentColor">
-            <path d="M12 2C6.477 2 2 6.477 2 12s4.477 10 10 10 10-4.477 10-10S17.523 2 12 2zm3.5 5.5h-7a.75.75 0 0 0-.75.75v2.5a.75.75 0 0 0 1.5 0V9h5v6h-2.25a.75.75 0 0 0 0 1.5h3a.75.75 0 0 0 .75-.75v-7.5a.75.75 0 0 0-.75-.75z" />
-          </svg>
-          钉钉登录
-        </a>
+        {/* 钉钉登录按钮（网络正常时显示） */}
+        {!networkRetry && (
+          <a
+            href={loginUrl}
+            className="inline-flex items-center gap-2 px-8 py-3 bg-blue-500 hover:bg-blue-600 text-white font-medium rounded-lg transition-colors shadow-md hover:shadow-lg active:scale-95"
+          >
+            <svg className="size-5" viewBox="0 0 24 24" fill="currentColor">
+              <path d="M12 2C6.477 2 2 6.477 2 12s4.477 10 10 10 10-4.477 10-10S17.523 2 12 2zm3.5 5.5h-7a.75.75 0 0 0-.75.75v2.5a.75.75 0 0 0 1.5 0V9h5v6h-2.25a.75.75 0 0 0 0 1.5h3a.75.75 0 0 0 .75-.75v-7.5a.75.75 0 0 0-.75-.75z" />
+            </svg>
+            钉钉登录
+          </a>
+        )}
       </div>
     </div>
   );
@@ -234,11 +306,32 @@ export function useCurrentUser() {
 
   useEffect(() => {
     let cancelled = false;
+
+    const clearAndReload = (reason: string) => {
+      if (cancelled) return;
+      console.warn('🗑️ [useCurrentUser] 鉴权失败，清除 Cookie 并重载:', reason);
+      document.cookie = 'token=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/;';
+      setTimeout(() => { if (!cancelled) window.location.reload(); }, 150);
+    };
+
     fetch('/api/dingtalk/me')
-      .then((r) => r.json())
+      .then((r) => {
+        if (cancelled) return null;
+        // 只有 HTTP 401/403 才清理 Cookie
+        if (r.status === 401 || r.status === 403) {
+          clearAndReload(`HTTP ${r.status}`);
+          return null;
+        }
+        return r.json().catch(() => null);
+      })
       .then((d) => {
-        if (!cancelled && d.success) {
+        if (cancelled || d === null) return;
+        if (d.success) {
           const u = d.user;
+          if (u.role === undefined || u.role === null) {
+            clearAndReload('旧版 token（无 role 字段）');
+            return;
+          }
           setUser({
             id: u.id || 0,
             userId: u.userId || '',
@@ -253,7 +346,10 @@ export function useCurrentUser() {
           });
         }
       })
-      .catch(() => {})
+      .catch(() => {
+        // 网络异常 → 静默，不清除 Cookie，不重载
+        if (!cancelled) console.warn('🌐 [useCurrentUser] 网络异常，静默跳过');
+      })
       .finally(() => {
         if (!cancelled) setLoading(false);
       });

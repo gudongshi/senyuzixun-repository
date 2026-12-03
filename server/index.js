@@ -863,12 +863,23 @@ function authMiddleware(req, res, next) {
 
   try {
     const decoded = jwt.verify(token, JWT_SECRET);
+
+    // v18.0: 检测旧版 token（JWT 中无 role 字段 → 旧白名单时代残留）
+    // 旧 token 结构: { userId, openId, name, roles: { dashboard, manager } }
+    if (decoded.role === undefined) {
+      console.warn('🗑️ [Auth] 旧版 token（无 role 字段），清除 Cookie →', decoded.name);
+      res.clearCookie('token', { path: '/', sameSite: 'none', secure: true });
+      return res.status(401).json({ success: false, error: '登录凭证已升级，请重新扫码登录' });
+    }
+
     // v18.0: 白名单校验已移除，权限完全由 sys_users 表驱动
-    // JWT payload 中已包含 can_view_contract / can_edit_contract / role
     console.log('✅ JWT 校验通过:', decoded.name, 'role:', decoded.role);
     req.user = decoded;
     next();
   } catch {
+    // JWT 过期或签名无效 → 清除客户端残留 Cookie
+    console.warn('🗑️ [Auth] JWT 无效/过期，清除 Cookie');
+    res.clearCookie('token', { path: '/', sameSite: 'none', secure: true });
     return res.status(401).json({ success: false, error: '登录已过期' });
   }
 }
