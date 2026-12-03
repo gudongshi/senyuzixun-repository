@@ -79,13 +79,19 @@ export function AuthGate({ children, loginError }: AuthGateProps) {
       return true;
     };
 
-    // v18.0: 前端 Cookie 清理 + 重载（仅用于明确鉴权失败场景）
-    const clearTokenAndReload = (reason: string) => {
-      if (cancelled) return;
-      console.warn('🗑️ [AuthGate] 鉴权失败，清除 Cookie 并重载:', reason);
+    // 清除本地无效 Cookie（不刷新页面）
+    const clearAuthCookies = (reason: string) => {
+      console.warn('🗑️ [AuthGate] 清除无效 Cookie:', reason);
       document.cookie = 'token=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/;';
       document.cookie = 'token=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/; domain=' + window.location.hostname;
-      // 短暂延迟确保 Cookie 写入后再刷新
+    };
+
+    // 仅用于「旧版 token」场景：清除后刷新一次。
+    // 刷新后已无 Cookie → /api/dingtalk/me 返回 401 → 走登录页，不会死循环。
+    const reloadOnceForLegacyToken = (reason: string) => {
+      if (cancelled) return;
+      clearAuthCookies(reason);
+      console.warn('🔄 [AuthGate] 旧版凭证已清除，刷新一次以重新登录');
       setTimeout(() => { if (!cancelled) window.location.reload(); }, 150);
     };
 
@@ -94,14 +100,19 @@ export function AuthGate({ children, loginError }: AuthGateProps) {
 
       fetch('/api/dingtalk/me')
         .then((r) => {
-          // ═══ 先检查 HTTP 状态码 ═══
-          if (!cancelled) {
-            if (r.status === 401 || r.status === 403) {
-              // 鉴权失败 → 清除 Cookie + 重载到登录页
-              console.warn('🗑️ [AuthGate] HTTP', r.status, '→ 清除 Cookie 并重载');
-              clearTokenAndReload(`HTTP ${r.status}`);
-              return null; // 中断后续处理
-            }
+          // ═══ 401/403：未登录或凭证失效 ═══
+          if (!cancelled && (r.status === 401 || r.status === 403)) {
+            // ⚠️ 绝对禁止在这里 reload：无 Token 时刷新后仍 401，会造成无限重载死循环
+            clearAuthCookies(`HTTP ${r.status}`);
+
+            // 本地开发环境优先恢复免登录 Mock
+            if (useDevMock()) return null;
+
+            // Mock 不可用 → 停止 loading，展示钉钉登录按钮
+            console.warn('🚪 [AuthGate] 未登录 → 展示钉钉登录页');
+            setLoading(false);
+            setError('未登录');
+            return null; // 中断后续处理
           }
           // 200 或其他状态码 → 继续解析响应体
           return r.json().catch(() => null);
@@ -109,15 +120,16 @@ export function AuthGate({ children, loginError }: AuthGateProps) {
         .then((data) => {
           if (cancelled) return;
 
-          // clearTokenAndReload 中断时 data 为 null
+          // 401/403 分支或解析失败时 data 为 null
           if (data === null) return;
 
           if (data && data.success) {
             const u = data.user;
             // v18.0: 检查是否为新版 RBAC token（旧 token 无 role 或 role 为 undefined）
             if (u.role === undefined || u.role === null) {
-              console.warn('🗑️ [AuthGate] 旧版 token 检测（role 字段缺失），清除并重载');
-              clearTokenAndReload('旧版 token（无 role 字段）');
+              // 旧版 token：清 Cookie 后只刷新一次（刷新后无 Cookie → 401 → 登录页）
+              console.warn('🗑️ [AuthGate] 旧版 token 检测（role 字段缺失）→ 清除并刷新一次');
+              reloadOnceForLegacyToken('旧版 token（无 role 字段）');
               return;
             }
             setUser({
@@ -134,8 +146,12 @@ export function AuthGate({ children, loginError }: AuthGateProps) {
             });
           } else if (data && !data.success) {
             // 后端明确返回失败（但不是 401/403，通常不会到这里）
+            // 同样禁止 reload，避免后端持续返回失败时形成刷新死循环
             console.warn('🗑️ [AuthGate] 后端返回失败:', data.error);
-            clearTokenAndReload(data.error || '未登录');
+            clearAuthCookies(data.error || '未登录');
+            if (useDevMock()) return;
+            setLoading(false);
+            setError(data.error || '未登录');
           } else if (!useDevMock()) {
             // data 为 null（JSON 解析失败，但 HTTP 不是 401/403）
             setError('响应异常，请重试');
@@ -307,19 +323,26 @@ export function useCurrentUser() {
   useEffect(() => {
     let cancelled = false;
 
-    const clearAndReload = (reason: string) => {
-      if (cancelled) return;
-      console.warn('🗑️ [useCurrentUser] 鉴权失败，清除 Cookie 并重载:', reason);
+    // 清除本地无效 Cookie（不刷新页面）
+    const clearAuthCookies = (reason: string) => {
+      console.warn('🗑️ [useCurrentUser] 清除无效 Cookie:', reason);
       document.cookie = 'token=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/;';
+    };
+
+    // 仅旧版 token 场景刷新一次；刷新后无 Cookie → 401 → 不再重载
+    const reloadOnceForLegacyToken = (reason: string) => {
+      if (cancelled) return;
+      clearAuthCookies(reason);
+      console.warn('🔄 [useCurrentUser] 旧版凭证已清除，刷新一次以重新登录');
       setTimeout(() => { if (!cancelled) window.location.reload(); }, 150);
     };
 
     fetch('/api/dingtalk/me')
       .then((r) => {
         if (cancelled) return null;
-        // 只有 HTTP 401/403 才清理 Cookie
+        // 401/403：清除 Cookie 后停止等待，展示登录页（严禁 reload，防止无限刷新）
         if (r.status === 401 || r.status === 403) {
-          clearAndReload(`HTTP ${r.status}`);
+          clearAuthCookies(`HTTP ${r.status}`);
           return null;
         }
         return r.json().catch(() => null);
@@ -329,7 +352,7 @@ export function useCurrentUser() {
         if (d.success) {
           const u = d.user;
           if (u.role === undefined || u.role === null) {
-            clearAndReload('旧版 token（无 role 字段）');
+            reloadOnceForLegacyToken('旧版 token（无 role 字段）');
             return;
           }
           setUser({

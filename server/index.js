@@ -824,6 +824,9 @@ async function getUserNameByUserId(userId) {
 // v18.0: RBAC 权限校验辅助函数（依赖 req.user 已挂载）
 function canViewContract(req) { return req.user && (req.user.can_view_contract === true || req.user.role === 'super_admin'); }
 function canEditContract(req) { return req.user && (req.user.can_edit_contract === true || req.user.role === 'super_admin'); }
+function isSuperAdmin(req)  { return req.user && req.user.role === 'super_admin'; }
+// v18.1: 人员与权限管理入口 — super_admin 与 sys_admin 均可访问
+function canManageUsers(req) { return req.user && (req.user.role === 'super_admin' || req.user.role === 'sys_admin'); }
 
 function authMiddleware(req, res, next) {
   console.log('📦 [Auth] 收到请求:', req.method, req.url);
@@ -10092,6 +10095,130 @@ app.get('/api/contracts/:id/file-fees', authMiddleware, async (req, res) => {
     if (error) throw error;
     res.json({ success: true, data: data || [] });
   } catch (err) { console.error('❌ 获取文件费失败:', err.message); res.status(500).json({ success: false, error: err.message }); }
+});
+
+// ══════════════════════════════════════════════════════════════
+// v18.1: 人员与权限管理 API（仅 super_admin / sys_admin 可访问）
+// ══════════════════════════════════════════════════════════════
+
+// GET /api/sys-users — 获取用户列表，支持 keyword 搜索
+app.get('/api/sys-users', authMiddleware, async (req, res) => {
+  try {
+    if (!canManageUsers(req)) {
+      return res.status(403).json({ success: false, error: '仅超级管理员或系统管理员可访问' });
+    }
+
+    const keyword = (req.query.keyword || '').trim();
+
+    let query = supabase
+      .from('sys_users')
+      .select('*')
+      .order('id', { ascending: true });
+
+    if (keyword) {
+      const kw = keyword.replace(/%/g, '\\%').replace(/_/g, '\\_');
+      query = query.or(`name.ilike.%${kw}%,department.ilike.%${kw}%`);
+    }
+
+    const { data, error } = await query;
+    if (error) throw error;
+
+    console.log(`👥 GET /api/sys-users keyword="${keyword}" → ${(data || []).length} rows`);
+    res.json({ success: true, data: data || [] });
+  } catch (err) {
+    console.error('❌ 获取用户列表失败:', err.message);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// PUT /api/sys-users/:id — 修改用户权限（含审计日志）
+app.put('/api/sys-users/:id', authMiddleware, async (req, res) => {
+  try {
+    if (!canManageUsers(req)) {
+      return res.status(403).json({ success: false, error: '仅超级管理员或系统管理员可访问' });
+    }
+
+    const id = parseInt(req.params.id);
+    if (isNaN(id)) {
+      return res.status(400).json({ success: false, error: '无效的用户 ID' });
+    }
+
+    // 先查出旧值（用于审计日志）
+    const { data: oldUser, error: fetchErr } = await supabase
+      .from('sys_users')
+      .select('*')
+      .eq('id', id)
+      .single();
+
+    if (fetchErr) {
+      if (fetchErr.code === 'PGRST116') {
+        return res.status(404).json({ success: false, error: '用户不存在' });
+      }
+      throw fetchErr;
+    }
+
+    // 允许更新的字段白名单
+    const allowedFields = ['role', 'status', 'can_view_contract', 'can_edit_contract', 'department', 'position'];
+    const record = {};
+    const changes = [];
+
+    for (const field of allowedFields) {
+      if (req.body[field] !== undefined && req.body[field] !== oldUser[field]) {
+        record[field] = req.body[field];
+        changes.push(`${field}: "${oldUser[field]}" → "${req.body[field]}"`);
+      }
+    }
+
+    if (Object.keys(record).length === 0) {
+      return res.json({ success: true, message: '无变更', data: oldUser });
+    }
+
+    // 更新 sys_users 表
+    const { data: updated, error: updateErr } = await supabase
+      .from('sys_users')
+      .update(record)
+      .eq('id', id)
+      .select()
+      .single();
+
+    if (updateErr) throw updateErr;
+
+    // 写入审计日志（字段严格对齐 sys_audit_logs 表结构）
+    // 表字段: user_id / union_id / name / action / target_type / target_id / detail(JSONB) / ip_address
+    const operatorId = req.user.user_id || req.user.userId || req.user.openId || '';
+    const operatorName = req.user.name || '';
+    const auditEntry = {
+      user_id: operatorId,                 // 操作人 ID
+      name: operatorName,                  // 操作人姓名
+      action: '修改人员权限',
+      target_type: 'sys_users',
+      target_id: String(id),               // 被修改人 ID
+      detail: {
+        target_name: oldUser.name,         // 被修改人姓名
+        changes,                           // 变更内容数组
+      },
+      ip_address: req.ip || req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '',
+      created_at: new Date().toISOString(),
+    };
+
+    // Supabase 的 insert 不会 reject，必须显式检查返回的 error
+    supabase.from('sys_audit_logs').insert(auditEntry).then(
+      ({ error: auditErr }) => {
+        if (auditErr) {
+          console.warn('⚠️ 审计日志写入失败（非致命）:', auditErr.message);
+          return;
+        }
+        console.log(`📝 审计日志已写入: ${operatorName}(${operatorId}) 修改了 ${oldUser.name}(${id}) 的权限 → ${changes.join('; ')}`);
+      },
+      (e) => console.warn('⚠️ 审计日志写入失败（非致命）:', e.message)
+    );
+
+    console.log(`✅ 权限已更新: ${oldUser.name} | ${changes.join('; ')} | 操作人: ${req.user.name}`);
+    res.json({ success: true, data: updated, changes });
+  } catch (err) {
+    console.error('❌ 修改用户权限失败:', err.message);
+    res.status(500).json({ success: false, error: err.message });
+  }
 });
 
 // ============================================================

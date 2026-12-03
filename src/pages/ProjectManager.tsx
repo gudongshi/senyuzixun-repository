@@ -21,6 +21,7 @@ import TaskDetailDrawer from '../components/TaskDetailDrawer';
 import StaffQualificationManager from '../components/StaffQualificationManager';
 import SiteContentManager from '../components/SiteContentManager';
 import SiteCMSManager from '../components/site/SiteCMSManager';
+import UserPermissions from './UserPermissions';
 
 // ============================================================
 // 类型定义
@@ -143,6 +144,10 @@ interface UserInfo {
   userId: string;
   name: string;
   loginTime: number;
+  /** v18.1 RBAC 角色：super_admin / sys_admin / user / guest */
+  role?: string;
+  can_view_contract?: boolean;
+  can_edit_contract?: boolean;
   roles?: { dashboard?: boolean; [key: string]: any };
 }
 
@@ -2704,6 +2709,7 @@ export default function ProjectManager() {
         activePage={activePage}
         onNavigate={navigateTo}
         userName={user?.name}
+        userRole={user?.role}
         onLogout={handleLogout}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed(c => !c)}
@@ -3625,18 +3631,8 @@ export default function ProjectManager() {
           <ContractLedger onCreateProject={handleCreateFromContract} />
         )}
 
-        {/* ── 系统设置页面（占位）── */}
-        {activePage === 'settings' && (
-          <div className="p-6">
-            <div className="max-w-2xl mx-auto">
-              <div className="bg-white border border-slate-200 rounded-2xl shadow-sm p-8 text-center">
-                <Settings className="size-12 mx-auto mb-4 text-slate-300" />
-                <h2 className="text-lg font-bold text-slate-800 mb-2">系统设置</h2>
-                <p className="text-slate-500 text-sm">系统设置功能正在建设中，敬请期待。</p>
-              </div>
-            </div>
-          </div>
-        )}
+        {/* ── 系统设置 → 人员权限管理 v18.1 ── */}
+        {activePage === 'settings' && <UserPermissions />}
       </div>
     </div>
   );

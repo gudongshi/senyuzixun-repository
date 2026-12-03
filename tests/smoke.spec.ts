@@ -103,6 +103,120 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     console.log('✅ 冒烟测试通过：知识库智能问答页面渲染正常');
   });
 
+  test('侧边栏导航 → 人员权限管理页面渲染正常', async ({ page }) => {
+    // ── 注入 cookie 并导航 ──
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'networkidle' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+
+    // ── 当前用户为 super_admin，侧边栏应出现「系统设置」──
+    await page.waitForSelector('text=系统设置', { timeout: 15000 });
+    await page.click('text=系统设置');
+    await page.waitForTimeout(800);
+
+    // ── 断言人员权限管理面板可见 ──
+    await expect(page.getByRole('heading', { name: '人员权限管理' })).toBeVisible({ timeout: 10000 });
+    await expect(page.getByPlaceholder('搜索姓名或部门…')).toBeVisible({ timeout: 5000 });
+    await expect(page.getByRole('columnheader', { name: '角色' })).toBeVisible({ timeout: 5000 });
+    await expect(page.getByRole('columnheader', { name: '合同查看' })).toBeVisible({ timeout: 5000 });
+    // 等待人员列表加载完成（首行出现「编辑权限」按钮）
+    await page.getByRole('button', { name: '编辑权限' }).first().waitFor({ state: 'visible', timeout: 15000 });
+
+    // ── 截图保存（列表页）──
+    await page.screenshot({
+      path: 'test-results/smoke-user-permissions.png',
+      fullPage: true,
+    });
+
+    // ── 打开首个「编辑权限」弹窗并校验控件 ──
+    await page.getByRole('button', { name: '编辑权限' }).first().click();
+    await expect(page.getByRole('heading', { name: '编辑权限' })).toBeVisible({ timeout: 5000 });
+    await expect(page.locator('#user-role')).toBeVisible({ timeout: 5000 });
+    await expect(page.locator('#user-status')).toBeVisible({ timeout: 5000 });
+    await expect(page.locator('#can-view-contract')).toBeVisible({ timeout: 5000 });
+    await expect(page.locator('#can-edit-contract')).toBeVisible({ timeout: 5000 });
+
+    // 等待弹窗打开动画结束，避免截到半透明中间态
+    await page.waitForTimeout(500);
+
+    // ── 截图保存（编辑弹窗）──
+    await page.screenshot({
+      path: 'test-results/smoke-user-permissions-dialog.png',
+    });
+
+    // 关闭弹窗，避免影响后续断言
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('heading', { name: '编辑权限' })).toBeHidden({ timeout: 5000 });
+
+    // ══ Tab 2：按功能查看 ══
+    await page.getByRole('tab', { name: '按功能查看' }).click();
+
+    // 左侧功能菜单
+    await expect(page.getByRole('button', { name: /合同查看/ })).toBeVisible({ timeout: 10000 });
+    await expect(page.getByRole('button', { name: /合同编辑/ })).toBeVisible({ timeout: 5000 });
+    await expect(page.getByRole('button', { name: /人员权限管理/ })).toBeVisible({ timeout: 5000 });
+    await expect(page.getByRole('button', { name: '添加人员' })).toBeVisible({ timeout: 5000 });
+
+    // 等待右侧人员名单加载（拥有「合同查看」的人员）
+    await page.getByRole('button', { name: '移除' }).first().waitFor({ state: 'visible', timeout: 15000 }).catch(() => {});
+
+    await page.screenshot({
+      path: 'test-results/smoke-user-permissions-by-feature.png',
+    });
+
+    // 切换到「合同编辑」功能
+    await page.getByRole('button', { name: /合同编辑/ }).click();
+    await expect(page.getByRole('heading', { name: '合同编辑' })).toBeVisible({ timeout: 5000 });
+
+    // 打开「添加人员」弹窗，勾选一名候选人
+    await page.getByRole('button', { name: '添加人员' }).click();
+    await expect(page.getByRole('heading', { name: '添加人员 — 合同编辑' })).toBeVisible({ timeout: 5000 });
+    const addDialog = page.getByRole('dialog');
+    await expect(addDialog.getByPlaceholder('搜索姓名或部门…')).toBeVisible({ timeout: 5000 });
+    await page.waitForTimeout(500);
+    await page.getByRole('checkbox').first().check();
+    await expect(page.getByText(/已选择 1 人/)).toBeVisible({ timeout: 5000 });
+
+    await page.screenshot({
+      path: 'test-results/smoke-user-permissions-add-dialog.png',
+    });
+
+    // 关闭弹窗（不实际提交，避免修改线上测试数据）
+    await page.getByRole('button', { name: '取消' }).click();
+    await expect(page.getByRole('heading', { name: '添加人员 — 合同编辑' })).toBeHidden({ timeout: 5000 });
+
+    console.log('✅ 冒烟测试通过：人员权限管理页面渲染正常（按人员 + 按功能双视角）');
+  });
+
+  test('401 未登录 → 本地 dev Mock 注入且不刷新死循环', async ({ page }) => {
+    let mainFrameNavigations = 0;
+    page.on('framenavigated', (frame) => {
+      if (frame === page.mainFrame()) mainFrameNavigations++;
+    });
+
+    // 模拟后端返回 401（未登录）
+    await page.route('**/api/dingtalk/me', (route) =>
+      route.fulfill({
+        status: 401,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: false, error: '未登录' }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+
+    // dev 环境应自动注入 Mock 用户并进入工作台，而不是停在登录页或反复刷新
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await page.waitForTimeout(2000);
+
+    // 初始导航 1 次；若发生 window.location.reload() 死循环，计数会持续增长
+    expect(mainFrameNavigations).toBeLessThanOrEqual(2);
+
+    console.log('✅ 冒烟测试通过：401 不再触发刷新死循环，dev Mock 正常生效');
+  });
+
   test('知识库智能问答 → AI 回答返回正常（RAG 链路）', async ({ page }) => {
     // ── 注入 cookie 并导航到知识库 ──
     await page.context().addCookies([

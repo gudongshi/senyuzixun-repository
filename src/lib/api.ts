@@ -84,3 +84,57 @@ export function patchFetch(): void {
     return _originalFetch(input, init);
   };
 }
+
+// ══════════════════════════════════════════════════════════════
+// v18.1: 人员与权限管理 API
+// ══════════════════════════════════════════════════════════════
+
+/** sys_users 表的用户记录 */
+export interface SysUser {
+  id: number;
+  user_id: string;
+  union_id: string | null;
+  name: string;
+  department: string | null;
+  position: string | null;
+  role: 'super_admin' | 'sys_admin' | 'user' | 'guest';
+  status: 'active' | 'inactive';
+  can_view_contract: boolean;
+  can_edit_contract: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+/** 获取全员列表，支持按姓名/部门搜索 */
+export async function fetchSysUsers(keyword?: string): Promise<SysUser[]> {
+  const params = new URLSearchParams();
+  if (keyword && keyword.trim()) {
+    params.set('keyword', keyword.trim());
+  }
+  const qs = params.toString();
+  const url = `/api/sys-users${qs ? '?' + qs : ''}`;
+
+  const resp = await apiFetch(url);
+  const body = await resp.json();
+  if (!resp.ok || !body.success) {
+    throw new Error(body.error || `获取用户列表失败 (${resp.status})`);
+  }
+  return body.data as SysUser[];
+}
+
+/** 修改用户权限字段 */
+export async function updateSysUser(
+  id: number,
+  data: Partial<Pick<SysUser, 'role' | 'status' | 'can_view_contract' | 'can_edit_contract' | 'department' | 'position'>>
+): Promise<{ success: boolean; data?: SysUser; changes?: string[]; message?: string }> {
+  const resp = await apiFetch(`/api/sys-users/${id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  });
+  const body = await resp.json();
+  if (!resp.ok || !body.success) {
+    throw new Error(body.error || `修改用户权限失败 (${resp.status})`);
+  }
+  return body;
+}

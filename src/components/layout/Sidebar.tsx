@@ -38,9 +38,17 @@ interface SidebarProps {
   onNavigate: (page: PageKey) => void;
   userName?: string;
   userAvatar?: string;
+  /** 当前登录用户角色 — 用于「系统设置」入口的可见性控制（仅 super_admin / sys_admin） */
+  userRole?: string;
   onLogout: () => void;
   collapsed: boolean;
   onToggleCollapse: () => void;
+}
+
+/** 按角色过滤导航项：「系统设置」仅超级管理员/系统管理员可见 */
+function getVisibleNavItems(userRole?: string): NavItem[] {
+  const canManageUsers = userRole === 'super_admin' || userRole === 'sys_admin';
+  return NAV_ITEMS.filter((item) => item.key !== 'settings' || canManageUsers);
 }
 
 // ============================================================
@@ -51,10 +59,13 @@ export default function Sidebar({
   onNavigate,
   userName,
   userAvatar,
+  userRole,
   onLogout,
   collapsed,
   onToggleCollapse,
 }: SidebarProps) {
+  const visibleItems = getVisibleNavItems(userRole);
+
   return (
     <>
       {/* ── 桌面端侧边栏 ── */}
@@ -87,7 +98,7 @@ export default function Sidebar({
 
         {/* 导航菜单 */}
         <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-          {NAV_ITEMS.map((item) => {
+          {visibleItems.map((item) => {
             const isActive = activePage === item.key;
             return (
               <button
@@ -164,6 +175,7 @@ export default function Sidebar({
         onNavigate={onNavigate}
         userName={userName}
         userAvatar={userAvatar}
+        userRole={userRole}
         onLogout={onLogout}
       />
     </>
@@ -178,9 +190,11 @@ function MobileSidebar({
   onNavigate,
   userName,
   userAvatar,
+  userRole,
   onLogout,
 }: Omit<SidebarProps, 'collapsed' | 'onToggleCollapse'>) {
   const [open, setOpen] = useState(false);
+  const visibleItems = getVisibleNavItems(userRole);
 
   return (
     <>
@@ -228,7 +242,7 @@ function MobileSidebar({
 
         {/* 导航 */}
         <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-          {NAV_ITEMS.map((item) => {
+          {visibleItems.map((item) => {
             const isActive = activePage === item.key;
             return (
               <button
