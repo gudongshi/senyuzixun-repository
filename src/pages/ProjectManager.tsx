@@ -3439,7 +3439,8 @@ export default function ProjectManager() {
                     <p className="text-sm text-slate-500">查询集团人员证书、职称等资质信息</p>
                   </div>
                   {/* 仅管理员可见：人员资质管理入口 */}
-                  {user?.roles?.dashboard && (
+                  {/* v18.0 RBAC: 可编辑合同台账 = 管理人员资质 */}
+                  {(user?.can_edit_contract === true || user?.role === 'super_admin') && (
                     <button
                       onClick={() => setStaffQualManagerOpen(true)}
                       className="ml-auto flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 text-white text-sm font-medium hover:bg-slate-700 transition-all shrink-0"

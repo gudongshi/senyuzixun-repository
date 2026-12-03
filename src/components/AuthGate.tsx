@@ -1,42 +1,41 @@
 import { useState, useEffect, createContext, useContext, type ReactNode } from 'react';
 
 // ============================================================
-// AuthGate — 登录守卫组件
+// AuthGate — 登录守卫组件 (v18.0 RBAC)
 //
 // 1. URL 带 ?test_bypass=1 → 跳过钉钉登录，注入测试用户（临时后门）
-// 2. 本地开发环境 → 注入 mock 用户
+// 2. 本地开发环境 → 注入 mock 用户（super_admin）
 // 3. 挂载后调用 GET /api/dingtalk/me 检测登录态
-// 4. 已登录 → 通过 UserContext 提供用户信息（含 roles），渲染 children
+// 4. 已登录 → 通过 UserContext 提供用户信息（含 RBAC 字段），渲染 children
 // 5. 未登录 → 显示「钉钉登录」按钮，跳转钉钉 OAuth 授权页
 // 6. 检测中 → 全屏 loading spinner
-// 7. 无任何角色权限 → 显示"您没有访问任何模块的权限"
+// 7. role === 'guest' 且 status === 'inactive' → 显示"无权限"页面
 // ============================================================
 
 const APP_ID = import.meta.env.VITE_DINGTALK_APP_ID as string;
-// 保留当前路径，确保钉钉登录后能回到用户最初访问的页面（如 /project-manager）
-// 若 URL 已含 code 参数（根路径且带 code），则不再拼接路径，避免死循环
 const currentPath =
   window.location.pathname === '/' && !window.location.search.includes('code')
     ? ''
     : window.location.pathname;
 const REDIRECT = window.location.origin + currentPath;
 
-/** 登录页中显示的提示文字（可用于外部注入错误信息） */
 interface AuthGateProps {
   children: ReactNode;
-  /** 登录失败时显示的错误信息 */
   loginError?: string | null;
 }
 
-/** 后端 /api/dingtalk/me 返回的用户信息 */
+/** 后端 /api/dingtalk/me 返回的用户信息 (v18.0 RBAC) */
 export interface UserInfo {
+  id: number;
   userId: string;
+  user_id: string;
   name: string;
+  department: string | null;
+  position: string | null;
+  role: string;              // 'super_admin' | 'user' | 'guest'
+  can_view_contract: boolean;
+  can_edit_contract: boolean;
   loginTime?: number;
-  roles: {
-    dashboard: boolean;
-    manager: boolean;
-  };
 }
 
 // ── 用户上下文 ──
@@ -56,17 +55,21 @@ export function AuthGate({ children, loginError }: AuthGateProps) {
     let cancelled = false;
 
     // v11.4: 本地开发环境 — 先尝试真实登录，失败则注入 Mock 用户
-    // import.meta.env.DEV 在 npm run build 时为 false，整块代码被 tree-shake 剔除
     const useDevMock = () => {
       if (!import.meta.env.DEV) return false;
-      console.log('🔧 [DEV] 启用本地 Mock 用户，拥有高管权限');
-      // v11.6: 写入 mock token cookie，所有 API 请求自动携带
+      console.log('🔧 [DEV] 启用本地 Mock 用户（超级管理员）');
       document.cookie = 'token=dev-mock-token;path=/;SameSite=Lax';
       setUser({
+        id: 0,
         userId: 'dev',
-        name: '赵萃(本地测试)',
+        user_id: 'dev',
+        name: '赵莘(本地测试)',
+        department: null,
+        position: null,
+        role: 'super_admin',
+        can_view_contract: true,
+        can_edit_contract: true,
         loginTime: Date.now(),
-        roles: { dashboard: true, manager: true },
       });
       setLoading(false);
       return true;
@@ -79,10 +82,16 @@ export function AuthGate({ children, loginError }: AuthGateProps) {
         if (data.success) {
           const u = data.user;
           setUser({
-            userId: u.userId,
-            name: u.name,
+            id: u.id || 0,
+            userId: u.userId || '',
+            user_id: u.user_id || '',
+            name: u.name || '',
+            department: u.department || null,
+            position: u.position || null,
+            role: u.role || 'guest',
+            can_view_contract: u.can_view_contract || false,
+            can_edit_contract: u.can_edit_contract || false,
             loginTime: u.loginTime,
-            roles: u.roles || { dashboard: false, manager: false },
           });
         } else if (!useDevMock()) {
           setError(data.error || '未登录');
@@ -117,8 +126,8 @@ export function AuthGate({ children, loginError }: AuthGateProps) {
 
   // ── 已登录 → 透传 children（通过 Context 提供用户信息）──
   if (user) {
-    // 检查是否没有任何角色权限
-    if (!user.roles.dashboard && !user.roles.manager) {
+    // v18.0: RBAC — guest 且 inactive 的用户无任何权限
+    if (user.role === 'guest') {
       return (
         <div className="flex items-center justify-center h-screen bg-gradient-to-br from-blue-50 to-indigo-100">
           <div className="flex flex-col items-center gap-6 p-10 bg-white rounded-2xl shadow-lg max-w-sm w-full mx-4 text-center">
@@ -147,7 +156,6 @@ export function AuthGate({ children, loginError }: AuthGateProps) {
   // ── 未登录 → 登录页 ──
   const displayError = loginError || error;
 
-  // 获取当前 URL 中的 code 参数（用于调试）
   const urlParams = new URLSearchParams(window.location.search);
   const codeFromUrl = urlParams.get('code');
 
@@ -159,7 +167,6 @@ export function AuthGate({ children, loginError }: AuthGateProps) {
     `&scope=openid` +
     `&prompt=consent`;
 
-  // 复制文本到剪贴板的辅助函数
   const copyToClipboard = (text: string) => {
     navigator.clipboard.writeText(text).then(
       () => alert('已复制到剪贴板'),
@@ -170,7 +177,6 @@ export function AuthGate({ children, loginError }: AuthGateProps) {
   return (
     <div className="flex items-center justify-center h-screen bg-gradient-to-br from-blue-50 to-indigo-100">
       <div className="flex flex-col items-center gap-6 p-10 bg-white rounded-2xl shadow-lg max-w-sm w-full mx-4">
-        {/* 图标 */}
         <div className="size-16 rounded-full bg-blue-500 flex items-center justify-center shadow-md">
           <svg className="size-8 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
             <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
@@ -179,20 +185,17 @@ export function AuthGate({ children, loginError }: AuthGateProps) {
           </svg>
         </div>
 
-        {/* 标题 */}
         <div className="text-center space-y-1">
           <h2 className="text-xl font-bold text-gray-800">森宇集团项目指挥大屏</h2>
           <p className="text-sm text-gray-500">请使用钉钉账号登录后查看</p>
         </div>
 
-        {/* 错误提示 */}
         {displayError && (
           <div className="w-full px-3 py-2 bg-red-50 border border-red-100 rounded-lg">
             <p className="text-xs text-red-600 text-center">{displayError}</p>
           </div>
         )}
 
-        {/* 调试信息：如果 URL 中有 code，显示出来并提供复制按钮 */}
         {codeFromUrl && (
           <div className="w-full p-3 bg-gray-50 border border-gray-200 rounded-lg text-xs">
             <p className="font-mono text-gray-700 break-all">
@@ -210,12 +213,10 @@ export function AuthGate({ children, loginError }: AuthGateProps) {
           </div>
         )}
 
-        {/* 登录按钮 */}
         <a
           href={loginUrl}
           className="inline-flex items-center gap-2 px-8 py-3 bg-blue-500 hover:bg-blue-600 text-white font-medium rounded-lg transition-colors shadow-md hover:shadow-lg active:scale-95"
         >
-          {/* 钉钉图标（简化的 D 形 logo） */}
           <svg className="size-5" viewBox="0 0 24 24" fill="currentColor">
             <path d="M12 2C6.477 2 2 6.477 2 12s4.477 10 10 10 10-4.477 10-10S17.523 2 12 2zm3.5 5.5h-7a.75.75 0 0 0-.75.75v2.5a.75.75 0 0 0 1.5 0V9h5v6h-2.25a.75.75 0 0 0 0 1.5h3a.75.75 0 0 0 .75-.75v-7.5a.75.75 0 0 0-.75-.75z" />
           </svg>
@@ -226,7 +227,7 @@ export function AuthGate({ children, loginError }: AuthGateProps) {
   );
 }
 
-// ── 导出一个 Hook 供其他组件获取当前用户 ──
+// ── 独立 Hook：供不需要 AuthGate 包裹的组件使用 ──
 export function useCurrentUser() {
   const [user, setUser] = useState<UserInfo | null>(null);
   const [loading, setLoading] = useState(true);
@@ -237,11 +238,18 @@ export function useCurrentUser() {
       .then((r) => r.json())
       .then((d) => {
         if (!cancelled && d.success) {
+          const u = d.user;
           setUser({
-            userId: d.user.userId,
-            name: d.user.name,
-            loginTime: d.user.loginTime,
-            roles: d.user.roles || { dashboard: false, manager: false },
+            id: u.id || 0,
+            userId: u.userId || '',
+            user_id: u.user_id || '',
+            name: u.name || '',
+            department: u.department || null,
+            position: u.position || null,
+            role: u.role || 'guest',
+            can_view_contract: u.can_view_contract || false,
+            can_edit_contract: u.can_edit_contract || false,
+            loginTime: u.loginTime,
           });
         }
       })

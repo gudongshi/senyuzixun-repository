@@ -446,236 +446,10 @@ if (!DINGTALK_APP_KEY || !DINGTALK_APP_SECRET) {
 const JWT_SECRET = process.env.JWT_SECRET || 'senyu-dashboard-jwt-secret-2024';
 
 // ============================================================
-// 白名单配置（双白名单分权）
+// 权限控制：不再使用硬编码白名单。
+// 用户权限完全由 sys_users 表驱动，通过 JWT payload 传递。
+// 迁移数据: node server/migrate-rbac-data.js
 // ============================================================
-// 大屏访问白名单（高管层 / 战略决策者）
-const ALLOWED_USERS_DASHBOARD = [
-  "RWATGRZfsEJGwSILSZyXvwiEiE",   // 赵莘
-  //"iPKWiSGfv7mKA0shWMre4AiSAiEiE", // 孙静（企业）
-  "ckkeeeBa4sBOISXHkd9QZAiEiE",   // 尹萍（企业）
-  "zAjffiPGiPGnP1rbsiiCNfysQiEiE", // 何朝辉（企业）
-  "JiPii1oD0VBcPc3eo4Nn3VPAiEiE", // 徐钢
-  "JiPii1oD0VBcNGwSILSZyXvwiEiE", // 张劲
-  "FiiV6vwpt7us9WKiPgSvKqFwiEiE", // 张国尚（企业）
-];
-
-// 项目管理后台访问白名单（全员，从钉钉导出）
-const ALLOWED_USERS_MANAGER = [
-  "uvaPFiPc6fXH6MeZDvPsMIgiEiE", // 白军
-  "npOPf6usnI4SWiiJ0tFvFuwiEiE", // 鲍春华
-  "0XG2ngyoQBBM6nk6iSyvqawiEiE", // 陈正堃
-  "qTjWxJbiSKWnWIYyVs0VxfAiEiE", // 迟艳飞
-  "kZF3CY3fmkwxe08v33pBHwiEiE", // 迟艳飞（企业）
-  "FdzDLUiSbEVcdHhtlRXA8HwiEiE", // 崔强
-  "BA9vaG6IYIpND4Z4VPoNOwiEiE", // 戴杰
-  "pekOAYpPiPGJ3wJt7IFZULgiEiE", // 单提升
-  "9iiOwxRNVCPZXOQ846pcyiiAiEiE", // 单提升（企业）
-  "6Xu5RVboeiSuiioJ6rKuU0gAiEiE", // 德海龙
-  "ziSZ5NPK6h1IlGCB8F2bvnwiEiE", // 德海龙（企业）
-  "OhPGIQnKEiSeOp2m7HQCtVwiEiE", // 翟明健
-  "ygiiHI8svliitXOQ846pcyiiAiEiE", // 段毅
-  "jDSgkvftWlSChGon0dA5sQiEiE", // 冯日芳
-  "q1pdkLRyfpYXyuOzsCpQmgiEiE", // 冯日芳（企业）
-  "T4T4yFjVIUOhPVUwJGxx5AiEiE", // 高
-  "BxP6ZofiPalcSWiiJ0tFvFuwiEiE", // 高超
-  "5Vzt7kZ9CXYXksMiS6B9cTAiEiE", // 高超（企业）
-  "zuMYSuSiP79cSWiiJ0tFvFuwiEiE", // 高恩龙
-  "ii1Evjk3ehEY8l1dZPr5GwAiEiE", // 高扬
-  "4hWLBYOgPt1JtwltXSdq2giEiE", // 高扬（企业）
-  "RYV9mkESJdwkTVGxl0ZhcgiEiE", // 高宇
-  "KbdnemAIwTOiioJ6rKuU0gAiEiE", // 高郁
-  "PFNnZ6FtiP5iSXiifdeEiiK1KwiEiE", // 高郁（企业）
-  "es3buNc66iPJ8GY8OkNaCIQiEiE", // 谷思宇
-  "IkAGYno0824XyuOzsCpQmgiEiE", // 谷思宇（企业）
-  "dLVZMKiizii62bQiibV83gREwiEiE", // 郭浩磊
-  "5HwaY1Fodt7zBXxLUJzJiPgiEiE", // 郭珈含
-  "GSiSpIb6EOZ88F4snnbeS6wiEiE", // 韩丽娟
-  "4ECgyYDvTsdDwliPguXH2IQiEiE", // 韩旭
-  "zfhAt8RCl6iPiioJ6rKuU0gAiEiE", // 何朝辉
-  "z4WlCckQI6rIyzzZRNQZQwiEiE", // 何朝辉（企业）
-  "561L5I2vUiiWOp2m7HQCtVwiEiE", // 贺翰林
-  "9bUTZaIQPS08l1dZPr5GwAiEiE", // 贺立群
-  "BHDbnwL5zyCiioJ6rKuU0gAiEiE", // 侯维泽
-  "IHpkfLo4QlY8l1dZPr5GwAiEiE", // 胡文志
-  "jsl0yKiiajgcwyXMn3abcIQiEiE", // 胡文志（企业）
-  "BLHIPDT19krzBXxLUJzJiPgiEiE", // 黄雅璇
-  "gRCkXa6d951M6nk6iSyvqawiEiE", // 黄煜
-  "C4ZaSQCs7z7iPxdVltyGIlAiEiE", // 霍俊山
-  "NFQvhiigwV6UlGCB8F2bvnwiEiE", // 霍俊山（企业）
-  "I4EUKAzLiPA8kzwENF8byKQiEiE", // 季书文
-  "nxJ8ezLNViSZ9n0aXA5mDIwiEiE", // 季书文（企业）
-  "7iS8tCJqPGMkSWiiJ0tFvFuwiEiE", // 蒋子超
-  "kKeciPnbgftRR67PfthiPwWAiEiE", // 蒋子超（企业）
-  "ii0Oeg1fA3gEkTVGxl0ZhcgiEiE", // 金丽颖
-  "25ouNEze6zOiioJ6rKuU0gAiEiE", // 靳春
-  "bZveGUydNPaJh9Caii5gZeQiEiE", // 靳春（企业）
-  "jc4pIsS8b7CiioJ6rKuU0gAiEiE", // 康丽莹
-  "dUf4tB4PiPzp8GY8OkNaCIQiEiE", // 寇婷
-  "UHaDx2pIPDpXDm0N9FiSL5wiEiE", // 寇婷（企业）
-  "MJLQraIxDmokzwENF8byKQiEiE", // 李洪波
-  "blMcNOgxG6YSWiiJ0tFvFuwiEiE", // 李慧婷
-  "xiSuMvQ43c49Qgfpse78zhwiEiE", // 李沛泽
-  "9oWolKiS1PBESWiiJ0tFvFuwiEiE", // 李诗尧
-  "BAUDmbaQJuKBAiiba5RDjNgiEiE", // 李诗尧（企业）
-  "RHXaD0tvua98GY8OkNaCIQiEiE", // 李伟光
-  "g6N1szqXdMFSafbFfs5gzQiEiE", // 李伟光（企业）
-  "AfiPQhNxw7LHWIYyVs0VxfAiEiE", // 李晓曼
-  "tUT80HkkcF2iioJ6rKuU0gAiEiE", // 李鑫
-  "lWgeMHmjANTzBXxLUJzJiPgiEiE", // 李亚强
-  "fm0SLHE8tMX5iSNLmeiPOQkQiEiE", // 李轶男
-  "iSzKAKKcKiiLX16MOmmrZ4cwiEiE", // 李轶男（企业）
-  "ELctmYiSgNQBJ9K9QNv4LYwiEiE", // 廉毅
-  "yrD5InCA1CHWIYyVs0VxfAiEiE", // 梁辉
-  "L3Hxk2iSIiSXY8l1dZPr5GwAiEiE", // 梁慧馨
-  "Bd8khyqEuiPcwyXMn3abcIQiEiE", // 梁慧馨（企业）
-  "hX3ra6iPoR3JttpPiihbttCQiEiE", // 刘广武
-  "sMvks6zCqMVwbiPkoSk74KgiEiE", // 刘广武
-  "ii0FxP2HJnMQSWiiJ0tFvFuwiEiE", // 刘静
-  "tYdFWh16fPEMiPD7tSNB1gwiEiE", // 刘雅文
-  "nYNk7mrUKiS5Jzv29XHiSiSBwiEiE", // 刘艳艳
-  "tpXNiidwmSkfSuuareuuxFAiEiE", // 刘艳艳（企业）
-  "HGx1IydfRben6nyefwRYPQiEiE", // 刘燕
-  "WUVpGYPDiPDFJtwltXSdq2giEiE", // 刘滢婧
-  "nmFEOPdsnqRM6nk6iSyvqawiEiE", // 刘永刚
-  "el7KiSUTmuvnecfPzwcEZRAiEiE", // 刘永刚（企业）
-  "OxRafW7l7bY8l1dZPr5GwAiEiE", // 罗恩阳
-  "ZE3en7eQgl3u2v4O3ER4FQiEiE", // 马洪亮
-  "k1gMTiSC5dthQgfpse78zhwiEiE", // 马洪亮（企业）
-  "Uc9dcglL1uY8l1dZPr5GwAiEiE", // 马菁菁
-  "VEiPDzU9OepAMiPD7tSNB1gwiEiE", // 马菁菁
-  "ZL195Gp7iPfQkzwENF8byKQiEiE", // 马霞
-  "MoanQiPIMO2J9n0aXA5mDIwiEiE", // 马霞（企业）
-  "K4CC3qWt9aUkzwENF8byKQiEiE", // 毛同芳
-  "XgTrZ6giigFhJ9K9QNv4LYwiEiE", // 毛同芳（企业）
-  "7U7monhgsP6Op2m7HQCtVwiEiE", // 钱雨慧
-  "tCHN67bajmEsgjforaEToQiEiE", // 秦嘉悦
-  "8DQRRBxhdgd8GY8OkNaCIQiEiE", // 曲源
-  "UPLsywzrV7Lsh8qthUnkqQiEiE", // 曲源（企业）
-  "NiPiPjBGdhu3MSWiiJ0tFvFuwiEiE", // 尚云玲
-  "0xG3eLwso0ii8Tt6CreQHnQiEiE", // 尚云玲（企业）
-  "j7z8Q68naazsUCz92oOaSAiEiE", // 邵俊杰
-  "Rw1pbM2ph0QILxdzpiPF8CQiEiE", // 邵俊杰（企业）
-  "Y3lPXA4VG2M8l1dZPr5GwAiEiE", // 佘皓
-  "ZGvEjP0BZas8F4snnbeS6wiEiE", // 佘皓（企业）
-  "D4GiSPiPzHJygkzwENF8byKQiEiE", // 宋惠兰
-  "pkjiPiSoHviPCkdHhtlRXA8HwiEiE", // 宋惠兰（企业）
-  "aRxJ08riiWaEMiPD7tSNB1gwiEiE", // 宋仪凡
-  "EVUnv0wq29SOp2m7HQCtVwiEiE", // 宋站镖
-  "xSiSCvXPb0ggkzwENF8byKQiEiE", // 孙贺权
-  "ZEBN1MZHiP5yvsxz0ssPEoQiEiE", // 孙贺权（企业）
-  "fvIGwXO9LFgMiPD7tSNB1gwiEiE", // 孙静
-  "aFsM7XH2iPULSuuareuuxFAiEiE", // 孙静（企业）
-  "c41XxuAKc54iE", // 谈政
-  "RHXaD0tvua88l1dZPr5GwAiEiE", // 唐建华
-  "C6q6amqU1fYlGCB8F2bvnwiEiE", // 唐建华（企业）
-  "IeJooztdPwdM6nk6iSyvqawiEiE", // 滕颖
-  "EUGA3PKzo2ii9iPlnUiS39HTwiEiE", // 滕颖（企业）
-  "GWQoI9BciiHwkTVGxl0ZhcgiEiE", // 佟立
-  "XA0Ur7wiitdoMiPD7tSNB1gwiEiE", // 万方林
-  "p9qDsRI3VhPWIYyVs0VxfAiEiE", // 王海涛
-  "cGOXQFM5aiSc8l1dZPr5GwAiEiE", // 王津
-  "HhC50iSSrDOiie7PCd6vKlUwiEiE", // 王津（企业）
-  "yGsjwSWbZW2Da8IiSSAbc5wiEiE", // 王娜
-  "FuZoWS270J9JtwltXSdq2giEiE", // 王娜（企业）
-  "LIqiPUxR0mgUkzwENF8byKQiEiE", // 王璞
-  "qJTgiiiioajWASWiiJ0tFvFuwiEiE", // 王嵘
-  "VpRTY0v5Z3bILuBuiS0BZygiEiE", // 王嵘（企业）
-  "iiDViPMyfa2CUSWiiJ0tFvFuwiEiE", // 王瑞雪
-  "SRdAiPj5jmnRJtwltXSdq2giEiE", // 王瑞雪（企业）
-  "vS2q5pD1OLESWiiJ0tFvFuwiEiE", // 王双
-  "tjotD4y8VerOgA4BhvwTgQiEiE", // 王双（企业）
-  "uabYHehcetLWIYyVs0VxfAiEiE", // 王婷
-  "3yYQiSVySshSOp2m7HQCtVwiEiE", // 王蔚
-  "crtYhSxqM2okTVGxl0ZhcgiEiE", // 王相乾
-  "iiyiiIAYYsiPAXOgA4BhvwTgQiEiE", // 王新
-  "GokPXKghpYhM6nk6iSyvqawiEiE", // 王新春
-  "LrcH6SpyyiPdiSiPhe4p8SuEwiEiE", // 王新春（企业）
-  "Eh28mmiihUCXecfPzwcEZRAiEiE", // 王旭明
-  "p4KIbiSStaY88l1dZPr5GwAiEiE", // 王瑄
-  "NSkoqDKtiPasvw6iSNxc7FiigiEiE", // 王瑄（企业）
-  "RuEhr7TAFEwSWiiJ0tFvFuwiEiE", // 王燕
-  "m6IvDwGonOCDa8IiSSAbc5wiEiE", // 王燕（企业）
-  "ky171OXbpmbWIYyVs0VxfAiEiE", // 王振桐
-  "IEk6WTOUfBOG94IaPAiiUWAiEiE", // 王振桐（企业）
-  "23nqiSXJqlDyOp2m7HQCtVwiEiE", // 王智
-  "9yg0gnteRiiMS1R5nNNhwogiEiE", // 王智（企业）
-  "ZZeA7aDAQg4MiPD7tSNB1gwiEiE", // 卫雁南
-  "NANzkEgcfDISWiiJ0tFvFuwiEiE", // 魏刚
-  "wg1WuapN2XUXyuOzsCpQmgiEiE", // 吴彬
-  "bhxyK7DSiPY8kTVGxl0ZhcgiEiE", // 吴成
-  "O3klEvMMBnpiSiPhe4p8SuEwiEiE", // 吴旭梁
-  "giSxiPQQXB5VgiE", // 夏立志
-  "jnLGiPJxkeWDn6MhcXZ5gDAiEiE", // 谢公省
-  "5eRziSvnyawMkzwENF8byKQiEiE", // 徐钢
-  "7LCWNdwUusZND4Z4VPoNOwiEiE", // 徐钢（企业）
-  "GEr0YJjp28BM6nk6iSyvqawiEiE", // 徐国颖
-  "IXyniSIl2uFRwbiPkoSk74KgiEiE", // 徐国颖
-  "ffOiiF0M1PqvWIYyVs0VxfAiEiE", // 徐森
-  "ZQiPYcFJrii00SWiiJ0tFvFuwiEiE", // 徐兆龙
-  "iiiP0v2WH7LZ0SWiiJ0tFvFuwiEiE", // 许哲
-  "kWswKbnDMjwkzwENF8byKQiEiE", // 许哲
-  "zu6X4gksPUfWIYyVs0VxfAiEiE", // 杨玢
-  "IkQBEoeCaUU2ukz4hiSeCDAiEiE", // 杨玢（企业）
-  "Of9h2wEBLebzBXxLUJzJiPgiEiE", // 杨迦男
-  "Em5Lol7GiiBJ8GY8OkNaCIQiEiE", // 杨树敏
-  "iiRsXUHmE7CWiioJ6rKuU0gAiEiE", // 杨婷
-  "SIeS2Vf2IwwOKjqbGXcCwAiEiE", // 杨婷（企业）
-  "Ph713fuMMNQkTVGxl0ZhcgiEiE", // 杨宇莆
-  "7Q13YrHv9DckTVGxl0ZhcgiEiE", // 杨玉竹
-  "mHmDoiivW7FqiioJ6rKuU0gAiEiE", // 尹萍
-  "6R9lRtuESHFSafbFfs5gzQiEiE", // 尹萍（企业）
-  "zDiit4qRn5NgSWiiJ0tFvFuwiEiE", // 于德婧
-  "ZL5e1ElHSIz5iSNLmeiPOQkQiEiE", // 于冬建
-  "PtdUAr6btHcS1R5nNNhwogiEiE", // 于冬建（企业）
-  "G2CUPtiiASNskzwENF8byKQiEiE", // 云康利
-  "WNiP3u8UmNsWiioJ6rKuU0gAiEiE", // 云雯
-  "cZ7U1N5KtX8e3a9f46OXxwiEiE", // 云雯（企业）
-  "anZrK3uHiiW4iE", // 张炳文
-  "8BrbiS69A7RV8GY8OkNaCIQiEiE", // 张冬莹
-  "RNaKKO87W34kTVGxl0ZhcgiEiE", // 张芳
-  "gVs4DxTYxyEe3a9f46OXxwiEiE", // 张芳（企业）
-  "GVbhL8Itc8aiioJ6rKuU0gAiEiE", // 张国尚
-  "2rIFIadiiy6f9ILE51KDKHgiEiE", // 张国尚（企业）
-  "5eRziSvnyawPWIYyVs0VxfAiEiE", // 张劲
-  "wvwRxC3l7XwnTvRJLmjzXwiEiE", // 张劲（企业）
-  "nOFcii8d3wspM6nk6iSyvqawiEiE", // 张静波
-  "xrYcJNEaq3xttpPiihbttCQiEiE", // 张亮
-  "ja4wO3x8sXbILuBuiS0BZygiEiE", // 张亮（企业）
-  "4eTtd2UDyvIMiPD7tSNB1gwiEiE", // 张萌
-  "wdv92MiPXycYlGCB8F2bvnwiEiE", // 张明弟
-  "iPyYGV4wbdtASWiiJ0tFvFuwiEiE", // 张培垚
-  "7iS8tCJqPGMmOp2m7HQCtVwiEiE", // 张鹏
-  "KfBhaSHKiix4KVy4bk0puWAiEiE", // 张鹏（企业）
-  "j4zx91oiPZnJ8GY8OkNaCIQiEiE", // 张世瑶
-  "E46oFu3T26gkzwENF8byKQiEiE", // 张维
-  "I0dJGTpMFMegBSUt84kCAwiEiE", // 张维（企业）
-  "Rtz4jFFwmczzBXxLUJzJiPgiEiE", // 张维东
-  "niSMvg3AVxE6iioJ6rKuU0gAiEiE", // 张伟
-  "iSzPZeBzRVQGNBdryM3foZAiEiE", // 张伟（企业）
-  "OiPZfB5xC6MZJWsppOg896QiEiE", // 张文龙
-  "t6YiPNDSXTFwSWiiJ0tFvFuwiEiE", // 张翔
-  "q75S9MBpYP58GY8OkNaCIQiEiE", // 张新
-  "Wpv1s8txBCSChGon0dA5sQiEiE", // 张新（企业）
-  "AKvKVdYIZcPzBXxLUJzJiPgiEiE", // 张轩
-  "NSEdY9xIXUYOKjqbGXcCwAiEiE", // 张轩（企业）
-  "kYBYS4G85XWn6nyefwRYPQiEiE", // 张燕霞
-  "H82xP7QrUvOOp2m7HQCtVwiEiE", // 张杨
-  "t3CdETiiLrcE8F4snnbeS6wiEiE", // 张杨（企业）
-  "QI5OzpenkMMOKjqbGXcCwAiEiE", // 张长虹（企业）
-  "ZIyIliiSiPyOjSuuareuuxFAiEiE", // 张喆
-  "HnDVOmhjo6T16MOmmrZ4cwiEiE", // 张喆（企业）
-  "Koa8u1BfOBv82a9qJmjRUQiEiE", // 赵兵
-  "rIiS6aLl800tM6nk6iSyvqawiEiE", // 赵国盛
-  "wpiiEHH567gzWIYyVs0VxfAiEiE", // 赵莘
-  "472YwAzmhIbn6MhcXZ5gDAiEiE", // 赵莘（企业）
-  "28CH5B4iiK46ChGon0dA5sQiEiE", // 赵雪婷
-  "A3heYSvkkm4vw6iSNxc7FiigiEiE", // 赵雪婷（企业）
-  "a4Lf2R8iPbEdkRrwiit4dmMAiEiE", // 郑文杰
-  "3jDTlC1KBr7GHfMTc1wXBgiEiE", // 郑文杰（企业）
-];
-
-// 合并所有授权用户（用于快速判断是否完全无权限）
-const ALL_ALLOWED_USERS = [...new Set([...ALLOWED_USERS_DASHBOARD, ...ALLOWED_USERS_MANAGER])];
 
 // ============================================================
 // 钉钉 Token 缓存
@@ -1047,12 +821,15 @@ async function getUserNameByUserId(userId) {
 // ============================================================
 // JWT 验证中间件
 // ============================================================
+// v18.0: RBAC 权限校验辅助函数（依赖 req.user 已挂载）
+function canViewContract(req) { return req.user && (req.user.can_view_contract === true || req.user.role === 'super_admin'); }
+function canEditContract(req) { return req.user && (req.user.can_edit_contract === true || req.user.role === 'super_admin'); }
+
 function authMiddleware(req, res, next) {
-  // v11.9: 请求诊断日志
   console.log('📦 [Auth] 收到请求:', req.method, req.url);
   const token = req.cookies?.token || req.headers.authorization?.replace('Bearer ', '');
 
-  // v11.10: DEV mock token — 双重必须：非生产环境 AND 本地请求
+  // DEV mock token — 仅限非生产环境的本地请求
   if (token === 'dev-mock-token') {
     console.log('🍪 [Auth] Cookies 原文:', req.headers.cookie);
     console.log('🌐 [Auth] IP:', req.ip, '| X-Forwarded-For:', req.headers['x-forwarded-for'], '| socket:', req.socket?.remoteAddress);
@@ -1061,14 +838,18 @@ function authMiddleware(req, res, next) {
     const clientIp = req.ip || req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '';
     const host = req.headers.host || '';
 
-    // 必须是本地请求：IP 或 Host 包含本地标识
     const isLocalRequest =
       String(clientIp).includes('127.0.0.1') || String(clientIp).includes('::1') ||
       String(host).includes('localhost') || String(host).includes('127.0.0.1');
 
     if (!isProduction && isLocalRequest) {
-      console.log('🔧 [DEV] Mock token 鉴权通过 → 赵萃(本地测试)');
-      req.user = { userId: 'dev', name: '赵萃(本地测试)', roles: { dashboard: true, manager: true } };
+      console.log('🔧 [DEV] Mock token 鉴权通过 → 赵莘(本地测试/超级管理员)');
+      req.user = {
+        id: 0, user_id: 'dev', userId: 'dev', openId: 'dev',
+        name: '赵莘(本地测试)', department: null,
+        role: 'super_admin', status: 'active',
+        can_view_contract: true, can_edit_contract: true,
+      };
       return next();
     }
 
@@ -1079,19 +860,12 @@ function authMiddleware(req, res, next) {
   if (!token) {
     return res.status(401).json({ success: false, error: '未登录' });
   }
+
   try {
     const decoded = jwt.verify(token, JWT_SECRET);
-    // 双重检查：token 有效，但用户是否仍在白名单中
-    // 兼容 userId 和 unionId（openId）两种格式
-    const isAllowed = ALL_ALLOWED_USERS.includes(decoded.userId) ||
-                      ALL_ALLOWED_USERS.includes(decoded.openId) ||
-                      ALLOWED_USERS_MANAGER.includes(decoded.openId) ||
-                      ALLOWED_USERS_MANAGER.includes(decoded.userId);
-    if (!isAllowed) {
-      console.warn(`⛔ 白名单校验失败: userId=${decoded.userId}, openId=${decoded.openId}`);
-      return res.status(403).json({ success: false, error: '您的访问权限已被撤销，请联系管理员' });
-    }
-    console.log('✅ 白名单校验通过:', decoded.name, 'roles:', decoded.roles);
+    // v18.0: 白名单校验已移除，权限完全由 sys_users 表驱动
+    // JWT payload 中已包含 can_view_contract / can_edit_contract / role
+    console.log('✅ JWT 校验通过:', decoded.name, 'role:', decoded.role);
     req.user = decoded;
     next();
   } catch {
@@ -1191,7 +965,6 @@ app.get('/api/dingtalk/login', async (req, res) => {
     if ((!openId || openId === userId) && userId) {
       try {
         console.log(`📋 openId 无效（当前值: "${openId || '(空)'}"），尝试通过 userId 查询: userId=${userId}`);
-        console.log(`📋 当前 accessToken: ${accessToken ? accessToken.slice(0, 20) + '...' : '(空)'}`);
         const userInfoResp = await axios.get(
           `https://api.dingtalk.com/v1.0/contact/users/${userId}`,
           {
@@ -1210,38 +983,62 @@ app.get('/api/dingtalk/login', async (req, res) => {
       }
     }
 
-    // 如果仍然没有 openId，记录警告
     if (!openId) {
       console.warn(`⚠️ 未能获取用户 openId(unionId)，会议创建将失败`);
     }
 
     const userName = user.nick || user.name || userId || '未知用户';
 
-    // 白名单校验：检查是否在任意一个白名单中（兼容 userId 和 unionId）
-    const isAllowed = ALL_ALLOWED_USERS.includes(userId) ||
-                      ALL_ALLOWED_USERS.includes(openId) ||
-                      ALLOWED_USERS_MANAGER.includes(openId) ||
-                      ALLOWED_USERS_MANAGER.includes(userId);
-
-    if (!isAllowed) {
-      console.warn(`⛔ 拒绝访问: ${userName} (userId=${userId}, openId=${openId}) 不在白名单中`);
-      return res.status(403).json({
-        success: false,
-        error: '您暂无访问权限，请联系管理员'
-      });
+    // ═══ v18.0 RBAC 鉴权：从 sys_users 表查询权限 ═══
+    let sysUser = null;
+    try {
+      let query = supabase.from('sys_users').select('*');
+      if (userId) query = query.or(`user_id.eq.${userId}${openId ? `,union_id.eq.${openId}` : ''}`);
+      else if (openId) query = query.eq('union_id', openId);
+      else {
+        console.warn(`⛔ 用户 ${userName} 无 userId 也无 unionId`);
+        return res.status(403).json({ success: false, error: '无法识别您的身份，请联系管理员' });
+      }
+      const { data, error } = await query.limit(1);
+      if (error) {
+        console.error('❌ 查询 sys_users 失败:', error.message);
+        return res.status(500).json({ success: false, error: '鉴权服务异常' });
+      }
+      sysUser = data && data.length > 0 ? data[0] : null;
+    } catch (dbErr) {
+      console.error('❌ 查询 sys_users 异常:', dbErr.message);
+      return res.status(500).json({ success: false, error: '鉴权服务异常' });
     }
-    console.log(`✅ 白名单校验通过: ${userName} (userId=${userId}), openId=${openId}`);
 
-    const roles = {
-      dashboard: ALLOWED_USERS_DASHBOARD.includes(userId) || ALLOWED_USERS_DASHBOARD.includes(openId),
-      manager: ALLOWED_USERS_MANAGER.includes(userId) || ALLOWED_USERS_MANAGER.includes(openId),
+    if (!sysUser) {
+      console.warn(`⛔ 拒绝登录: ${userName} (userId=${userId}, openId=${openId}) 不在 sys_users 表中`);
+      return res.status(403).json({ success: false, error: '您暂无访问权限，请联系管理员' });
+    }
+
+    if (sysUser.status === 'inactive') {
+      console.warn(`⛔ 拒绝登录: ${userName} 账号已禁用 (status=inactive)`);
+      return res.status(403).json({ success: false, error: '您的账号已被禁用，请联系管理员' });
+    }
+
+    console.log(`✅ RBAC 鉴权通过: ${userName} → role=${sysUser.role} can_view=${sysUser.can_view_contract} can_edit=${sysUser.can_edit_contract}`);
+
+    // ═══ v18.0: JWT payload 包含完整 RBAC 字段 ═══
+    const payload = {
+      id: sysUser.id,
+      userId,
+      openId,
+      user_id: sysUser.user_id,
+      name: sysUser.name || userName,
+      department: sysUser.department || null,
+      position: sysUser.position || null,
+      role: sysUser.role,
+      status: sysUser.status,
+      can_view_contract: sysUser.can_view_contract,
+      can_edit_contract: sysUser.can_edit_contract,
+      loginTime: Date.now(),
     };
 
-    const sessionToken = jwt.sign(
-      { userId, openId, name: userName, roles, loginTime: Date.now() },
-      JWT_SECRET,
-      { expiresIn: '7d' }
-    );
+    const sessionToken = jwt.sign(payload, JWT_SECRET, { expiresIn: '7d' });
 
     res.cookie('token', sessionToken, {
       httpOnly: true,
@@ -1255,7 +1052,13 @@ app.get('/api/dingtalk/login', async (req, res) => {
     res.json({
       success: true,
       token: sessionToken,
-      user: { userId, name: userName, roles },
+      user: {
+        userId,
+        name: sysUser.name || userName,
+        role: sysUser.role,
+        can_view_contract: sysUser.can_view_contract,
+        can_edit_contract: sysUser.can_edit_contract,
+      },
     });
   } catch (err) {
     const detail = err.response?.data || err.message;
@@ -1268,9 +1071,15 @@ app.get('/api/dingtalk/me', authMiddleware, (req, res) => {
   res.json({
     success: true,
     user: {
+      id: req.user.id,
       userId: req.user.userId,
+      user_id: req.user.user_id,
       name: req.user.name,
-      roles: req.user.roles,
+      department: req.user.department || null,
+      position: req.user.position || null,
+      role: req.user.role || 'guest',
+      can_view_contract: req.user.can_view_contract || false,
+      can_edit_contract: req.user.can_edit_contract || false,
     },
   });
 });
@@ -4029,10 +3838,10 @@ app.delete('/api/weekly-reports/:id', authMiddleware, async (req, res) => {
 // ============================================================
 app.get('/api/weekly-reports/financial/pending', authMiddleware, async (req, res) => {
   try {
-    // 权限校验：仅 manager 角色
-    if (!req.user || !req.user.roles || !req.user.roles.manager) {
+    // v18.0 RBAC: 财务数据需要编辑权限
+    if (!canEditContract(req)) {
       console.warn('⛔ 财务待填列表权限不足:', req.user?.name);
-      return res.status(403).json({ success: false, error: '权限不足，仅项目经理以上可访问' });
+      return res.status(403).json({ success: false, error: '权限不足，仅合同台账编辑用户可访问' });
     }
 
     console.log('📋 GET /api/weekly-reports/financial/pending - 查询财务待填列表');
@@ -4097,10 +3906,10 @@ app.get('/api/weekly-reports/financial/pending', authMiddleware, async (req, res
 // ============================================================
 app.put('/api/weekly-reports/financial/batch', authMiddleware, async (req, res) => {
   try {
-    // 权限校验：仅 manager 角色
-    if (!req.user || !req.user.roles || !req.user.roles.manager) {
+    // v18.0 RBAC: 财务数据需要编辑权限
+    if (!canEditContract(req)) {
       console.warn('⛔ 财务批量更新权限不足:', req.user?.name);
-      return res.status(403).json({ success: false, error: '权限不足，仅项目经理以上可访问' });
+      return res.status(403).json({ success: false, error: '权限不足，仅合同台账编辑用户可访问' });
     }
 
     const { records } = req.body;
@@ -7344,18 +7153,8 @@ app.put('/api/kb/documents/:id/approve', authMiddleware, async (req, res) => {
       return res.status(500).json({ success: false, error: '服务端 Service Role 未配置' });
     }
 
-    // 权限校验：仅 dashboard 白名单用户可审批
-    let currentUserId = '';
-    try {
-      const token = req.cookies?.token || (req.headers.authorization || '').replace('Bearer ', '');
-      if (token) {
-        const decoded = jwt.verify(token, JWT_SECRET);
-        currentUserId = decoded.userId || '';
-      }
-    } catch (_) {}
-
-    const isDashboardUser = ALLOWED_USERS_DASHBOARD.includes(currentUserId);
-    if (!isDashboardUser) {
+    // v18.0 RBAC: 审批入库需要编辑权限
+    if (!canEditContract(req)) {
       return res.status(403).json({ success: false, error: '仅管理层可审批入库，您没有此权限' });
     }
 
@@ -7414,18 +7213,8 @@ app.put('/api/kb/documents/:id/reject', authMiddleware, async (req, res) => {
       return res.status(500).json({ success: false, error: '服务端 Service Role 未配置' });
     }
 
-    // 权限校验
-    let currentUserId = '';
-    try {
-      const token = req.cookies?.token || (req.headers.authorization || '').replace('Bearer ', '');
-      if (token) {
-        const decoded = jwt.verify(token, JWT_SECRET);
-        currentUserId = decoded.userId || '';
-      }
-    } catch (_) {}
-
-    const isDashboardUser = ALLOWED_USERS_DASHBOARD.includes(currentUserId);
-    if (!isDashboardUser) {
+    // v18.0 RBAC: 打回操作需要编辑权限
+    if (!canEditContract(req)) {
       return res.status(403).json({ success: false, error: '仅管理层可执行打回操作，您没有此权限' });
     }
 
@@ -7819,10 +7608,9 @@ app.post('/api/kb/ask', authMiddleware, async (req, res) => {
       return res.status(400).json({ success: false, error: '请输入问题' });
     }
 
-    // v17.1: 判断当前用户是否为高管（可查看机密文档）
+    // v18.0 RBAC: 高管可查看机密文档 (super_admin 或 can_view_contract)
     const userId = req.user?.userId || '';
-    const isExecutive = req.user?.roles?.dashboard === true
-      || ALLOWED_USERS_DASHBOARD.includes(userId);
+    const isExecutive = req.user?.role === 'super_admin' || req.user?.can_view_contract === true;
 
     console.log(`💬 [RAG] 用户提问: "${question.trim()}" | 高管: ${isExecutive} | userId: ${userId}`);
 
@@ -9846,6 +9634,7 @@ ${projectList}
 // 用 SQL DISTINCT 在 DB 层去重，不拉全表数据到 Node.js
 app.get('/api/contracts/years', authMiddleware, async (req, res) => {
   try {
+    if (!canViewContract(req)) return res.status(403).json({ success: false, error: '无权限查看合同台账' });
     const { data, error } = await supabase
       .from('contracts')
       .select('contract_year')
@@ -9865,6 +9654,7 @@ app.get('/api/contracts/years', authMiddleware, async (req, res) => {
 // GET /api/contracts/search?keyword=&limit=20 — 远程搜索（Combobox 用）
 app.get('/api/contracts/search', authMiddleware, async (req, res) => {
   try {
+    if (!canViewContract(req)) return res.status(403).json({ success: false, error: '无权限查看合同台账' });
     const keyword = (req.query.keyword || '').trim();
     const limit = Math.min(parseInt(req.query.limit) || 20, 50);
 
@@ -9892,6 +9682,7 @@ app.get('/api/contracts/search', authMiddleware, async (req, res) => {
 // GET /api/contracts — 分页列表
 app.get('/api/contracts', authMiddleware, async (req, res) => {
   try {
+    if (!canViewContract(req)) return res.status(403).json({ success: false, error: '无权限查看合同台账' });
     const page = Math.max(parseInt(req.query.page) || 1, 1);
     const limit = Math.min(Math.max(parseInt(req.query.limit) || 10, 1), 100);
     const year = parseInt(req.query.year) || null;
@@ -9926,6 +9717,7 @@ app.get('/api/contracts', authMiddleware, async (req, res) => {
 // GET /api/contracts/:id — 合同详情（含补充协议）
 app.get('/api/contracts/:id', authMiddleware, async (req, res) => {
   try {
+    if (!canViewContract(req)) return res.status(403).json({ success: false, error: '无权限查看合同台账' });
     const id = parseInt(req.params.id);
     if (isNaN(id)) {
       return res.status(400).json({ success: false, error: '无效的合同 ID' });
@@ -9970,6 +9762,7 @@ app.get('/api/contracts/:id', authMiddleware, async (req, res) => {
 // GET /api/contracts/:id/receivables — 应收款子表全量
 app.get('/api/contracts/:id/receivables', authMiddleware, async (req, res) => {
   try {
+    if (!canViewContract(req)) return res.status(403).json({ success: false, error: '无权限查看合同台账' });
     const id = parseInt(req.params.id);
     if (isNaN(id)) {
       return res.status(400).json({ success: false, error: '无效的合同 ID' });
@@ -9993,6 +9786,7 @@ app.get('/api/contracts/:id/receivables', authMiddleware, async (req, res) => {
 // GET /api/contracts/:id/payables — 应付款子表全量
 app.get('/api/contracts/:id/payables', authMiddleware, async (req, res) => {
   try {
+    if (!canViewContract(req)) return res.status(403).json({ success: false, error: '无权限查看合同台账' });
     const id = parseInt(req.params.id);
     if (isNaN(id)) {
       return res.status(400).json({ success: false, error: '无效的合同 ID' });
@@ -10020,6 +9814,7 @@ app.get('/api/contracts/:id/payables', authMiddleware, async (req, res) => {
 // POST /api/contracts — 创建合同
 app.post('/api/contracts', authMiddleware, async (req, res) => {
   try {
+    if (!canEditContract(req)) return res.status(403).json({ success: false, error: '无权限编辑合同台账' });
     const { contract_name, contract_code } = req.body;
     if (!contract_name) {
       return res.status(400).json({ success: false, error: '合同名称不能为空' });
@@ -10053,6 +9848,7 @@ app.post('/api/contracts', authMiddleware, async (req, res) => {
 // PUT /api/contracts/:id — 更新合同
 app.put('/api/contracts/:id', authMiddleware, async (req, res) => {
   try {
+    if (!canEditContract(req)) return res.status(403).json({ success: false, error: '无权限编辑合同台账' });
     const id = parseInt(req.params.id);
     if (isNaN(id)) return res.status(400).json({ success: false, error: '无效 ID' });
     const record = {};
@@ -10084,6 +9880,7 @@ app.put('/api/contracts/:id', authMiddleware, async (req, res) => {
 // DELETE /api/contracts/:id — 删除合同（CASCADE 清理子表）
 app.delete('/api/contracts/:id', authMiddleware, async (req, res) => {
   try {
+    if (!canEditContract(req)) return res.status(403).json({ success: false, error: '无权限编辑合同台账' });
     const id = parseInt(req.params.id);
     if (isNaN(id)) return res.status(400).json({ success: false, error: '无效 ID' });
     const { error } = await supabase.from('contracts').delete().eq('id', id);
@@ -10099,6 +9896,7 @@ app.delete('/api/contracts/:id', authMiddleware, async (req, res) => {
 // POST /api/contracts/:id/receivables — 新增应收记录
 app.post('/api/contracts/:id/receivables', authMiddleware, async (req, res) => {
   try {
+    if (!canEditContract(req)) return res.status(403).json({ success: false, error: '无权限编辑合同台账' });
     const contract_id = parseInt(req.params.id);
     if (isNaN(contract_id)) return res.status(400).json({ success: false, error: '无效 ID' });
     const record = { contract_id };
@@ -10116,6 +9914,7 @@ app.post('/api/contracts/:id/receivables', authMiddleware, async (req, res) => {
 // POST /api/contracts/:id/payables — 新增应付记录
 app.post('/api/contracts/:id/payables', authMiddleware, async (req, res) => {
   try {
+    if (!canEditContract(req)) return res.status(403).json({ success: false, error: '无权限编辑合同台账' });
     const contract_id = parseInt(req.params.id);
     if (isNaN(contract_id)) return res.status(400).json({ success: false, error: '无效 ID' });
     const record = { contract_id };
@@ -10133,6 +9932,7 @@ app.post('/api/contracts/:id/payables', authMiddleware, async (req, res) => {
 // POST /api/contracts/:id/supplements — 新增补充协议
 app.post('/api/contracts/:id/supplements', authMiddleware, async (req, res) => {
   try {
+    if (!canEditContract(req)) return res.status(403).json({ success: false, error: '无权限编辑合同台账' });
     const contract_id = parseInt(req.params.id);
     if (isNaN(contract_id)) return res.status(400).json({ success: false, error: '无效 ID' });
     const record = { contract_id };
@@ -10150,6 +9950,7 @@ app.post('/api/contracts/:id/supplements', authMiddleware, async (req, res) => {
 // PUT /api/contracts/:id/receivables/:subId — 修改应收记录
 app.put('/api/contracts/:id/receivables/:subId', authMiddleware, async (req, res) => {
   try {
+    if (!canEditContract(req)) return res.status(403).json({ success: false, error: '无权限编辑合同台账' });
     const subId = parseInt(req.params.subId);
     if (isNaN(subId)) return res.status(400).json({ success: false, error: '无效子记录 ID' });
     const record = {};
@@ -10164,6 +9965,7 @@ app.put('/api/contracts/:id/receivables/:subId', authMiddleware, async (req, res
 // DELETE /api/contracts/:id/receivables/:subId — 删除应收记录
 app.delete('/api/contracts/:id/receivables/:subId', authMiddleware, async (req, res) => {
   try {
+    if (!canEditContract(req)) return res.status(403).json({ success: false, error: '无权限编辑合同台账' });
     const subId = parseInt(req.params.subId);
     if (isNaN(subId)) return res.status(400).json({ success: false, error: '无效子记录 ID' });
     const { error } = await supabase.from('contract_receivables').delete().eq('id', subId);
@@ -10175,6 +9977,7 @@ app.delete('/api/contracts/:id/receivables/:subId', authMiddleware, async (req, 
 // PUT /api/contracts/:id/payables/:subId — 修改应付记录
 app.put('/api/contracts/:id/payables/:subId', authMiddleware, async (req, res) => {
   try {
+    if (!canEditContract(req)) return res.status(403).json({ success: false, error: '无权限编辑合同台账' });
     const subId = parseInt(req.params.subId);
     if (isNaN(subId)) return res.status(400).json({ success: false, error: '无效子记录 ID' });
     const record = {};
@@ -10189,6 +9992,7 @@ app.put('/api/contracts/:id/payables/:subId', authMiddleware, async (req, res) =
 // DELETE /api/contracts/:id/payables/:subId — 删除应付记录
 app.delete('/api/contracts/:id/payables/:subId', authMiddleware, async (req, res) => {
   try {
+    if (!canEditContract(req)) return res.status(403).json({ success: false, error: '无权限编辑合同台账' });
     const subId = parseInt(req.params.subId);
     if (isNaN(subId)) return res.status(400).json({ success: false, error: '无效子记录 ID' });
     const { error } = await supabase.from('contract_payables').delete().eq('id', subId);
@@ -10200,6 +10004,7 @@ app.delete('/api/contracts/:id/payables/:subId', authMiddleware, async (req, res
 // PUT /api/contracts/:id/supplements/:subId — 修改补充协议
 app.put('/api/contracts/:id/supplements/:subId', authMiddleware, async (req, res) => {
   try {
+    if (!canEditContract(req)) return res.status(403).json({ success: false, error: '无权限编辑合同台账' });
     const subId = parseInt(req.params.subId);
     if (isNaN(subId)) return res.status(400).json({ success: false, error: '无效子记录 ID' });
     const record = {};
@@ -10214,6 +10019,7 @@ app.put('/api/contracts/:id/supplements/:subId', authMiddleware, async (req, res
 // DELETE /api/contracts/:id/supplements/:subId — 删除补充协议
 app.delete('/api/contracts/:id/supplements/:subId', authMiddleware, async (req, res) => {
   try {
+    if (!canEditContract(req)) return res.status(403).json({ success: false, error: '无权限编辑合同台账' });
     const subId = parseInt(req.params.subId);
     if (isNaN(subId)) return res.status(400).json({ success: false, error: '无效子记录 ID' });
     const { error } = await supabase.from('contract_supplements').delete().eq('id', subId);
@@ -10225,6 +10031,7 @@ app.delete('/api/contracts/:id/supplements/:subId', authMiddleware, async (req, 
 // GET /api/contracts/:id/file-fees — 文件费记录
 app.get('/api/contracts/:id/file-fees', authMiddleware, async (req, res) => {
   try {
+    if (!canViewContract(req)) return res.status(403).json({ success: false, error: '无权限查看合同台账' });
     const id = parseInt(req.params.id);
     if (isNaN(id)) return res.status(400).json({ success: false, error: '无效 ID' });
     // 先查合同编号

@@ -78,7 +78,8 @@ const STATUS_CONFIG: Record<string, { label: string; bg: string; dot: string; bo
 // ============================================================
 export default function KnowledgeBase() {
   const user = useAuthUser();
-  const isDashboardUser = user?.roles?.dashboard ?? false;
+  // v18.0 RBAC: 可编辑合同台账 = 可审批知识库
+  const isDashboardUser = user?.can_edit_contract === true || user?.role === 'super_admin';
 
   const [docs, setDocs] = useState<KbDocument[]>([]);
   const [loading, setLoading] = useState(true);
@@ -578,7 +579,7 @@ export default function KnowledgeBase() {
             <p className="text-xs text-slate-500 mt-0.5">规范上传 · 审批流转 · 智能检索 · 内部沉淀</p>
           </div>
           <div className="ml-auto">
-            <span className="text-[11px] px-2 py-0.5 rounded-full bg-blue-50 text-blue-600 font-mono font-medium border border-blue-100">v17.1.9</span>
+            <span className="text-[11px] px-2 py-0.5 rounded-full bg-blue-50 text-blue-600 font-mono font-medium border border-blue-100">v17.3.0</span>
           </div>
         </div>
       </div>

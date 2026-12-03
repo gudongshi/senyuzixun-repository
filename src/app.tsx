@@ -10,15 +10,15 @@ import OAApproval from './pages/OAApproval';
 import { AuthGate, useAuthUser } from './components/AuthGate';
 
 /**
- * App 入口
+ * App 入口 (v18.0 RBAC)
  *
  * 职责：
  *  1. 检测 URL 中的 ?code=xxx（钉钉 OAuth 回调），调用后端完成登录
  *  2. 登录态确认后，通过 AuthGate 守卫渲染路由页面
- *  3. 路由权限控制（双白名单分权）：
- *     - /                  → 大屏：仅 roles.dashboard === true
- *     - /project-manager   → 项目管理后台：仅 roles.manager === true
- *     - 无任何角色 → 显示"无权限"页面
+ *  3. 路由权限控制（DB 驱动 RBAC）：
+ *     - /                  → 大屏：仅 can_view_contract === true 或 super_admin
+ *     - /project-manager   → 项目管理后台：所有活跃用户
+ *     - role === 'guest'   → AuthGate 已拦截，显示"无权限"
  */
 const App = () => {
   const [processingCode, setProcessingCode] = useState(hasCodeInUrl());
@@ -85,60 +85,6 @@ const App = () => {
 };
 
 /**
- * 无大屏权限时先弹 Toast 提示，再重定向到其他页面
- */
-function DashboardRedirect({ to, userName }: { to: string; userName: string }) {
-  const [countdown, setCountdown] = useState(6);
-
-  useEffect(() => {
-    // 倒计时
-    const timer = setInterval(() => {
-      setCountdown((prev) => (prev > 0 ? prev - 1 : 0));
-    }, 1000);
-
-    // 6秒后自动跳转
-    const redirectTimer = setTimeout(() => {
-      window.location.href = to;
-    }, 6000);
-
-    return () => {
-      clearInterval(timer);
-      clearTimeout(redirectTimer);
-    };
-  }, [to]);
-
-  return (
-    <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center text-slate-200 p-4">
-      <div className="bg-red-900/20 border border-red-500/30 rounded-2xl p-8 max-w-md w-full shadow-2xl shadow-red-900/20 text-center animate-in fade-in zoom-in duration-300">
-        <div className="text-red-400 text-5xl mb-4">🔒</div>
-        <h2 className="text-2xl font-bold text-red-400 mb-2">访问受限</h2>
-        <p className="text-slate-400 text-sm mb-6">
-          尊敬的 {userName}，您当前处于【员工工作台】，没有访问【集团指挥大屏】的权限。
-        </p>
-
-        <div className="w-full bg-slate-800 rounded-full h-2 mb-4 overflow-hidden">
-          <div
-            className="bg-red-500 h-2 rounded-full transition-all duration-1000 ease-linear"
-            style={{ width: `${(countdown / 6) * 100}%` }}
-          ></div>
-        </div>
-
-        <p className="text-xs text-slate-500 mb-6">
-          {countdown} 秒后自动为您跳转回员工工作台...
-        </p>
-
-        <button
-          onClick={() => { window.location.href = to; }}
-          className="w-full py-2.5 rounded-lg bg-gradient-to-r from-cyan-600 to-blue-600 text-white font-medium hover:from-cyan-500 hover:to-blue-500 transition-all shadow-lg shadow-blue-900/30"
-        >
-          立即返回员工工作台
-        </button>
-      </div>
-    </div>
-  );
-}
-
-/**
  * 路由守卫组件（必须在 AuthGate / UserContext.Provider 内部使用）
  */
 function AppRoutes() {
@@ -147,10 +93,11 @@ function AppRoutes() {
   // AuthGate 已处理 loading 和未登录状态，这里 user 一定存在
   if (!user) return null;
 
-  const { dashboard, manager } = user.roles;
+  // v18.0 RBAC: 大屏权限 = 可查看合同台账
+  const canViewDashboard = user.can_view_contract || user.role === 'super_admin';
 
-  // 没有任何角色（AuthGate 应该已经拦截，此处作为兜底）
-  if (!dashboard && !manager) {
+  // 兜底：AuthGate 应该已经拦截了 guest，此处作为安全网
+  if (user.role === 'guest') {
     return (
       <div className="flex items-center justify-center h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-800">
         <div className="flex flex-col items-center gap-6 p-10 bg-slate-800/60 border border-blue-900/30 rounded-2xl max-w-sm w-full mx-4 text-center">
@@ -174,75 +121,19 @@ function AppRoutes() {
       <Route
         path="/"
         element={
-          dashboard ? (
+          canViewDashboard ? (
             <Dashboard />
-          ) : manager ? (
+          ) : (
             <Navigate to="/project-manager" replace />
-          ) : (
-            <DashboardRedirect to="/" userName={user.name} />
           )
         }
       />
-      <Route
-        path="/project-manager"
-        element={
-          manager ? (
-            <ProjectManager />
-          ) : (
-            <Navigate to={dashboard ? '/' : '/project-manager'} replace />
-          )
-        }
-      />
-      <Route
-        path="/clients"
-        element={
-          manager ? (
-            <ClientManager />
-          ) : (
-            <Navigate to={dashboard ? '/' : '/clients'} replace />
-          )
-        }
-      />
-      <Route
-        path="/financial-data"
-        element={
-          manager ? (
-            <FinancialDataManager />
-          ) : (
-            <Navigate to={dashboard ? '/' : '/financial-data'} replace />
-          )
-        }
-      />
-      <Route
-        path="/knowledge-base"
-        element={
-          manager ? (
-            <KnowledgeBase />
-          ) : (
-            <Navigate to={dashboard ? '/' : '/knowledge-base'} replace />
-          )
-        }
-      />
-      <Route
-        path="/my-files"
-        element={
-          manager ? (
-            <MyFiles />
-          ) : (
-            <Navigate to={dashboard ? '/' : '/my-files'} replace />
-          )
-        }
-      />
-      <Route
-        path="/oa-approval"
-        element={
-          manager ? (
-            <OAApproval />
-          ) : (
-            <Navigate to={dashboard ? '/' : '/oa-approval'} replace />
-          )
-        }
-      />
+      <Route path="/project-manager" element={<ProjectManager />} />
+      <Route path="/clients" element={<ClientManager />} />
+      <Route path="/financial-data" element={<FinancialDataManager />} />
+      <Route path="/knowledge-base" element={<KnowledgeBase />} />
+      <Route path="/my-files" element={<MyFiles />} />
+      <Route path="/oa-approval" element={<OAApproval />} />
     </Routes>
   );
 }

@@ -599,17 +599,17 @@ async function importFileFeeStandalone(filePath) {
       if (existingSet.has(code)) {
         // 已有记录 → update
         const { error } = await supabase.from('contract_file_fees').update(rec).eq('contract_code', code);
-        if (error) { console.error(`   ❌ [${i+1}/${records.length}] ${code} 更新失败: ${error.message}`); failed++; }
-        else { console.log(`   🔄 [${i+1}/${records.length}] ${code} 已更新`); inserted++; }
+        if (error) { console.error(`   ❌ 文件费 [${i+1}/${records.length}] ${code} → contract_file_fees 写入失败: ${error.message}`); failed++; }
+        else { console.log(`   💰 文件费 [${i+1}/${records.length}] ${code} → contract_file_fees 已更新`); inserted++; }
       } else {
         // 新记录 → insert
         const { error } = await supabase.from('contract_file_fees').insert(rec);
-        if (error) { console.error(`   ❌ [${i+1}/${records.length}] ${code} 插入失败: ${error.message}`); failed++; }
-        else { console.log(`   ✅ [${i+1}/${records.length}] ${code} 已插入`); inserted++; }
+        if (error) { console.error(`   ❌ 文件费 [${i+1}/${records.length}] ${code} → contract_file_fees 写入失败: ${error.message}`); failed++; }
+        else { console.log(`   💰 文件费 [${i+1}/${records.length}] ${code} → contract_file_fees 已插入`); inserted++; }
         existingSet.add(code);
       }
     } catch (e) {
-      console.error(`   ❌ [${i+1}/${records.length}] ${code} 异常: ${e.message}`);
+      console.error(`   ❌ 文件费 [${i+1}/${records.length}] ${code} 异常: ${e.message}`);
       failed++;
     }
   }
@@ -668,18 +668,18 @@ async function importNoContractRevenue(filePath) {
         .upsert(rec, { onConflict: 'contract_code' });
 
       if (error) {
-        console.error(`   ❌ [${i+1}/${records.length}] ${code} upsert 失败: ${error.message}`);
+        console.error(`   ❌ 无合同收入 [${i+1}/${records.length}] ${code} → contracts 写入失败: ${error.message}`);
         failed++;
       } else if (existed) {
-        console.log(`   🔄 [${i+1}/${records.length}] ${code} 已更新`);
+        console.log(`   📄 无合同收入 [${i+1}/${records.length}] ${code} → contracts 已更新`);
         updated++;
       } else {
-        console.log(`   ✅ [${i+1}/${records.length}] ${code} 新建`);
+        console.log(`   📄 无合同收入 [${i+1}/${records.length}] ${code} → contracts 新插入`);
         inserted++;
         existingCodes.add(code);
       }
     } catch (e) {
-      console.error(`   ❌ [${i+1}/${records.length}] ${code} 异常: ${e.message}`);
+      console.error(`   ❌ 无合同收入 [${i+1}/${records.length}] ${code} 异常: ${e.message}`);
       failed++;
     }
   }
