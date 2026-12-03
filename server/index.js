@@ -825,8 +825,34 @@ async function getUserNameByUserId(userId) {
 function canViewContract(req) { return req.user && (req.user.can_view_contract === true || req.user.role === 'super_admin'); }
 function canEditContract(req) { return req.user && (req.user.can_edit_contract === true || req.user.role === 'super_admin'); }
 function isSuperAdmin(req)  { return req.user && req.user.role === 'super_admin'; }
-// v18.1: 人员与权限管理入口 — super_admin 与 sys_admin 均可访问
-function canManageUsers(req) { return req.user && (req.user.role === 'super_admin' || req.user.role === 'sys_admin'); }
+// v18.3: 人员与权限管理入口 — 超级管理员或任意模块管理员
+function canManageUsers(req) {
+  if (!req.user) return false;
+  return req.user.role === 'super_admin'
+    || req.user.can_admin_contract === true
+    || req.user.can_admin_print === true
+    || req.user.can_admin_kb === true
+    || req.user.can_admin_invoice === true;
+}
+
+// v18.3: 当前登录人允许修改的权限字段（防越权：模块管理员不得改 role/status）
+function getAllowedUpdateFields(req) {
+  if (!req.user) return [];
+  if (req.user.role === 'super_admin') {
+    return [
+      'role', 'status',
+      'can_view_contract', 'can_edit_contract',
+      'can_admin_contract', 'can_admin_print', 'can_admin_kb', 'can_admin_invoice',
+      'department', 'position',
+    ];
+  }
+  const fields = [];
+  if (req.user.can_admin_contract === true) fields.push('can_view_contract', 'can_edit_contract');
+  if (req.user.can_admin_print === true) fields.push('can_admin_print');
+  if (req.user.can_admin_kb === true) fields.push('can_admin_kb');
+  if (req.user.can_admin_invoice === true) fields.push('can_admin_invoice');
+  return fields;
+}
 
 function authMiddleware(req, res, next) {
   console.log('📦 [Auth] 收到请求:', req.method, req.url);
@@ -852,6 +878,8 @@ function authMiddleware(req, res, next) {
         name: '赵莘(本地测试)', department: null,
         role: 'super_admin', status: 'active',
         can_view_contract: true, can_edit_contract: true,
+        can_admin_contract: true, can_admin_print: true,
+        can_admin_kb: true, can_admin_invoice: true,
       };
       return next();
     }
@@ -1089,6 +1117,10 @@ app.get('/api/dingtalk/login', async (req, res) => {
       status: sysUser.status,
       can_view_contract: sysUser.can_view_contract,
       can_edit_contract: sysUser.can_edit_contract,
+      can_admin_contract: sysUser.can_admin_contract === true,
+      can_admin_print: sysUser.can_admin_print === true,
+      can_admin_kb: sysUser.can_admin_kb === true,
+      can_admin_invoice: sysUser.can_admin_invoice === true,
       loginTime: Date.now(),
     };
 
@@ -1112,6 +1144,10 @@ app.get('/api/dingtalk/login', async (req, res) => {
         role: sysUser.role,
         can_view_contract: sysUser.can_view_contract,
         can_edit_contract: sysUser.can_edit_contract,
+        can_admin_contract: sysUser.can_admin_contract === true,
+        can_admin_print: sysUser.can_admin_print === true,
+        can_admin_kb: sysUser.can_admin_kb === true,
+        can_admin_invoice: sysUser.can_admin_invoice === true,
       },
     });
   } catch (err) {
@@ -1134,6 +1170,10 @@ app.get('/api/dingtalk/me', authMiddleware, (req, res) => {
       role: req.user.role || 'guest',
       can_view_contract: req.user.can_view_contract || false,
       can_edit_contract: req.user.can_edit_contract || false,
+      can_admin_contract: req.user.can_admin_contract === true,
+      can_admin_print: req.user.can_admin_print === true,
+      can_admin_kb: req.user.can_admin_kb === true,
+      can_admin_invoice: req.user.can_admin_invoice === true,
     },
   });
 });
@@ -10157,8 +10197,13 @@ app.put('/api/sys-users/:id', authMiddleware, async (req, res) => {
       throw fetchErr;
     }
 
-    // 允许更新的字段白名单
-    const allowedFields = ['role', 'status', 'can_view_contract', 'can_edit_contract', 'department', 'position'];
+    // 允许更新的字段白名单（v18.3 增加四个模块管理员字段）
+    const allowedFields = [
+      'role', 'status',
+      'can_view_contract', 'can_edit_contract',
+      'can_admin_contract', 'can_admin_print', 'can_admin_kb', 'can_admin_invoice',
+      'department', 'position',
+    ];
     const record = {};
     const changes = [];
 
@@ -10171,6 +10216,17 @@ app.put('/api/sys-users/:id', authMiddleware, async (req, res) => {
 
     if (Object.keys(record).length === 0) {
       return res.json({ success: true, message: '无变更', data: oldUser });
+    }
+
+    // v18.3 防越权：模块管理员只能修改自己模块对应的权限字段
+    const permittedFields = getAllowedUpdateFields(req);
+    const forbiddenFields = Object.keys(record).filter((f) => !permittedFields.includes(f));
+    if (forbiddenFields.length > 0) {
+      console.warn(`⛔ 越权修改被拒绝: role=${req.user.role} 尝试修改 ${forbiddenFields.join(', ')}`);
+      return res.status(403).json({
+        success: false,
+        error: `无权修改字段: ${forbiddenFields.join(', ')}`,
+      });
     }
 
     // 更新 sys_users 表

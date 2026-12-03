@@ -153,10 +153,16 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     // ══ Tab 2：按功能查看 ══
     await page.getByRole('tab', { name: '按功能查看' }).click();
 
-    // 左侧功能菜单
-    await expect(page.getByRole('button', { name: /合同查看/ })).toBeVisible({ timeout: 10000 });
+    // 左侧模块树（超级管理员可见全部）
+    await expect(page.getByRole('button', { name: /合同管理/ })).toBeVisible({ timeout: 10000 });
+    await expect(page.getByRole('button', { name: /其他业务管理/ })).toBeVisible({ timeout: 5000 });
+    await expect(page.getByRole('button', { name: /人员角色管理/ })).toBeVisible({ timeout: 5000 });
+    await expect(page.getByRole('button', { name: /合同查看/ })).toBeVisible({ timeout: 5000 });
     await expect(page.getByRole('button', { name: /合同编辑/ })).toBeVisible({ timeout: 5000 });
-    await expect(page.getByRole('button', { name: /人员权限管理/ })).toBeVisible({ timeout: 5000 });
+    await expect(page.getByRole('button', { name: /打印分摊管理/ })).toBeVisible({ timeout: 5000 });
+    await expect(page.getByRole('button', { name: /知识库管理/ })).toBeVisible({ timeout: 5000 });
+    await expect(page.getByRole('button', { name: /发票管理/ })).toBeVisible({ timeout: 5000 });
+    await expect(page.getByRole('button', { name: /管理员角色/ })).toBeVisible({ timeout: 5000 });
     await expect(page.getByRole('button', { name: '添加人员' })).toBeVisible({ timeout: 5000 });
 
     // 等待右侧人员名单加载（拥有「合同查看」的人员）
@@ -176,7 +182,10 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     const addDialog = page.getByRole('dialog');
     await expect(addDialog.getByPlaceholder('搜索姓名或部门…')).toBeVisible({ timeout: 5000 });
     await page.waitForTimeout(500);
-    await page.getByRole('checkbox').first().check();
+    // 已拥有该权限的人应置灰禁用（显示「已拥有」）
+    expect(await page.locator('text=已拥有').count()).toBeGreaterThan(0);
+    // 勾选一个仍可添加的人员
+    await page.locator('[role="checkbox"]:not([disabled])').first().check();
     await expect(page.getByText(/已选择 1 人/)).toBeVisible({ timeout: 5000 });
 
     await page.screenshot({
@@ -188,6 +197,74 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByRole('heading', { name: '添加人员 — 合同编辑' })).toBeHidden({ timeout: 5000 });
 
     console.log('✅ 冒烟测试通过：人员权限管理页面渲染正常（按人员 + 按功能双视角）');
+  });
+
+  test('模块管理员隔离：合同管理员仅见合同模块且不能改角色', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    // 模拟一个只有「合同模块管理员」权限的普通用户
+    await page.route('**/api/dingtalk/me', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          user: {
+            id: 999,
+            userId: 'contract-admin',
+            user_id: 'contract-admin',
+            name: '合同管理员(测试)',
+            department: '合同部',
+            position: null,
+            role: 'user',
+            can_view_contract: true,
+            can_edit_contract: true,
+            can_admin_contract: true,
+            can_admin_print: false,
+            can_admin_kb: false,
+            can_admin_invoice: false,
+          },
+        }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'networkidle' });
+
+    // 任务 3：拥有 can_admin_contract 即能看到「系统设置」
+    await page.waitForSelector('text=系统设置', { timeout: 15000 });
+    await page.click('text=系统设置');
+
+    // 任务 4.1/4.2：左侧模块树只显示合同管理
+    await page.getByRole('tab', { name: '按功能查看' }).click();
+    await expect(page.getByRole('button', { name: /合同管理/ })).toBeVisible({ timeout: 10000 });
+    await expect(page.getByRole('button', { name: /合同查看/ })).toBeVisible({ timeout: 5000 });
+    await expect(page.getByRole('button', { name: /合同编辑/ })).toBeVisible({ timeout: 5000 });
+    await expect(page.getByRole('button', { name: /其他业务管理/ })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /人员角色管理/ })).toHaveCount(0);
+
+    // 任务 4.3：Tab 1 编辑弹窗中不出现角色/状态控件
+    await page.getByRole('tab', { name: '按人员查看' }).click();
+    await page.getByRole('button', { name: '编辑权限' }).first().waitFor({ state: 'visible', timeout: 15000 });
+    await page.getByRole('button', { name: '编辑权限' }).first().click();
+    await expect(page.getByRole('heading', { name: '编辑权限' })).toBeVisible({ timeout: 5000 });
+    await expect(page.locator('#user-role')).toHaveCount(0);
+    await expect(page.locator('#user-status')).toHaveCount(0);
+    await expect(page.locator('#can-view-contract')).toBeVisible({ timeout: 5000 });
+    await expect(page.locator('#can-edit-contract')).toBeVisible({ timeout: 5000 });
+    await expect(page.locator('#can-admin-print')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+
+    // 回到模块树视角截图
+    await page.getByRole('tab', { name: '按功能查看' }).click();
+    await page.waitForTimeout(500);
+    await page.screenshot({
+      path: 'test-results/smoke-user-permissions-module-admin.png',
+      fullPage: true,
+    });
+
+    console.log('✅ 冒烟测试通过：合同模块管理员仅见合同模块，且无法修改角色');
   });
 
   test('401 未登录 → 本地 dev Mock 注入且不刷新死循环', async ({ page }) => {

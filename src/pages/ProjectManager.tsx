@@ -148,6 +148,11 @@ interface UserInfo {
   role?: string;
   can_view_contract?: boolean;
   can_edit_contract?: boolean;
+  /** v18.3 模块管理员标记 */
+  can_admin_contract?: boolean;
+  can_admin_print?: boolean;
+  can_admin_kb?: boolean;
+  can_admin_invoice?: boolean;
   roles?: { dashboard?: boolean; [key: string]: any };
 }
 
@@ -2710,6 +2715,12 @@ export default function ProjectManager() {
         onNavigate={navigateTo}
         userName={user?.name}
         userRole={user?.role}
+        moduleAdminFlags={{
+          can_admin_contract: user?.can_admin_contract,
+          can_admin_print: user?.can_admin_print,
+          can_admin_kb: user?.can_admin_kb,
+          can_admin_invoice: user?.can_admin_invoice,
+        }}
         onLogout={handleLogout}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed(c => !c)}

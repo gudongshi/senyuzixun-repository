@@ -34,9 +34,14 @@ export interface UserInfo {
   name: string;
   department: string | null;
   position: string | null;
-  role: string;              // 'super_admin' | 'user' | 'guest'
+  role: string;              // 'super_admin' | 'sys_admin' | 'user' | 'guest'
   can_view_contract: boolean;
   can_edit_contract: boolean;
+  /** v18.3 模块管理员标记 */
+  can_admin_contract?: boolean;
+  can_admin_print?: boolean;
+  can_admin_kb?: boolean;
+  can_admin_invoice?: boolean;
   loginTime?: number;
 }
 
@@ -73,6 +78,10 @@ export function AuthGate({ children, loginError }: AuthGateProps) {
         role: 'super_admin',
         can_view_contract: true,
         can_edit_contract: true,
+        can_admin_contract: true,
+        can_admin_print: true,
+        can_admin_kb: true,
+        can_admin_invoice: true,
         loginTime: Date.now(),
       });
       setLoading(false);
@@ -142,6 +151,10 @@ export function AuthGate({ children, loginError }: AuthGateProps) {
               role: u.role || 'guest',
               can_view_contract: u.can_view_contract || false,
               can_edit_contract: u.can_edit_contract || false,
+              can_admin_contract: u.can_admin_contract === true,
+              can_admin_print: u.can_admin_print === true,
+              can_admin_kb: u.can_admin_kb === true,
+              can_admin_invoice: u.can_admin_invoice === true,
               loginTime: u.loginTime,
             });
           } else if (data && !data.success) {
@@ -365,6 +378,10 @@ export function useCurrentUser() {
             role: u.role || 'guest',
             can_view_contract: u.can_view_contract || false,
             can_edit_contract: u.can_edit_contract || false,
+            can_admin_contract: u.can_admin_contract === true,
+            can_admin_print: u.can_admin_print === true,
+            can_admin_kb: u.can_admin_kb === true,
+            can_admin_invoice: u.can_admin_invoice === true,
             loginTime: u.loginTime,
           });
         }

@@ -101,6 +101,11 @@ export interface SysUser {
   status: 'active' | 'inactive';
   can_view_contract: boolean;
   can_edit_contract: boolean;
+  /** v18.3 模块管理员标记 */
+  can_admin_contract: boolean;
+  can_admin_print: boolean;
+  can_admin_kb: boolean;
+  can_admin_invoice: boolean;
   created_at?: string;
   updated_at?: string;
 }
@@ -125,7 +130,21 @@ export async function fetchSysUsers(keyword?: string): Promise<SysUser[]> {
 /** 修改用户权限字段 */
 export async function updateSysUser(
   id: number,
-  data: Partial<Pick<SysUser, 'role' | 'status' | 'can_view_contract' | 'can_edit_contract' | 'department' | 'position'>>
+  data: Partial<
+    Pick<
+      SysUser,
+      | 'role'
+      | 'status'
+      | 'can_view_contract'
+      | 'can_edit_contract'
+      | 'can_admin_contract'
+      | 'can_admin_print'
+      | 'can_admin_kb'
+      | 'can_admin_invoice'
+      | 'department'
+      | 'position'
+    >
+  >
 ): Promise<{ success: boolean; data?: SysUser; changes?: string[]; message?: string }> {
   const resp = await apiFetch(`/api/sys-users/${id}`, {
     method: 'PUT',

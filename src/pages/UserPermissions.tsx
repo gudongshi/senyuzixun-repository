@@ -1,17 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import {
+  BookOpen,
+  Boxes,
+  ChevronDown,
+  ChevronRight,
   Eye,
+  FileText,
   Loader2,
   Pencil,
+  Printer,
+  Receipt,
   RefreshCw,
   Search,
   ShieldAlert,
   ShieldCheck,
   UserPlus,
+  Users,
 } from 'lucide-react';
 
-import { useAuthUser } from '../components/AuthGate';
+import { useAuthUser, type UserInfo } from '../components/AuthGate';
 import { fetchSysUsers, updateSysUser, type SysUser } from '../lib/api';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -45,14 +53,19 @@ import {
 } from '../components/ui/table';
 
 // ============================================================
-// 人员与权限管理（v18.2）
+// 人员与权限管理（v18.3 — 模块管理员）
 //
 // 两个视角：
-//   Tab 1 按人员查看 — 搜索员工 → 编辑其角色/状态/合同权限
-//   Tab 2 按功能查看 — 选择功能 → 查看/添加/移除拥有该权限的人员
+//   Tab 1 按人员查看 — 编辑某个员工的权限（模块管理员仅能改自己模块的字段）
+//   Tab 2 按功能查看 — 左侧模块树 → 查看/添加/移除拥有该权限的人员
+//
+// 模块隔离：
+//   合同管理员      → 只见「合同管理」（合同查看/合同编辑）
+//   打印/知识库/发票 → 只见「其他业务管理」中自己负责的模块
+//   超级管理员      → 可见全部模块 + 人员角色管理
 //
 // 入口：系统设置 → 人员权限管理
-// 权限：仅 super_admin / sys_admin 可查看和进入
+// 权限：super_admin 或持有任意 can_admin_* 模块管理员标记
 // 接口：GET /api/sys-users（fetchSysUsers）
 //       PUT /api/sys-users/:id（updateSysUser）
 // ============================================================
@@ -76,8 +89,15 @@ const STATUS_OPTIONS: { value: SysUser['status']; label: string }[] = [
   { value: 'inactive', label: '停用' },
 ];
 
-// ── 功能视角：前端写死的核心功能项 ──
-type FeatureKey = 'can_view_contract' | 'can_edit_contract' | 'user_admin';
+// ── 功能键（对应 sys_users 字段；user_admin 对应 role）──
+type FeatureKey =
+  | 'can_view_contract'
+  | 'can_edit_contract'
+  | 'can_admin_contract'
+  | 'can_admin_print'
+  | 'can_admin_kb'
+  | 'can_admin_invoice'
+  | 'user_admin';
 
 interface FeatureDef {
   key: FeatureKey;
@@ -86,30 +106,117 @@ interface FeatureDef {
   icon: typeof Eye;
 }
 
-const FEATURES: FeatureDef[] = [
+interface FeatureGroup {
+  key: 'contract' | 'business' | 'roles';
+  label: string;
+  icon: typeof Eye;
+  features: FeatureDef[];
+}
+
+const FEATURE_GROUPS: FeatureGroup[] = [
   {
-    key: 'can_view_contract',
-    label: '合同查看',
-    description: '可查看合同台账与经营大屏',
-    icon: Eye,
+    key: 'contract',
+    label: '合同管理',
+    icon: FileText,
+    features: [
+      {
+        key: 'can_view_contract',
+        label: '合同查看',
+        description: '可查看合同台账与经营大屏',
+        icon: Eye,
+      },
+      {
+        key: 'can_edit_contract',
+        label: '合同编辑',
+        description: '可新增、修改与删除合同数据',
+        icon: Pencil,
+      },
+      {
+        key: 'can_admin_contract',
+        label: '合同模块管理员',
+        description: '可管理他人的合同查看/编辑授权',
+        icon: ShieldCheck,
+      },
+    ],
   },
   {
-    key: 'can_edit_contract',
-    label: '合同编辑',
-    description: '可新增、修改与删除合同数据',
-    icon: Pencil,
+    key: 'business',
+    label: '其他业务管理',
+    icon: Boxes,
+    features: [
+      {
+        key: 'can_admin_print',
+        label: '打印分摊管理',
+        description: '打印分摊模块管理员',
+        icon: Printer,
+      },
+      {
+        key: 'can_admin_kb',
+        label: '知识库管理',
+        description: '知识库模块管理员',
+        icon: BookOpen,
+      },
+      {
+        key: 'can_admin_invoice',
+        label: '发票管理',
+        description: '发票模块管理员',
+        icon: Receipt,
+      },
+    ],
   },
   {
-    key: 'user_admin',
-    label: '人员权限管理',
-    description: '可进入系统设置管理员工权限',
-    icon: ShieldCheck,
+    key: 'roles',
+    label: '人员角色管理',
+    icon: Users,
+    features: [
+      {
+        key: 'user_admin',
+        label: '管理员角色',
+        description: '授予/撤销系统管理员角色（仅超级管理员）',
+        icon: ShieldCheck,
+      },
+    ],
   },
 ];
 
+const ALL_FEATURES = FEATURE_GROUPS.flatMap((g) => g.features);
+
 type UpdatePayload = Partial<
-  Pick<SysUser, 'role' | 'status' | 'can_view_contract' | 'can_edit_contract'>
+  Pick<
+    SysUser,
+    | 'role'
+    | 'status'
+    | 'can_view_contract'
+    | 'can_edit_contract'
+    | 'can_admin_contract'
+    | 'can_admin_print'
+    | 'can_admin_kb'
+    | 'can_admin_invoice'
+  >
 >;
+
+/**
+ * 当前登录人能否「管理」某个功能节点。
+ * 注意：合同模块管理员不能管理 can_admin_contract 节点（防止自我提权）。
+ */
+function canManageFeature(user: UserInfo | null, key: FeatureKey): boolean {
+  if (!user) return false;
+  if (user.role === 'super_admin') return true;
+  switch (key) {
+    case 'can_view_contract':
+    case 'can_edit_contract':
+      return user.can_admin_contract === true;
+    case 'can_admin_print':
+      return user.can_admin_print === true;
+    case 'can_admin_kb':
+      return user.can_admin_kb === true;
+    case 'can_admin_invoice':
+      return user.can_admin_invoice === true;
+    case 'can_admin_contract':
+    case 'user_admin':
+      return false;
+  }
+}
 
 /** 判断某人是否拥有某功能权限 */
 function hasFeature(user: SysUser, key: FeatureKey): boolean {
@@ -117,7 +224,11 @@ function hasFeature(user: SysUser, key: FeatureKey): boolean {
     return user.role === 'super_admin' || user.role === 'sys_admin';
   }
   if (key === 'can_view_contract') return !!user.can_view_contract;
-  return !!user.can_edit_contract;
+  if (key === 'can_edit_contract') return !!user.can_edit_contract;
+  if (key === 'can_admin_contract') return !!user.can_admin_contract;
+  if (key === 'can_admin_print') return !!user.can_admin_print;
+  if (key === 'can_admin_kb') return !!user.can_admin_kb;
+  return !!user.can_admin_invoice;
 }
 
 /** 构建「开通权限」请求体 */
@@ -127,14 +238,22 @@ function buildGrantPayload(key: FeatureKey, user: SysUser): UpdatePayload {
     return { role: user.role === 'super_admin' ? 'super_admin' : 'sys_admin' };
   }
   if (key === 'can_view_contract') return { can_view_contract: true };
-  return { can_edit_contract: true };
+  if (key === 'can_edit_contract') return { can_edit_contract: true };
+  if (key === 'can_admin_contract') return { can_admin_contract: true };
+  if (key === 'can_admin_print') return { can_admin_print: true };
+  if (key === 'can_admin_kb') return { can_admin_kb: true };
+  return { can_admin_invoice: true };
 }
 
-/** 构建「移除权限」请求体 */
+/** 构建「移除权限」请求体（角色管理降为普通用户） */
 function buildRevokePayload(key: FeatureKey): UpdatePayload {
   if (key === 'user_admin') return { role: 'user' };
   if (key === 'can_view_contract') return { can_view_contract: false };
-  return { can_edit_contract: false };
+  if (key === 'can_edit_contract') return { can_edit_contract: false };
+  if (key === 'can_admin_contract') return { can_admin_contract: false };
+  if (key === 'can_admin_print') return { can_admin_print: false };
+  if (key === 'can_admin_kb') return { can_admin_kb: false };
+  return { can_admin_invoice: false };
 }
 
 function roleLabel(role: SysUser['role']): string {
@@ -150,16 +269,55 @@ interface EditForm {
   status: SysUser['status'];
   can_view_contract: boolean;
   can_edit_contract: boolean;
+  can_admin_contract: boolean;
+  can_admin_print: boolean;
+  can_admin_kb: boolean;
+  can_admin_invoice: boolean;
 }
 
 type TabKey = 'byUser' | 'byFeature';
 
+/** Tab 1 保存时按当前登录人的权限裁剪字段，防止越权提交 */
+function buildTab1Payload(
+  form: EditForm,
+  isSuperAdmin: boolean,
+  currentUser: UserInfo | null
+): UpdatePayload {
+  if (isSuperAdmin) {
+    return {
+      role: form.role,
+      status: form.status,
+      can_view_contract: form.can_view_contract,
+      can_edit_contract: form.can_edit_contract,
+      can_admin_contract: form.can_admin_contract,
+      can_admin_print: form.can_admin_print,
+      can_admin_kb: form.can_admin_kb,
+      can_admin_invoice: form.can_admin_invoice,
+    };
+  }
+
+  const payload: UpdatePayload = {};
+  if (currentUser?.can_admin_contract) {
+    payload.can_view_contract = form.can_view_contract;
+    payload.can_edit_contract = form.can_edit_contract;
+  }
+  if (currentUser?.can_admin_print) payload.can_admin_print = form.can_admin_print;
+  if (currentUser?.can_admin_kb) payload.can_admin_kb = form.can_admin_kb;
+  if (currentUser?.can_admin_invoice) payload.can_admin_invoice = form.can_admin_invoice;
+  return payload;
+}
+
 export default function UserPermissions() {
   const currentUser = useAuthUser();
+  const isSuperAdmin = currentUser?.role === 'super_admin';
 
-  // 权限门：仅超级管理员 / 系统管理员可进入
+  // 页面权限：超级管理员或任意模块管理员
   const canAccess =
-    currentUser?.role === 'super_admin' || currentUser?.role === 'sys_admin';
+    isSuperAdmin ||
+    currentUser?.can_admin_contract === true ||
+    currentUser?.can_admin_print === true ||
+    currentUser?.can_admin_kb === true ||
+    currentUser?.can_admin_invoice === true;
 
   const [tab, setTab] = useState<TabKey>('byUser');
 
@@ -173,7 +331,6 @@ export default function UserPermissions() {
   const [form, setForm] = useState<EditForm | null>(null);
   const [saving, setSaving] = useState(false);
 
-  // 防止旧请求覆盖新请求的结果（搜索时快速输入）
   const requestSeq = useRef(0);
 
   const loadUsers = useCallback(async (kw: string) => {
@@ -182,7 +339,7 @@ export default function UserPermissions() {
     setLoadError(null);
     try {
       const data = await fetchSysUsers(kw);
-      if (seq !== requestSeq.current) return; // 已被更新的请求取代
+      if (seq !== requestSeq.current) return;
       setUsers(data);
     } catch (err) {
       if (seq !== requestSeq.current) return;
@@ -203,7 +360,14 @@ export default function UserPermissions() {
   }, [keyword, canAccess, loadUsers]);
 
   // ── Tab 2：按功能查看 ──
-  const [selectedFeature, setSelectedFeature] = useState<FeatureKey>('can_view_contract');
+  const [selectedFeature, setSelectedFeature] =
+    useState<FeatureKey>('can_view_contract');
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
+    contract: true,
+    business: true,
+    roles: true,
+  });
+
   const [featureUsers, setFeatureUsers] = useState<SysUser[]>([]);
   const [featureLoading, setFeatureLoading] = useState(false);
   const [featureError, setFeatureError] = useState<string | null>(null);
@@ -228,11 +392,41 @@ export default function UserPermissions() {
     }
   }, []);
 
-  // 切到功能视角时加载全量人员（仅首次进入/手动刷新）
+  // 切到功能视角时加载全量人员
   useEffect(() => {
     if (!canAccess || tab !== 'byFeature') return;
     loadFeatureUsers();
   }, [canAccess, tab, loadFeatureUsers]);
+
+  // ── 模块级隔离：只展示当前用户有权管理的功能节点 ──
+  const visibleGroups = FEATURE_GROUPS.map((group) => ({
+    ...group,
+    features: group.features.filter((f) => canManageFeature(currentUser, f.key)),
+  })).filter((group) => group.features.length > 0);
+
+  const visibleFeatureKeys = visibleGroups.flatMap((g) =>
+    g.features.map((f) => f.key)
+  );
+
+  // 当前选中项若不在可管理范围，自动回退到第一个可见功能
+  const effectiveFeatureKey: FeatureKey = visibleFeatureKeys.includes(selectedFeature)
+    ? selectedFeature
+    : visibleFeatureKeys[0] || selectedFeature;
+
+  const currentFeature =
+    ALL_FEATURES.find((f) => f.key === effectiveFeatureKey) || ALL_FEATURES[0];
+
+  const visibleKeySignature = visibleFeatureKeys.join('|');
+
+  useEffect(() => {
+    if (!canAccess) return;
+    const keys = visibleKeySignature
+      ? (visibleKeySignature.split('|') as FeatureKey[])
+      : [];
+    if (keys.length > 0 && !keys.includes(selectedFeature)) {
+      setSelectedFeature(keys[0]);
+    }
+  }, [canAccess, visibleKeySignature, selectedFeature]);
 
   // ── 添加人员弹窗 ──
   const [addOpen, setAddOpen] = useState(false);
@@ -262,7 +456,6 @@ export default function UserPermissions() {
     }
   }, []);
 
-  // 弹窗打开/搜索时加载可选人员
   useEffect(() => {
     if (!addOpen) return;
     const timer = setTimeout(() => {
@@ -271,16 +464,16 @@ export default function UserPermissions() {
     return () => clearTimeout(timer);
   }, [addOpen, addKeyword, loadAddUsers]);
 
-  const currentFeature =
-    FEATURES.find((f) => f.key === selectedFeature) || FEATURES[0];
-
-  const featureMembers = featureUsers.filter((u) => hasFeature(u, selectedFeature));
-
-  // 待添加候选：不具备当前功能权限的人
-  const addCandidates = addUsers.filter((u) => !hasFeature(u, selectedFeature));
+  const featureMembers = featureUsers.filter((u) =>
+    hasFeature(u, effectiveFeatureKey)
+  );
 
   const featureCount = (key: FeatureKey) =>
     featureUsers.filter((u) => hasFeature(u, key)).length;
+
+  const toggleGroup = (key: string) => {
+    setExpandedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
 
   const openAddDialog = () => {
     setAddKeyword('');
@@ -301,9 +494,10 @@ export default function UserPermissions() {
     try {
       for (const id of selectedIds) {
         const target =
-          addUsers.find((u) => u.id === id) || featureUsers.find((u) => u.id === id);
+          addUsers.find((u) => u.id === id) ||
+          featureUsers.find((u) => u.id === id);
         if (!target) continue;
-        await updateSysUser(id, buildGrantPayload(selectedFeature, target));
+        await updateSysUser(id, buildGrantPayload(effectiveFeatureKey, target));
       }
       toast.success(
         `已为 ${selectedIds.length} 人开启「${currentFeature.label}」权限`
@@ -314,7 +508,6 @@ export default function UserPermissions() {
       toast.error(err instanceof Error ? err.message : '添加失败，请稍后重试');
     } finally {
       setAdding(false);
-      // 无论成功与否都刷新，确保界面与数据库一致（可能部分成功）
       await Promise.all([loadFeatureUsers(), loadUsers(keyword)]);
     }
   };
@@ -323,7 +516,7 @@ export default function UserPermissions() {
     if (revokingId !== null) return;
     setRevokingId(member.id);
     try {
-      await updateSysUser(member.id, buildRevokePayload(selectedFeature));
+      await updateSysUser(member.id, buildRevokePayload(effectiveFeatureKey));
       toast.success(`已移除 ${member.name} 的「${currentFeature.label}」权限`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '移除失败，请稍后重试');
@@ -334,6 +527,14 @@ export default function UserPermissions() {
   };
 
   // ── Tab 1：编辑权限弹窗 ──
+  const canEditContractPerms =
+    isSuperAdmin || currentUser?.can_admin_contract === true;
+  const canEditPrintPerms =
+    isSuperAdmin || currentUser?.can_admin_print === true;
+  const canEditKbPerms = isSuperAdmin || currentUser?.can_admin_kb === true;
+  const canEditInvoicePerms =
+    isSuperAdmin || currentUser?.can_admin_invoice === true;
+
   const openEdit = (user: SysUser) => {
     setEditing(user);
     setForm({
@@ -341,6 +542,10 @@ export default function UserPermissions() {
       status: user.status,
       can_view_contract: !!user.can_view_contract,
       can_edit_contract: !!user.can_edit_contract,
+      can_admin_contract: !!user.can_admin_contract,
+      can_admin_print: !!user.can_admin_print,
+      can_admin_kb: !!user.can_admin_kb,
+      can_admin_invoice: !!user.can_admin_invoice,
     });
   };
 
@@ -350,17 +555,30 @@ export default function UserPermissions() {
     setForm(null);
   };
 
+  const setFormFlag = (
+    field:
+      | 'can_view_contract'
+      | 'can_edit_contract'
+      | 'can_admin_contract'
+      | 'can_admin_print'
+      | 'can_admin_kb'
+      | 'can_admin_invoice',
+    value: boolean
+  ) => {
+    setForm((prev) => (prev ? { ...prev, [field]: value } : prev));
+  };
+
   const handleSave = async () => {
     if (!editing || !form || saving) return;
     setSaving(true);
     try {
-      await updateSysUser(editing.id, form);
+      // 模块管理员：只提交自己模块的字段，绝不提交 role/status
+      const payload = buildTab1Payload(form, isSuperAdmin, currentUser);
+      await updateSysUser(editing.id, payload);
       toast.success('权限已更新');
       setEditing(null);
       setForm(null);
-      // 保存成功后刷新表格数据
       await loadUsers(keyword);
-      // 若功能视角已加载过数据，也同步刷新
       if (featureUsers.length > 0) loadFeatureUsers();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '保存失败，请稍后重试');
@@ -377,7 +595,7 @@ export default function UserPermissions() {
           <ShieldAlert className="size-12 mx-auto mb-4 text-slate-300" />
           <h2 className="text-lg font-bold text-slate-800 mb-2">无权访问此页面</h2>
           <p className="text-slate-500 text-sm">
-            仅超级管理员或系统管理员可进入人员与权限管理。
+            仅超级管理员或模块管理员可进入人员与权限管理。
           </p>
         </div>
       </div>
@@ -391,7 +609,7 @@ export default function UserPermissions() {
         <div>
           <h1 className="text-xl font-bold text-slate-800">人员权限管理</h1>
           <p className="text-sm text-slate-500 mt-1">
-            管理员工的角色、账号状态与合同模块权限。
+            按模块管理员工权限；模块管理员仅能操作自己模块内的权限。
           </p>
         </div>
 
@@ -405,7 +623,6 @@ export default function UserPermissions() {
           {/* Tab 1：按人员查看 */}
           {/* ══════════════════════════════════════════════ */}
           <TabsContent value="byUser" className="space-y-4">
-            {/* ── 工具栏 ── */}
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative flex-1 min-w-[220px] max-w-md">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-slate-400" />
@@ -437,7 +654,6 @@ export default function UserPermissions() {
               </span>
             </div>
 
-            {/* ── 加载失败提示 ── */}
             {loadError && (
               <div className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-red-200 bg-red-50 text-sm text-red-600">
                 <span>{loadError}</span>
@@ -450,7 +666,6 @@ export default function UserPermissions() {
               </div>
             )}
 
-            {/* ── 数据表格 ── */}
             <div className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
               <Table>
                 <TableHeader>
@@ -547,54 +762,72 @@ export default function UserPermissions() {
           </TabsContent>
 
           {/* ══════════════════════════════════════════════ */}
-          {/* Tab 2：按功能查看 */}
+          {/* Tab 2：按功能查看（模块树） */}
           {/* ══════════════════════════════════════════════ */}
           <TabsContent value="byFeature" className="space-y-4">
             <div className="grid gap-4 md:grid-cols-[260px,1fr]">
-              {/* ── 左侧：功能菜单 ── */}
+              {/* ── 左侧：模块树 ── */}
               <div className="bg-white border border-slate-200 rounded-2xl shadow-sm p-2 h-fit">
                 <p className="px-3 py-2 text-xs font-semibold text-slate-400 uppercase tracking-wide">
-                  核心功能
+                  权限模块
                 </p>
                 <div className="space-y-1">
-                  {FEATURES.map((feature) => {
-                    const isActive = selectedFeature === feature.key;
-                    const Icon = feature.icon;
+                  {visibleGroups.map((group) => {
+                    const expanded = expandedGroups[group.key] !== false;
+                    const GroupIcon = group.icon;
                     return (
-                      <button
-                        key={feature.key}
-                        onClick={() => {
-                          setSelectedFeature(feature.key);
-                          setSelectedIds([]);
-                        }}
-                        className={`
-                          w-full text-left rounded-xl px-3 py-2.5 transition-colors
-                          ${isActive
-                            ? 'bg-slate-100 border-l-2 border-slate-800'
-                            : 'hover:bg-slate-50'
-                          }
-                        `}
-                      >
-                        <div className="flex items-center gap-2">
-                          <Icon
-                            size={17}
-                            className={isActive ? 'text-slate-800' : 'text-slate-400'}
-                          />
-                          <span
-                            className={`flex-1 text-sm font-medium ${
-                              isActive ? 'text-slate-900' : 'text-slate-600'
-                            }`}
-                          >
-                            {feature.label}
-                          </span>
-                          <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-slate-200 text-slate-600">
-                            {featureCount(feature.key)}
-                          </span>
-                        </div>
-                        <p className="text-xs text-slate-400 mt-1 ml-[25px]">
-                          {feature.description}
-                        </p>
-                      </button>
+                      <div key={group.key}>
+                        <button
+                          onClick={() => toggleGroup(group.key)}
+                          className="w-full flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors"
+                        >
+                          {expanded ? (
+                            <ChevronDown className="size-4 text-slate-400" />
+                          ) : (
+                            <ChevronRight className="size-4 text-slate-400" />
+                          )}
+                          <GroupIcon className="size-4 text-slate-500" />
+                          <span className="flex-1 text-left">{group.label}</span>
+                        </button>
+
+                        {expanded && (
+                          <div className="ml-4 mt-0.5 space-y-0.5 border-l border-slate-100 pl-2">
+                            {group.features.map((feature) => {
+                              const isActive = effectiveFeatureKey === feature.key;
+                              const FeatureIcon = feature.icon;
+                              return (
+                                <button
+                                  key={feature.key}
+                                  onClick={() => {
+                                    setSelectedFeature(feature.key);
+                                    setSelectedIds([]);
+                                  }}
+                                  className={`
+                                    w-full text-left rounded-lg px-2.5 py-2 transition-colors
+                                    ${isActive
+                                      ? 'bg-slate-100 text-slate-900'
+                                      : 'text-slate-600 hover:bg-slate-50'
+                                    }
+                                  `}
+                                >
+                                  <div className="flex items-center gap-2">
+                                    <FeatureIcon
+                                      size={15}
+                                      className={isActive ? 'text-slate-800' : 'text-slate-400'}
+                                    />
+                                    <span className="flex-1 text-sm">
+                                      {feature.label}
+                                    </span>
+                                    <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-slate-200 text-slate-600">
+                                      {featureCount(feature.key)}
+                                    </span>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
@@ -656,14 +889,18 @@ export default function UserPermissions() {
                     )}
 
                     {featureMembers.map((member) => {
-                      const selfAdminLocked =
-                        selectedFeature === 'user_admin' && member.id === currentUser?.id;
+                      const isSelf = member.id === currentUser?.id;
+                      // 防止模块管理员/超级管理员把自己负责的管理权限移除而导致自我锁死
+                      const selfLocked =
+                        isSelf &&
+                        (effectiveFeatureKey === 'user_admin' ||
+                          effectiveFeatureKey.startsWith('can_admin_'));
                       return (
                         <TableRow key={member.id}>
                           <TableCell className="px-4 py-3 font-medium text-slate-800 max-w-[200px] truncate">
                             <span className="inline-flex items-center gap-2">
                               {member.name || '—'}
-                              {member.id === currentUser?.id && (
+                              {isSelf && (
                                 <Badge
                                   variant="outline"
                                   className="border-slate-200 bg-slate-50 text-slate-500"
@@ -681,10 +918,10 @@ export default function UserPermissions() {
                               size="sm"
                               variant="outline"
                               onClick={() => handleRevoke(member)}
-                              disabled={revokingId === member.id || selfAdminLocked}
+                              disabled={revokingId === member.id || selfLocked}
                               title={
-                                selfAdminLocked
-                                  ? '不能移除自己的管理员权限'
+                                selfLocked
+                                  ? '不能移除自己的管理权限'
                                   : `移除 ${member.name} 的该权限`
                               }
                               className="h-8 border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700 disabled:opacity-40"
@@ -722,92 +959,125 @@ export default function UserPermissions() {
 
           {form && (
             <div className="space-y-5 py-1">
-              {/* 角色 */}
-              <div className="space-y-2">
-                <Label htmlFor="user-role">角色</Label>
-                <Select
-                  value={form.role}
-                  onValueChange={(value) =>
-                    setForm((prev) =>
-                      prev ? { ...prev, role: value as SysUser['role'] } : prev
-                    )
-                  }
-                >
-                  <SelectTrigger id="user-role" className="w-full">
-                    <SelectValue placeholder="选择角色" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {ROLE_OPTIONS.map((option) => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              {/* 状态 */}
-              <div className="space-y-2">
-                <Label htmlFor="user-status">状态</Label>
-                <Select
-                  value={form.status}
-                  onValueChange={(value) =>
-                    setForm((prev) =>
-                      prev ? { ...prev, status: value as SysUser['status'] } : prev
-                    )
-                  }
-                >
-                  <SelectTrigger id="user-status" className="w-full">
-                    <SelectValue placeholder="选择状态" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {STATUS_OPTIONS.map((option) => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              {/* 合同权限开关 */}
-              <div className="space-y-3">
-                <div className="flex items-center justify-between rounded-xl border border-slate-200 px-4 py-3">
-                  <div className="space-y-0.5">
-                    <Label htmlFor="can-view-contract" className="cursor-pointer">
-                      合同查看
-                    </Label>
-                    <p className="text-xs text-slate-400">允许查看合同台账与大屏数据</p>
+              {/* 角色 / 状态：仅超级管理员可改，模块管理员完全不可见 */}
+              {isSuperAdmin && (
+                <>
+                  <div className="space-y-2">
+                    <Label htmlFor="user-role">角色</Label>
+                    <Select
+                      value={form.role}
+                      onValueChange={(value) =>
+                        setForm((prev) =>
+                          prev ? { ...prev, role: value as SysUser['role'] } : prev
+                        )
+                      }
+                    >
+                      <SelectTrigger id="user-role" className="w-full">
+                        <SelectValue placeholder="选择角色" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {ROLE_OPTIONS.map((option) => (
+                          <SelectItem key={option.value} value={option.value}>
+                            {option.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
                   </div>
-                  <Switch
+
+                  <div className="space-y-2">
+                    <Label htmlFor="user-status">状态</Label>
+                    <Select
+                      value={form.status}
+                      onValueChange={(value) =>
+                        setForm((prev) =>
+                          prev ? { ...prev, status: value as SysUser['status'] } : prev
+                        )
+                      }
+                    >
+                      <SelectTrigger id="user-status" className="w-full">
+                        <SelectValue placeholder="选择状态" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {STATUS_OPTIONS.map((option) => (
+                          <SelectItem key={option.value} value={option.value}>
+                            {option.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </>
+              )}
+
+              {/* 合同查看 / 编辑：合同模块管理员或超级管理员可改 */}
+              {canEditContractPerms && (
+                <div className="space-y-3">
+                  <SwitchRow
                     id="can-view-contract"
+                    label="合同查看"
+                    hint="允许查看合同台账与大屏数据"
                     checked={form.can_view_contract}
-                    onCheckedChange={(checked) =>
-                      setForm((prev) =>
-                        prev ? { ...prev, can_view_contract: checked } : prev
-                      )
-                    }
+                    onCheckedChange={(v) => setFormFlag('can_view_contract', v)}
                   />
-                </div>
-
-                <div className="flex items-center justify-between rounded-xl border border-slate-200 px-4 py-3">
-                  <div className="space-y-0.5">
-                    <Label htmlFor="can-edit-contract" className="cursor-pointer">
-                      合同编辑
-                    </Label>
-                    <p className="text-xs text-slate-400">允许新增、修改与删除合同数据</p>
-                  </div>
-                  <Switch
+                  <SwitchRow
                     id="can-edit-contract"
+                    label="合同编辑"
+                    hint="允许新增、修改与删除合同数据"
                     checked={form.can_edit_contract}
-                    onCheckedChange={(checked) =>
-                      setForm((prev) =>
-                        prev ? { ...prev, can_edit_contract: checked } : prev
-                      )
-                    }
+                    onCheckedChange={(v) => setFormFlag('can_edit_contract', v)}
                   />
                 </div>
-              </div>
+              )}
+
+              {/* 模块管理员标记：各模块管理员只能改自己模块；合同模块管理员仅超管可授予 */}
+              {(isSuperAdmin ||
+                canEditPrintPerms ||
+                canEditKbPerms ||
+                canEditInvoicePerms) && (
+                <div className="space-y-3">
+                  <p className="text-xs font-semibold text-slate-400 uppercase tracking-wide">
+                    模块管理员
+                  </p>
+
+                  {isSuperAdmin && (
+                    <SwitchRow
+                      id="can-admin-contract"
+                      label="合同模块管理员"
+                      hint="可管理他人的合同查看/编辑授权"
+                      checked={form.can_admin_contract}
+                      onCheckedChange={(v) => setFormFlag('can_admin_contract', v)}
+                    />
+                  )}
+                  {canEditPrintPerms && (
+                    <SwitchRow
+                      id="can-admin-print"
+                      label="打印分摊管理员"
+                      hint="打印分摊模块管理员"
+                      checked={form.can_admin_print}
+                      onCheckedChange={(v) => setFormFlag('can_admin_print', v)}
+                    />
+                  )}
+                  {canEditKbPerms && (
+                    <SwitchRow
+                      id="can-admin-kb"
+                      label="知识库管理员"
+                      hint="知识库模块管理员"
+                      checked={form.can_admin_kb}
+                      onCheckedChange={(v) => setFormFlag('can_admin_kb', v)}
+                    />
+                  )}
+                  {canEditInvoicePerms && (
+                    <SwitchRow
+                      id="can-admin-invoice"
+                      label="发票管理员"
+                      hint="发票模块管理员"
+                      checked={form.can_admin_invoice}
+                      onCheckedChange={(v) => setFormFlag('can_admin_invoice', v)}
+                    />
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -824,14 +1094,14 @@ export default function UserPermissions() {
       </Dialog>
 
       {/* ══════════════════════════════════════════════ */}
-      {/* Tab 2：添加人员弹窗 */}
+      {/* Tab 2：添加人员弹窗（已拥有者置灰禁用） */}
       {/* ══════════════════════════════════════════════ */}
       <Dialog open={addOpen} onOpenChange={(open) => { if (!open && !adding) setAddOpen(false); }}>
         <DialogContent className="max-w-lg grid-cols-1">
           <DialogHeader>
             <DialogTitle>添加人员 — {currentFeature.label}</DialogTitle>
             <DialogDescription>
-              搜索并勾选需要开通「{currentFeature.label}」权限的人员。
+              搜索并勾选需要开通「{currentFeature.label}」权限的人员；已拥有该权限的人员不可重复选择。
             </DialogDescription>
           </DialogHeader>
 
@@ -860,32 +1130,37 @@ export default function UserPermissions() {
             )}
 
             <div className="max-h-72 overflow-y-auto rounded-xl border border-slate-200 divide-y divide-slate-100">
-              {addLoading && addCandidates.length === 0 && (
+              {addLoading && addUsers.length === 0 && (
                 <div className="h-32 flex flex-col items-center justify-center text-sm text-slate-400">
                   <Loader2 className="size-5 animate-spin mb-2" />
                   正在加载人员列表…
                 </div>
               )}
 
-              {!addLoading && addCandidates.length === 0 && !addError && (
+              {!addLoading && addUsers.length === 0 && !addError && (
                 <div className="h-32 flex items-center justify-center text-sm text-slate-400">
-                  没有可添加的人员
+                  没有找到匹配的人员
                 </div>
               )}
 
-              {addCandidates.map((user) => {
-                const checked = selectedIds.includes(user.id);
+              {addUsers.map((user) => {
+                const owned = hasFeature(user, effectiveFeatureKey);
+                const checked = !owned && selectedIds.includes(user.id);
                 return (
                   <label
                     key={user.id}
-                    className={`flex items-center gap-3 px-3 py-2.5 cursor-pointer transition-colors ${
-                      checked ? 'bg-slate-50' : 'hover:bg-slate-50'
+                    className={`flex items-center gap-3 px-3 py-2.5 transition-colors ${
+                      owned
+                        ? 'opacity-60 cursor-not-allowed bg-slate-50/50'
+                        : 'cursor-pointer hover:bg-slate-50'
                     }`}
                   >
                     <Checkbox
                       checked={checked}
-                      onCheckedChange={() => toggleSelected(user.id)}
-                      disabled={adding}
+                      disabled={owned || adding}
+                      onCheckedChange={() => {
+                        if (!owned) toggleSelected(user.id);
+                      }}
                     />
                     <div className="min-w-0 flex-1">
                       <p className="text-sm text-slate-800 truncate">
@@ -895,13 +1170,22 @@ export default function UserPermissions() {
                         {user.department || '—'}
                       </p>
                     </div>
-                    {(user.role === 'super_admin' || user.role === 'sys_admin') && (
+                    {owned ? (
                       <Badge
                         variant="outline"
-                        className={ROLE_BADGE_CLASS[user.role]}
+                        className="border-slate-200 bg-slate-100 text-slate-400"
                       >
-                        {roleLabel(user.role)}
+                        已拥有
                       </Badge>
+                    ) : (
+                      (user.role === 'super_admin' || user.role === 'sys_admin') && (
+                        <Badge
+                          variant="outline"
+                          className={ROLE_BADGE_CLASS[user.role]}
+                        >
+                          {roleLabel(user.role)}
+                        </Badge>
+                      )
                     )}
                   </label>
                 );
@@ -931,6 +1215,33 @@ export default function UserPermissions() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+    </div>
+  );
+}
+
+/** 权限开关行 */
+function SwitchRow({
+  id,
+  label,
+  hint,
+  checked,
+  onCheckedChange,
+}: {
+  id: string;
+  label: string;
+  hint: string;
+  checked: boolean;
+  onCheckedChange: (checked: boolean) => void;
+}) {
+  return (
+    <div className="flex items-center justify-between rounded-xl border border-slate-200 px-4 py-3">
+      <div className="space-y-0.5">
+        <Label htmlFor={id} className="cursor-pointer">
+          {label}
+        </Label>
+        <p className="text-xs text-slate-400">{hint}</p>
+      </div>
+      <Switch id={id} checked={checked} onCheckedChange={onCheckedChange} />
     </div>
   );
 }

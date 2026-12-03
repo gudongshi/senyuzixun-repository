@@ -33,22 +33,52 @@ export const NAV_ITEMS: NavItem[] = [
 // ============================================================
 // Props
 // ============================================================
+/** v18.3 模块管理员标记 */
+export interface ModuleAdminFlags {
+  can_admin_contract?: boolean;
+  can_admin_print?: boolean;
+  can_admin_kb?: boolean;
+  can_admin_invoice?: boolean;
+}
+
 interface SidebarProps {
   activePage: PageKey;
   onNavigate: (page: PageKey) => void;
   userName?: string;
   userAvatar?: string;
-  /** 当前登录用户角色 — 用于「系统设置」入口的可见性控制（仅 super_admin / sys_admin） */
+  /** 当前登录用户角色 */
   userRole?: string;
+  /** 当前登录用户的模块管理员标记 */
+  moduleAdminFlags?: ModuleAdminFlags;
   onLogout: () => void;
   collapsed: boolean;
   onToggleCollapse: () => void;
 }
 
-/** 按角色过滤导航项：「系统设置」仅超级管理员/系统管理员可见 */
-function getVisibleNavItems(userRole?: string): NavItem[] {
-  const canManageUsers = userRole === 'super_admin' || userRole === 'sys_admin';
-  return NAV_ITEMS.filter((item) => item.key !== 'settings' || canManageUsers);
+/**
+ * v18.3: 「系统设置」入口可见性
+ * 超级管理员，或拥有任意一个模块管理员权限（can_admin_*）。
+ */
+function canAccessSettings(
+  userRole?: string,
+  flags?: ModuleAdminFlags
+): boolean {
+  return (
+    userRole === 'super_admin' ||
+    flags?.can_admin_contract === true ||
+    flags?.can_admin_print === true ||
+    flags?.can_admin_kb === true ||
+    flags?.can_admin_invoice === true
+  );
+}
+
+/** 按权限过滤导航项 */
+function getVisibleNavItems(
+  userRole?: string,
+  flags?: ModuleAdminFlags
+): NavItem[] {
+  const allowed = canAccessSettings(userRole, flags);
+  return NAV_ITEMS.filter((item) => item.key !== 'settings' || allowed);
 }
 
 // ============================================================
@@ -60,11 +90,12 @@ export default function Sidebar({
   userName,
   userAvatar,
   userRole,
+  moduleAdminFlags,
   onLogout,
   collapsed,
   onToggleCollapse,
 }: SidebarProps) {
-  const visibleItems = getVisibleNavItems(userRole);
+  const visibleItems = getVisibleNavItems(userRole, moduleAdminFlags);
 
   return (
     <>
@@ -176,6 +207,7 @@ export default function Sidebar({
         userName={userName}
         userAvatar={userAvatar}
         userRole={userRole}
+        moduleAdminFlags={moduleAdminFlags}
         onLogout={onLogout}
       />
     </>
@@ -191,10 +223,11 @@ function MobileSidebar({
   userName,
   userAvatar,
   userRole,
+  moduleAdminFlags,
   onLogout,
 }: Omit<SidebarProps, 'collapsed' | 'onToggleCollapse'>) {
   const [open, setOpen] = useState(false);
-  const visibleItems = getVisibleNavItems(userRole);
+  const visibleItems = getVisibleNavItems(userRole, moduleAdminFlags);
 
   return (
     <>
