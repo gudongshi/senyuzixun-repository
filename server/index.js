@@ -990,21 +990,61 @@ app.get('/api/dingtalk/login', async (req, res) => {
     const userName = user.nick || user.name || userId || '未知用户';
 
     // ═══ v18.0 RBAC 鉴权：从 sys_users 表查询权限 ═══
+    // 策略: 优先用钉钉字母码匹配 (user_id / union_id)，码对不上再用名字兜底
+    const dtUserId = user.userId || '';           // 钉钉 userId (字母码, 如 wpiiEHH56...)
+    const dtUnionId = user.unionId || '';          // 钉钉 unionId (字母码, 与 userId 不同)
+    console.log(`🔑 钉钉码: userId=${dtUserId}, unionId=${dtUnionId}, name=${userName}`);
+
     let sysUser = null;
     try {
-      let query = supabase.from('sys_users').select('*');
-      if (userId) query = query.or(`user_id.eq.${userId}${openId ? `,union_id.eq.${openId}` : ''}`);
-      else if (openId) query = query.eq('union_id', openId);
-      else {
-        console.warn(`⛔ 用户 ${userName} 无 userId 也无 unionId`);
-        return res.status(403).json({ success: false, error: '无法识别您的身份，请联系管理员' });
+      // ── 第 1 轮: 用字母码匹配（精确、快速）──
+      const codeConditions = [];
+      if (dtUserId) codeConditions.push(`user_id.eq.${dtUserId}`);
+      if (dtUnionId) codeConditions.push(`user_id.eq.${dtUnionId}`);
+      if (dtUserId) codeConditions.push(`union_id.eq.${dtUserId}`);
+      if (dtUnionId) codeConditions.push(`union_id.eq.${dtUnionId}`);
+
+      if (codeConditions.length > 0) {
+        const { data: byCode, error: codeErr } = await supabase
+          .from('sys_users')
+          .select('*')
+          .or(codeConditions.join(','))
+          .limit(1);
+        if (codeErr) {
+          console.warn('⚠️ 字母码查询失败:', codeErr.message);
+        } else if (byCode && byCode.length > 0) {
+          sysUser = byCode[0];
+          console.log(`   ✅ 字母码命中: ${sysUser.name} (matched by ${sysUser.user_id === dtUserId || sysUser.user_id === dtUnionId ? 'user_id' : 'union_id'})`);
+        }
       }
-      const { data, error } = await query.limit(1);
-      if (error) {
-        console.error('❌ 查询 sys_users 失败:', error.message);
-        return res.status(500).json({ success: false, error: '鉴权服务异常' });
+
+      // ── 第 2 轮: 字母码未命中 → 用名字兜底（优先级低，但确保不锁死）──
+      if (!sysUser && userName && userName !== '未知用户') {
+        console.log(`   🔍 字母码未命中，尝试按名字匹配: "${userName}"`);
+        const { data: byName, error: nameErr } = await supabase
+          .from('sys_users')
+          .select('*')
+          .eq('name', userName)
+          .limit(1);
+        if (nameErr) {
+          console.warn('⚠️ 名字查询失败:', nameErr.message);
+        } else if (byName && byName.length > 0) {
+          sysUser = byName[0];
+          console.log(`   ✅ 名字命中: ${sysUser.name} (role=${sysUser.role})`);
+          // ⚠️ 名字匹配成功但码没对上 → 说明 user_id 还是旧数字码，后台静默修复
+          if (dtUserId && sysUser.user_id !== dtUserId) {
+            console.log(`   🔧 自动修复 user_id: "${sysUser.user_id}" → "${dtUserId}"`);
+            supabase.from('sys_users').update({ user_id: dtUserId }).eq('id', sysUser.id).then(
+              () => console.log(`   ✅ 自动修复完成: ${sysUser.name}`),
+              (e) => console.warn(`   ⚠️ 自动修复失败: ${e.message}`)
+            );
+          }
+        }
       }
-      sysUser = data && data.length > 0 ? data[0] : null;
+
+      if (!sysUser) {
+        console.warn(`   ❌ 两轮查询均未命中`);
+      }
     } catch (dbErr) {
       console.error('❌ 查询 sys_users 异常:', dbErr.message);
       return res.status(500).json({ success: false, error: '鉴权服务异常' });
