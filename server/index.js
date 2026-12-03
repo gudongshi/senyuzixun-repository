@@ -10154,18 +10154,40 @@ app.get('/api/contracts/:id/file-fees', authMiddleware, async (req, res) => {
 // v18.1: 人员与权限管理 API（仅 super_admin / sys_admin 可访问）
 // ══════════════════════════════════════════════════════════════
 
+// v18.5.2: 模块管理员可见的最小用户字段集合
+// 禁止返回 role / status / user_id / union_id / can_admin_* 等敏感字段。
+const MODULE_ADMIN_USER_SELECT =
+  'id, name, department, can_view_contract, can_edit_contract, can_view_kb, can_edit_kb';
+
+/** 按模块管理员可见字段裁剪单个用户对象（用于 PUT 响应） */
+function pickModuleAdminUserFields(user) {
+  if (!user) return user;
+  return {
+    id: user.id,
+    name: user.name,
+    department: user.department,
+    can_view_contract: user.can_view_contract,
+    can_edit_contract: user.can_edit_contract,
+    can_view_kb: user.can_view_kb,
+    can_edit_kb: user.can_edit_kb,
+  };
+}
+
 // GET /api/sys-users — 获取用户列表，支持 keyword 搜索
+// v18.5.2: 超级管理员返回完整字段；模块管理员只返回人员展示/授权所需的最小字段，
+//          绝不返回 role / status / user_id / can_admin_* 等敏感信息。
 app.get('/api/sys-users', authMiddleware, async (req, res) => {
   try {
     if (!canManageUsers(req)) {
-      return res.status(403).json({ success: false, error: '仅超级管理员或系统管理员可访问' });
+      return res.status(403).json({ success: false, error: '仅超级管理员或模块管理员可访问' });
     }
 
+    const isSuperAdminUser = req.user.role === 'super_admin';
     const keyword = (req.query.keyword || '').trim();
 
     let query = supabase
       .from('sys_users')
-      .select('*')
+      .select(isSuperAdminUser ? '*' : MODULE_ADMIN_USER_SELECT)
       .order('id', { ascending: true });
 
     if (keyword) {
@@ -10176,7 +10198,11 @@ app.get('/api/sys-users', authMiddleware, async (req, res) => {
     const { data, error } = await query;
     if (error) throw error;
 
-    console.log(`👥 GET /api/sys-users keyword="${keyword}" → ${(data || []).length} rows`);
+    console.log(
+      `👥 GET /api/sys-users keyword="${keyword}" → ${(data || []).length} rows` +
+      ` | viewer=${req.user.name || req.user.user_id || '?'} role=${req.user.role}` +
+      ` | fields=${isSuperAdminUser ? 'FULL' : 'MODULE_ADMIN_LIMITED'}`
+    );
     res.json({ success: true, data: data || [] });
   } catch (err) {
     console.error('❌ 获取用户列表失败:', err.message);
@@ -10188,7 +10214,7 @@ app.get('/api/sys-users', authMiddleware, async (req, res) => {
 app.put('/api/sys-users/:id', authMiddleware, async (req, res) => {
   try {
     if (!canManageUsers(req)) {
-      return res.status(403).json({ success: false, error: '仅超级管理员或系统管理员可访问' });
+      return res.status(403).json({ success: false, error: '仅超级管理员或模块管理员可访问' });
     }
 
     const id = parseInt(req.params.id);
@@ -10230,7 +10256,12 @@ app.put('/api/sys-users/:id', authMiddleware, async (req, res) => {
     }
 
     if (Object.keys(record).length === 0) {
-      return res.json({ success: true, message: '无变更', data: oldUser });
+      // v18.5.2: 模块管理员不得通过「无变更」响应拿到完整用户行
+      return res.json({
+        success: true,
+        message: '无变更',
+        data: isSuperAdmin(req) ? oldUser : pickModuleAdminUserFields(oldUser),
+      });
     }
 
     // v18.3 防越权：模块管理员只能修改自己模块对应的权限字段
@@ -10341,7 +10372,24 @@ app.put('/api/sys-users/:id', authMiddleware, async (req, res) => {
     );
 
     console.log(`✅ 权限已更新: ${oldUser.name} | ${changes.join('; ')} | 操作人: ${req.user.name}`);
-    res.json({ success: true, data: updated, changes, synced_to: syncedSibling });
+
+    // v18.5.2: 模块管理员只拿到最小字段，避免 PUT 响应泄露 role/status/user_id
+    const responseData = isSuperAdmin(req)
+      ? updated
+      : pickModuleAdminUserFields(updated);
+
+    const responseSyncedTo = syncedSibling
+      ? (isSuperAdmin(req)
+          ? syncedSibling
+          : { id: syncedSibling.id, name: syncedSibling.name })
+      : null;
+
+    res.json({
+      success: true,
+      data: responseData,
+      changes,
+      synced_to: responseSyncedTo,
+    });
   } catch (err) {
     console.error('❌ 修改用户权限失败:', err.message);
     res.status(500).json({ success: false, error: err.message });

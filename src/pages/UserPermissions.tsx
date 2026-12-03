@@ -380,7 +380,11 @@ export default function UserPermissions() {
     currentUser?.can_admin_contract === true ||
     currentUser?.can_admin_kb === true;
 
-  const [tab, setTab] = useState<TabKey>('byUser');
+  // v18.5.1: 「按人员查看」包含全公司花名册与角色状态，仅超级管理员可见。
+  // 模块管理员只能进入「按功能查看」，且不显示 Tab 外壳。
+  const showPeopleTab = isSuperAdmin;
+
+  const [tab, setTab] = useState<TabKey>(showPeopleTab ? 'byUser' : 'byFeature');
 
   // ── Tab 1：按人员查看 ──
   const [keyword, setKeyword] = useState('');
@@ -411,14 +415,21 @@ export default function UserPermissions() {
     }
   }, []);
 
-  // 搜索防抖（含首次加载）
+  // 搜索防抖（含首次加载）— 模块管理员不加载花名册
   useEffect(() => {
-    if (!canAccess) return;
+    if (!canAccess || !showPeopleTab) return;
     const timer = setTimeout(() => {
       loadUsers(keyword);
     }, 350);
     return () => clearTimeout(timer);
-  }, [keyword, canAccess, loadUsers]);
+  }, [keyword, canAccess, showPeopleTab, loadUsers]);
+
+  // 模块管理员强制停留在「按功能查看」
+  useEffect(() => {
+    if (!showPeopleTab && tab !== 'byFeature') {
+      setTab('byFeature');
+    }
+  }, [showPeopleTab, tab]);
 
   // ── Tab 2：按功能查看 ──
   const [selectedFeature, setSelectedFeature] =
@@ -569,7 +580,9 @@ export default function UserPermissions() {
       toast.error(err instanceof Error ? err.message : '添加失败，请稍后重试');
     } finally {
       setAdding(false);
-      await Promise.all([loadFeatureUsers(), loadUsers(keyword)]);
+      await loadFeatureUsers();
+      // 模块管理员无需刷新花名册（Tab 1 已对其隐藏）
+      if (showPeopleTab) await loadUsers(keyword);
     }
   };
 
@@ -583,7 +596,8 @@ export default function UserPermissions() {
       toast.error(err instanceof Error ? err.message : '移除失败，请稍后重试');
     } finally {
       setRevokingId(null);
-      await Promise.all([loadFeatureUsers(), loadUsers(keyword)]);
+      await loadFeatureUsers();
+      if (showPeopleTab) await loadUsers(keyword);
     }
   };
 
@@ -631,7 +645,7 @@ export default function UserPermissions() {
       toast.success('权限已更新');
       setEditing(null);
       setForm(null);
-      await loadUsers(keyword);
+      if (showPeopleTab) await loadUsers(keyword);
       if (featureUsers.length > 0) loadFeatureUsers();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '保存失败，请稍后重试');
@@ -660,22 +674,37 @@ export default function UserPermissions() {
       <div className="max-w-6xl mx-auto space-y-4">
         {/* ── 标题 ── */}
         <div>
-          <h1 className="text-xl font-bold text-slate-800">人员权限管理</h1>
+          <h1 className="text-xl font-bold text-slate-800">
+            {showPeopleTab ? '人员权限管理' : '功能权限管理'}
+          </h1>
           <p className="text-sm text-slate-500 mt-1">
-            按模块管理员工权限；模块管理员仅能操作自己模块内的权限。
+            {showPeopleTab
+              ? '按模块管理员工权限；模块管理员仅能操作自己模块内的权限。'
+              : '仅展示你有权管理的功能模块，不提供全员花名册。'}
           </p>
         </div>
 
-        <Tabs value={tab} onValueChange={(value) => setTab(value as TabKey)}>
-          <TabsList className="bg-slate-200/70">
-            <TabsTrigger value="byUser">按人员查看</TabsTrigger>
-            <TabsTrigger value="byFeature">按功能查看</TabsTrigger>
-          </TabsList>
+        <Tabs
+          value={tab}
+          onValueChange={(value) => {
+            // 模块管理员绝不能进入「按人员查看」
+            if (!showPeopleTab && value === 'byUser') return;
+            setTab(value as TabKey);
+          }}
+        >
+          {/* v18.5.1: 非超级管理员完全隐藏 Tab 外壳，只展示功能权限面板 */}
+          {showPeopleTab && (
+            <TabsList className="bg-slate-200/70">
+              <TabsTrigger value="byUser">按人员查看</TabsTrigger>
+              <TabsTrigger value="byFeature">按功能查看</TabsTrigger>
+            </TabsList>
+          )}
 
           {/* ══════════════════════════════════════════════ */}
-          {/* Tab 1：按人员查看 */}
+          {/* Tab 1：按人员查看（仅超级管理员可见） */}
           {/* ══════════════════════════════════════════════ */}
-          <TabsContent value="byUser" className="space-y-4">
+          {showPeopleTab && (
+            <TabsContent value="byUser" className="space-y-4">
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative flex-1 min-w-[220px] max-w-md">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-slate-400" />
@@ -812,7 +841,8 @@ export default function UserPermissions() {
                 </TableBody>
               </Table>
             </div>
-          </TabsContent>
+            </TabsContent>
+          )}
 
           {/* ══════════════════════════════════════════════ */}
           {/* Tab 2：按功能查看（模块树） */}
