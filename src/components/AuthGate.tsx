@@ -37,7 +37,12 @@ export interface UserInfo {
   role: string;              // 'super_admin' | 'sys_admin' | 'user' | 'guest'
   can_view_contract: boolean;
   can_edit_contract: boolean;
-  /** v18.3 模块管理员标记 */
+  /** v18.5 使用权限 */
+  can_view_kb?: boolean;
+  can_edit_kb?: boolean;
+  can_access_print?: boolean;
+  can_access_invoice?: boolean;
+  /** 模块管理员标记 */
   can_admin_contract?: boolean;
   can_admin_print?: boolean;
   can_admin_kb?: boolean;
@@ -78,6 +83,10 @@ export function AuthGate({ children, loginError }: AuthGateProps) {
         role: 'super_admin',
         can_view_contract: true,
         can_edit_contract: true,
+        can_view_kb: true,
+        can_edit_kb: true,
+        can_access_print: true,
+        can_access_invoice: true,
         can_admin_contract: true,
         can_admin_print: true,
         can_admin_kb: true,
@@ -151,6 +160,10 @@ export function AuthGate({ children, loginError }: AuthGateProps) {
               role: u.role || 'guest',
               can_view_contract: u.can_view_contract || false,
               can_edit_contract: u.can_edit_contract || false,
+              can_view_kb: u.can_view_kb === true,
+              can_edit_kb: u.can_edit_kb === true,
+              can_access_print: u.can_access_print === true,
+              can_access_invoice: u.can_access_invoice === true,
               can_admin_contract: u.can_admin_contract === true,
               can_admin_print: u.can_admin_print === true,
               can_admin_kb: u.can_admin_kb === true,
@@ -378,6 +391,10 @@ export function useCurrentUser() {
             role: u.role || 'guest',
             can_view_contract: u.can_view_contract || false,
             can_edit_contract: u.can_edit_contract || false,
+            can_view_kb: u.can_view_kb === true,
+            can_edit_kb: u.can_edit_kb === true,
+            can_access_print: u.can_access_print === true,
+            can_access_invoice: u.can_access_invoice === true,
             can_admin_contract: u.can_admin_contract === true,
             can_admin_print: u.can_admin_print === true,
             can_admin_kb: u.can_admin_kb === true,

@@ -33,12 +33,10 @@ export const NAV_ITEMS: NavItem[] = [
 // ============================================================
 // Props
 // ============================================================
-/** v18.3 模块管理员标记 */
+/** v18.5 模块管理员标记（打印/发票没有管理员概念） */
 export interface ModuleAdminFlags {
   can_admin_contract?: boolean;
-  can_admin_print?: boolean;
   can_admin_kb?: boolean;
-  can_admin_invoice?: boolean;
 }
 
 interface SidebarProps {
@@ -56,8 +54,8 @@ interface SidebarProps {
 }
 
 /**
- * v18.3: 「系统设置」入口可见性
- * 超级管理员，或拥有任意一个模块管理员权限（can_admin_*）。
+ * v18.5: 「系统设置」入口可见性
+ * 超级管理员、合同模块管理员或知识库模块管理员。
  */
 function canAccessSettings(
   userRole?: string,
@@ -66,9 +64,7 @@ function canAccessSettings(
   return (
     userRole === 'super_admin' ||
     flags?.can_admin_contract === true ||
-    flags?.can_admin_print === true ||
-    flags?.can_admin_kb === true ||
-    flags?.can_admin_invoice === true
+    flags?.can_admin_kb === true
   );
 }
 
@@ -165,7 +161,7 @@ export default function Sidebar({
         {/* 底部：折叠按钮 + 用户 + 登出 */}
         <div className="border-t border-slate-100 p-3 space-y-2 shrink-0">
           {/* 底部：版本号 */}
-          <div className="text-[10px] text-slate-400 text-center pb-1">System v17.3.0</div>
+          <div className="text-[10px] text-slate-400 text-center pb-1">System v18.5.0</div>
 
           {/* 折叠切换 */}
           <button

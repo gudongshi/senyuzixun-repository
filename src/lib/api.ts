@@ -101,7 +101,12 @@ export interface SysUser {
   status: 'active' | 'inactive';
   can_view_contract: boolean;
   can_edit_contract: boolean;
-  /** v18.3 模块管理员标记 */
+  /** v18.5 使用权限 */
+  can_view_kb: boolean;
+  can_edit_kb: boolean;
+  can_access_print: boolean;
+  can_access_invoice: boolean;
+  /** 模块管理员标记（打印/发票已无管理员概念，保留字段兼容旧数据） */
   can_admin_contract: boolean;
   can_admin_print: boolean;
   can_admin_kb: boolean;
@@ -137,6 +142,10 @@ export async function updateSysUser(
       | 'status'
       | 'can_view_contract'
       | 'can_edit_contract'
+      | 'can_view_kb'
+      | 'can_edit_kb'
+      | 'can_access_print'
+      | 'can_access_invoice'
       | 'can_admin_contract'
       | 'can_admin_print'
       | 'can_admin_kb'

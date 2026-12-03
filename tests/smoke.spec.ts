@@ -153,16 +153,15 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     // ══ Tab 2：按功能查看 ══
     await page.getByRole('tab', { name: '按功能查看' }).click();
 
-    // 左侧模块树（超级管理员可见全部）
-    await expect(page.getByRole('button', { name: /合同管理/ })).toBeVisible({ timeout: 10000 });
-    await expect(page.getByRole('button', { name: /其他业务管理/ })).toBeVisible({ timeout: 5000 });
-    await expect(page.getByRole('button', { name: /人员角色管理/ })).toBeVisible({ timeout: 5000 });
+    // 左侧模块树（超级管理员可见全部 5 个模块）
+    await expect(page.getByRole('button', { name: /^合同管理$/ })).toBeVisible({ timeout: 10000 });
+    await expect(page.getByRole('button', { name: /^知识库管理$/ })).toBeVisible({ timeout: 5000 });
+    await expect(page.getByRole('button', { name: /^人员角色管理$/ })).toBeVisible({ timeout: 5000 });
     await expect(page.getByRole('button', { name: /合同查看/ })).toBeVisible({ timeout: 5000 });
     await expect(page.getByRole('button', { name: /合同编辑/ })).toBeVisible({ timeout: 5000 });
-    await expect(page.getByRole('button', { name: /打印分摊管理/ })).toBeVisible({ timeout: 5000 });
-    await expect(page.getByRole('button', { name: /知识库管理/ })).toBeVisible({ timeout: 5000 });
-    await expect(page.getByRole('button', { name: /发票管理/ })).toBeVisible({ timeout: 5000 });
-    await expect(page.getByRole('button', { name: /管理员角色/ })).toBeVisible({ timeout: 5000 });
+    await expect(page.getByRole('button', { name: /^打印分摊管理/ })).toBeVisible({ timeout: 5000 });
+    await expect(page.getByRole('button', { name: /^发票管理/ })).toBeVisible({ timeout: 5000 });
+    await expect(page.getByRole('button', { name: /^管理员/ })).toBeVisible({ timeout: 5000 });
     await expect(page.getByRole('button', { name: '添加人员' })).toBeVisible({ timeout: 5000 });
 
     // 等待右侧人员名单加载（拥有「合同查看」的人员）
@@ -238,13 +237,15 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
 
     // 任务 4.1/4.2：左侧模块树只显示合同管理
     await page.getByRole('tab', { name: '按功能查看' }).click();
-    await expect(page.getByRole('button', { name: /合同管理/ })).toBeVisible({ timeout: 10000 });
+    await expect(page.getByRole('button', { name: /^合同管理$/ })).toBeVisible({ timeout: 10000 });
     await expect(page.getByRole('button', { name: /合同查看/ })).toBeVisible({ timeout: 5000 });
     await expect(page.getByRole('button', { name: /合同编辑/ })).toBeVisible({ timeout: 5000 });
-    await expect(page.getByRole('button', { name: /其他业务管理/ })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: /人员角色管理/ })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /^知识库管理$/ })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /^打印分摊管理/ })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /^发票管理/ })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /^人员角色管理$/ })).toHaveCount(0);
 
-    // 任务 4.3：Tab 1 编辑弹窗中不出现角色/状态控件
+    // Tab 1 编辑弹窗中不出现角色/状态控件，也不出现知识库/打印/发票开关
     await page.getByRole('tab', { name: '按人员查看' }).click();
     await page.getByRole('button', { name: '编辑权限' }).first().waitFor({ state: 'visible', timeout: 15000 });
     await page.getByRole('button', { name: '编辑权限' }).first().click();
@@ -253,7 +254,9 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.locator('#user-status')).toHaveCount(0);
     await expect(page.locator('#can-view-contract')).toBeVisible({ timeout: 5000 });
     await expect(page.locator('#can-edit-contract')).toBeVisible({ timeout: 5000 });
-    await expect(page.locator('#can-admin-print')).toHaveCount(0);
+    await expect(page.locator('#can-view-kb')).toHaveCount(0);
+    await expect(page.locator('#can-access-print')).toHaveCount(0);
+    await expect(page.locator('#can-admin-contract')).toHaveCount(0);
     await page.keyboard.press('Escape');
 
     // 回到模块树视角截图

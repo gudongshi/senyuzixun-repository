@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import {
   BookOpen,
-  Boxes,
   ChevronDown,
   ChevronRight,
   Eye,
@@ -53,19 +52,26 @@ import {
 } from '../components/ui/table';
 
 // ============================================================
-// 人员与权限管理（v18.3 — 模块管理员）
+// 人员与权限管理（v18.5 — 权限模块精简）
 //
 // 两个视角：
 //   Tab 1 按人员查看 — 编辑某个员工的权限（模块管理员仅能改自己模块的字段）
 //   Tab 2 按功能查看 — 左侧模块树 → 查看/添加/移除拥有该权限的人员
 //
+// 五个平级模块：
+//   合同管理      → 合同查看 / 合同编辑 / 合同管理员
+//   知识库管理    → 知识库查看 / 知识库编辑 / 知识库管理员
+//   打印分摊管理  → 单项开关 can_access_print
+//   发票管理      → 单项开关 can_access_invoice
+//   人员角色管理  → 管理员（role === 'sys_admin'）
+//
 // 模块隔离：
-//   合同管理员      → 只见「合同管理」（合同查看/合同编辑）
-//   打印/知识库/发票 → 只见「其他业务管理」中自己负责的模块
-//   超级管理员      → 可见全部模块 + 人员角色管理
+//   合同管理员    → 只见「合同管理」中的查看/编辑
+//   知识库管理员  → 只见「知识库管理」中的查看/编辑
+//   超级管理员    → 可见全部模块，并可授予打印/发票使用权限与管理员角色
 //
 // 入口：系统设置 → 人员权限管理
-// 权限：super_admin 或持有任意 can_admin_* 模块管理员标记
+// 权限：super_admin 或 can_admin_contract / can_admin_kb
 // 接口：GET /api/sys-users（fetchSysUsers）
 //       PUT /api/sys-users/:id（updateSysUser）
 // ============================================================
@@ -89,14 +95,16 @@ const STATUS_OPTIONS: { value: SysUser['status']; label: string }[] = [
   { value: 'inactive', label: '停用' },
 ];
 
-// ── 功能键（对应 sys_users 字段；user_admin 对应 role）──
+// ── 功能键（对应 sys_users 字段；user_admin 对应 role === 'sys_admin'）──
 type FeatureKey =
   | 'can_view_contract'
   | 'can_edit_contract'
   | 'can_admin_contract'
-  | 'can_admin_print'
+  | 'can_view_kb'
+  | 'can_edit_kb'
   | 'can_admin_kb'
-  | 'can_admin_invoice'
+  | 'can_access_print'
+  | 'can_access_invoice'
   | 'user_admin';
 
 interface FeatureDef {
@@ -107,12 +115,15 @@ interface FeatureDef {
 }
 
 interface FeatureGroup {
-  key: 'contract' | 'business' | 'roles';
+  key: 'contract' | 'kb' | 'print' | 'invoice' | 'roles';
   label: string;
   icon: typeof Eye;
   features: FeatureDef[];
+  /** 无子项的单项模块（打印/发票）：直接作为一级开关渲染 */
+  leaf?: boolean;
 }
 
+// v18.5: 5 个平级模块
 const FEATURE_GROUPS: FeatureGroup[] = [
   {
     key: 'contract',
@@ -133,33 +144,61 @@ const FEATURE_GROUPS: FeatureGroup[] = [
       },
       {
         key: 'can_admin_contract',
-        label: '合同模块管理员',
-        description: '可管理他人的合同查看/编辑授权',
+        label: '合同管理员',
+        description: '可管理他人的合同查看/编辑授权（仅超级管理员可授予）',
         icon: ShieldCheck,
       },
     ],
   },
   {
-    key: 'business',
-    label: '其他业务管理',
-    icon: Boxes,
+    key: 'kb',
+    label: '知识库管理',
+    icon: BookOpen,
     features: [
       {
-        key: 'can_admin_print',
-        label: '打印分摊管理',
-        description: '打印分摊模块管理员',
-        icon: Printer,
+        key: 'can_view_kb',
+        label: '知识库查看',
+        description: '可查看企业知识库内容',
+        icon: Eye,
+      },
+      {
+        key: 'can_edit_kb',
+        label: '知识库编辑',
+        description: '可新增、修改与删除知识库内容',
+        icon: Pencil,
       },
       {
         key: 'can_admin_kb',
-        label: '知识库管理',
-        description: '知识库模块管理员',
-        icon: BookOpen,
+        label: '知识库管理员',
+        description: '可管理他人的知识库查看/编辑授权（仅超级管理员可授予）',
+        icon: ShieldCheck,
       },
+    ],
+  },
+  {
+    key: 'print',
+    label: '打印分摊管理',
+    icon: Printer,
+    leaf: true,
+    features: [
       {
-        key: 'can_admin_invoice',
+        key: 'can_access_print',
+        label: '打印分摊管理',
+        description: '允许使用打印分摊功能',
+        icon: Printer,
+      },
+    ],
+  },
+  {
+    key: 'invoice',
+    label: '发票管理',
+    icon: Receipt,
+    leaf: true,
+    features: [
+      {
+        key: 'can_access_invoice',
         label: '发票管理',
-        description: '发票模块管理员',
+        description: '允许使用发票管理功能',
         icon: Receipt,
       },
     ],
@@ -171,8 +210,8 @@ const FEATURE_GROUPS: FeatureGroup[] = [
     features: [
       {
         key: 'user_admin',
-        label: '管理员角色',
-        description: '授予/撤销系统管理员角色（仅超级管理员）',
+        label: '管理员',
+        description: '系统管理员角色（sys_admin）',
         icon: ShieldCheck,
       },
     ],
@@ -188,16 +227,20 @@ type UpdatePayload = Partial<
     | 'status'
     | 'can_view_contract'
     | 'can_edit_contract'
+    | 'can_view_kb'
+    | 'can_edit_kb'
+    | 'can_access_print'
+    | 'can_access_invoice'
     | 'can_admin_contract'
-    | 'can_admin_print'
     | 'can_admin_kb'
-    | 'can_admin_invoice'
   >
 >;
 
 /**
  * 当前登录人能否「管理」某个功能节点。
- * 注意：合同模块管理员不能管理 can_admin_contract 节点（防止自我提权）。
+ * - 合同管理员：仅合同查看/编辑
+ * - 知识库管理员：仅知识库查看/编辑
+ * - 打印/发票/模块管理员授予/角色管理：仅超级管理员
  */
 function canManageFeature(user: UserInfo | null, key: FeatureKey): boolean {
   if (!user) return false;
@@ -206,13 +249,13 @@ function canManageFeature(user: UserInfo | null, key: FeatureKey): boolean {
     case 'can_view_contract':
     case 'can_edit_contract':
       return user.can_admin_contract === true;
-    case 'can_admin_print':
-      return user.can_admin_print === true;
-    case 'can_admin_kb':
+    case 'can_view_kb':
+    case 'can_edit_kb':
       return user.can_admin_kb === true;
-    case 'can_admin_invoice':
-      return user.can_admin_invoice === true;
     case 'can_admin_contract':
+    case 'can_admin_kb':
+    case 'can_access_print':
+    case 'can_access_invoice':
     case 'user_admin':
       return false;
   }
@@ -220,29 +263,42 @@ function canManageFeature(user: UserInfo | null, key: FeatureKey): boolean {
 
 /** 判断某人是否拥有某功能权限 */
 function hasFeature(user: SysUser, key: FeatureKey): boolean {
-  if (key === 'user_admin') {
-    return user.role === 'super_admin' || user.role === 'sys_admin';
-  }
+  if (key === 'user_admin') return user.role === 'sys_admin';
   if (key === 'can_view_contract') return !!user.can_view_contract;
   if (key === 'can_edit_contract') return !!user.can_edit_contract;
   if (key === 'can_admin_contract') return !!user.can_admin_contract;
-  if (key === 'can_admin_print') return !!user.can_admin_print;
+  if (key === 'can_view_kb') return !!user.can_view_kb;
+  if (key === 'can_edit_kb') return !!user.can_edit_kb;
   if (key === 'can_admin_kb') return !!user.can_admin_kb;
-  return !!user.can_admin_invoice;
+  if (key === 'can_access_print') return !!user.can_access_print;
+  return !!user.can_access_invoice;
+}
+
+/**
+ * 添加弹窗中是否应禁用勾选。
+ * user_admin 特殊：super_admin 已拥有更高权限，不能通过“添加”把其降级为 sys_admin。
+ */
+function isGrantLocked(user: SysUser, key: FeatureKey): boolean {
+  if (key === 'user_admin') {
+    return user.role === 'sys_admin' || user.role === 'super_admin';
+  }
+  return hasFeature(user, key);
 }
 
 /** 构建「开通权限」请求体 */
 function buildGrantPayload(key: FeatureKey, user: SysUser): UpdatePayload {
   if (key === 'user_admin') {
-    // 已是超级管理员则保持，否则授予系统管理员（最小权限）
-    return { role: user.role === 'super_admin' ? 'super_admin' : 'sys_admin' };
+    // 不应把超管降级为 sys_admin（正常 UI 已禁用该勾选，这里再做兜底）
+    return user.role === 'super_admin' ? {} : { role: 'sys_admin' };
   }
   if (key === 'can_view_contract') return { can_view_contract: true };
   if (key === 'can_edit_contract') return { can_edit_contract: true };
   if (key === 'can_admin_contract') return { can_admin_contract: true };
-  if (key === 'can_admin_print') return { can_admin_print: true };
+  if (key === 'can_view_kb') return { can_view_kb: true };
+  if (key === 'can_edit_kb') return { can_edit_kb: true };
   if (key === 'can_admin_kb') return { can_admin_kb: true };
-  return { can_admin_invoice: true };
+  if (key === 'can_access_print') return { can_access_print: true };
+  return { can_access_invoice: true };
 }
 
 /** 构建「移除权限」请求体（角色管理降为普通用户） */
@@ -251,9 +307,11 @@ function buildRevokePayload(key: FeatureKey): UpdatePayload {
   if (key === 'can_view_contract') return { can_view_contract: false };
   if (key === 'can_edit_contract') return { can_edit_contract: false };
   if (key === 'can_admin_contract') return { can_admin_contract: false };
-  if (key === 'can_admin_print') return { can_admin_print: false };
+  if (key === 'can_view_kb') return { can_view_kb: false };
+  if (key === 'can_edit_kb') return { can_edit_kb: false };
   if (key === 'can_admin_kb') return { can_admin_kb: false };
-  return { can_admin_invoice: false };
+  if (key === 'can_access_print') return { can_access_print: false };
+  return { can_access_invoice: false };
 }
 
 function roleLabel(role: SysUser['role']): string {
@@ -269,10 +327,12 @@ interface EditForm {
   status: SysUser['status'];
   can_view_contract: boolean;
   can_edit_contract: boolean;
+  can_view_kb: boolean;
+  can_edit_kb: boolean;
+  can_access_print: boolean;
+  can_access_invoice: boolean;
   can_admin_contract: boolean;
-  can_admin_print: boolean;
   can_admin_kb: boolean;
-  can_admin_invoice: boolean;
 }
 
 type TabKey = 'byUser' | 'byFeature';
@@ -289,10 +349,12 @@ function buildTab1Payload(
       status: form.status,
       can_view_contract: form.can_view_contract,
       can_edit_contract: form.can_edit_contract,
+      can_view_kb: form.can_view_kb,
+      can_edit_kb: form.can_edit_kb,
+      can_access_print: form.can_access_print,
+      can_access_invoice: form.can_access_invoice,
       can_admin_contract: form.can_admin_contract,
-      can_admin_print: form.can_admin_print,
       can_admin_kb: form.can_admin_kb,
-      can_admin_invoice: form.can_admin_invoice,
     };
   }
 
@@ -301,9 +363,10 @@ function buildTab1Payload(
     payload.can_view_contract = form.can_view_contract;
     payload.can_edit_contract = form.can_edit_contract;
   }
-  if (currentUser?.can_admin_print) payload.can_admin_print = form.can_admin_print;
-  if (currentUser?.can_admin_kb) payload.can_admin_kb = form.can_admin_kb;
-  if (currentUser?.can_admin_invoice) payload.can_admin_invoice = form.can_admin_invoice;
+  if (currentUser?.can_admin_kb) {
+    payload.can_view_kb = form.can_view_kb;
+    payload.can_edit_kb = form.can_edit_kb;
+  }
   return payload;
 }
 
@@ -311,13 +374,11 @@ export default function UserPermissions() {
   const currentUser = useAuthUser();
   const isSuperAdmin = currentUser?.role === 'super_admin';
 
-  // 页面权限：超级管理员或任意模块管理员
+  // 页面权限：超级管理员、合同模块管理员或知识库模块管理员
   const canAccess =
     isSuperAdmin ||
     currentUser?.can_admin_contract === true ||
-    currentUser?.can_admin_print === true ||
-    currentUser?.can_admin_kb === true ||
-    currentUser?.can_admin_invoice === true;
+    currentUser?.can_admin_kb === true;
 
   const [tab, setTab] = useState<TabKey>('byUser');
 
@@ -364,7 +425,7 @@ export default function UserPermissions() {
     useState<FeatureKey>('can_view_contract');
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
     contract: true,
-    business: true,
+    kb: true,
     roles: true,
   });
 
@@ -529,11 +590,7 @@ export default function UserPermissions() {
   // ── Tab 1：编辑权限弹窗 ──
   const canEditContractPerms =
     isSuperAdmin || currentUser?.can_admin_contract === true;
-  const canEditPrintPerms =
-    isSuperAdmin || currentUser?.can_admin_print === true;
   const canEditKbPerms = isSuperAdmin || currentUser?.can_admin_kb === true;
-  const canEditInvoicePerms =
-    isSuperAdmin || currentUser?.can_admin_invoice === true;
 
   const openEdit = (user: SysUser) => {
     setEditing(user);
@@ -542,10 +599,12 @@ export default function UserPermissions() {
       status: user.status,
       can_view_contract: !!user.can_view_contract,
       can_edit_contract: !!user.can_edit_contract,
+      can_view_kb: !!user.can_view_kb,
+      can_edit_kb: !!user.can_edit_kb,
+      can_access_print: !!user.can_access_print,
+      can_access_invoice: !!user.can_access_invoice,
       can_admin_contract: !!user.can_admin_contract,
-      can_admin_print: !!user.can_admin_print,
       can_admin_kb: !!user.can_admin_kb,
-      can_admin_invoice: !!user.can_admin_invoice,
     });
   };
 
@@ -556,13 +615,7 @@ export default function UserPermissions() {
   };
 
   const setFormFlag = (
-    field:
-      | 'can_view_contract'
-      | 'can_edit_contract'
-      | 'can_admin_contract'
-      | 'can_admin_print'
-      | 'can_admin_kb'
-      | 'can_admin_invoice',
+    field: Exclude<keyof EditForm, 'role' | 'status'>,
     value: boolean
   ) => {
     setForm((prev) => (prev ? { ...prev, [field]: value } : prev));
@@ -773,8 +826,38 @@ export default function UserPermissions() {
                 </p>
                 <div className="space-y-1">
                   {visibleGroups.map((group) => {
-                    const expanded = expandedGroups[group.key] !== false;
                     const GroupIcon = group.icon;
+
+                    // 单项模块（打印分摊/发票）：直接作为一级开关
+                    if (group.leaf) {
+                      const feature = group.features[0];
+                      if (!feature) return null;
+                      const isActive = effectiveFeatureKey === feature.key;
+                      return (
+                        <button
+                          key={group.key}
+                          onClick={() => {
+                            setSelectedFeature(feature.key);
+                            setSelectedIds([]);
+                          }}
+                          className={`
+                            w-full flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors
+                            ${isActive
+                              ? 'bg-slate-100 text-slate-900'
+                              : 'text-slate-700 hover:bg-slate-50'
+                            }
+                          `}
+                        >
+                          <GroupIcon className="size-4 text-slate-500" />
+                          <span className="flex-1 text-left">{group.label}</span>
+                          <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-slate-200 text-slate-600">
+                            {featureCount(feature.key)}
+                          </span>
+                        </button>
+                      );
+                    }
+
+                    const expanded = expandedGroups[group.key] !== false;
                     return (
                       <div key={group.key}>
                         <button
@@ -1030,52 +1113,72 @@ export default function UserPermissions() {
                 </div>
               )}
 
-              {/* 模块管理员标记：各模块管理员只能改自己模块；合同模块管理员仅超管可授予 */}
-              {(isSuperAdmin ||
-                canEditPrintPerms ||
-                canEditKbPerms ||
-                canEditInvoicePerms) && (
+              {/* 知识库查看 / 编辑：知识库管理员或超级管理员可改 */}
+              {canEditKbPerms && (
+                <div className="space-y-3">
+                  <p className="text-xs font-semibold text-slate-400 uppercase tracking-wide">
+                    知识库权限
+                  </p>
+                  <SwitchRow
+                    id="can-view-kb"
+                    label="知识库查看"
+                    hint="允许查看企业知识库内容"
+                    checked={form.can_view_kb}
+                    onCheckedChange={(v) => setFormFlag('can_view_kb', v)}
+                  />
+                  <SwitchRow
+                    id="can-edit-kb"
+                    label="知识库编辑"
+                    hint="允许新增、修改与删除知识库内容"
+                    checked={form.can_edit_kb}
+                    onCheckedChange={(v) => setFormFlag('can_edit_kb', v)}
+                  />
+                </div>
+              )}
+
+              {/* 打印 / 发票使用权限：没有模块管理员概念，仅超级管理员可赋权 */}
+              {isSuperAdmin && (
+                <div className="space-y-3">
+                  <p className="text-xs font-semibold text-slate-400 uppercase tracking-wide">
+                    业务使用权限
+                  </p>
+                  <SwitchRow
+                    id="can-access-print"
+                    label="打印分摊管理"
+                    hint="允许使用打印分摊功能"
+                    checked={form.can_access_print}
+                    onCheckedChange={(v) => setFormFlag('can_access_print', v)}
+                  />
+                  <SwitchRow
+                    id="can-access-invoice"
+                    label="发票管理"
+                    hint="允许使用发票管理功能"
+                    checked={form.can_access_invoice}
+                    onCheckedChange={(v) => setFormFlag('can_access_invoice', v)}
+                  />
+                </div>
+              )}
+
+              {/* 模块管理员标记：仅超级管理员可授予/撤销 */}
+              {isSuperAdmin && (
                 <div className="space-y-3">
                   <p className="text-xs font-semibold text-slate-400 uppercase tracking-wide">
                     模块管理员
                   </p>
-
-                  {isSuperAdmin && (
-                    <SwitchRow
-                      id="can-admin-contract"
-                      label="合同模块管理员"
-                      hint="可管理他人的合同查看/编辑授权"
-                      checked={form.can_admin_contract}
-                      onCheckedChange={(v) => setFormFlag('can_admin_contract', v)}
-                    />
-                  )}
-                  {canEditPrintPerms && (
-                    <SwitchRow
-                      id="can-admin-print"
-                      label="打印分摊管理员"
-                      hint="打印分摊模块管理员"
-                      checked={form.can_admin_print}
-                      onCheckedChange={(v) => setFormFlag('can_admin_print', v)}
-                    />
-                  )}
-                  {canEditKbPerms && (
-                    <SwitchRow
-                      id="can-admin-kb"
-                      label="知识库管理员"
-                      hint="知识库模块管理员"
-                      checked={form.can_admin_kb}
-                      onCheckedChange={(v) => setFormFlag('can_admin_kb', v)}
-                    />
-                  )}
-                  {canEditInvoicePerms && (
-                    <SwitchRow
-                      id="can-admin-invoice"
-                      label="发票管理员"
-                      hint="发票模块管理员"
-                      checked={form.can_admin_invoice}
-                      onCheckedChange={(v) => setFormFlag('can_admin_invoice', v)}
-                    />
-                  )}
+                  <SwitchRow
+                    id="can-admin-contract"
+                    label="合同管理员"
+                    hint="可管理他人的合同查看/编辑授权"
+                    checked={form.can_admin_contract}
+                    onCheckedChange={(v) => setFormFlag('can_admin_contract', v)}
+                  />
+                  <SwitchRow
+                    id="can-admin-kb"
+                    label="知识库管理员"
+                    hint="可管理他人的知识库查看/编辑授权"
+                    checked={form.can_admin_kb}
+                    onCheckedChange={(v) => setFormFlag('can_admin_kb', v)}
+                  />
                 </div>
               )}
             </div>
@@ -1144,7 +1247,8 @@ export default function UserPermissions() {
               )}
 
               {addUsers.map((user) => {
-                const owned = hasFeature(user, effectiveFeatureKey);
+                // user_admin：sys_admin 与 super_admin 均视为“已拥有”（避免把超管降级）
+                const owned = isGrantLocked(user, effectiveFeatureKey);
                 const checked = !owned && selectedIds.includes(user.id);
                 return (
                   <label

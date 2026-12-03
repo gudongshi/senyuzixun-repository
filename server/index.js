@@ -825,32 +825,31 @@ async function getUserNameByUserId(userId) {
 function canViewContract(req) { return req.user && (req.user.can_view_contract === true || req.user.role === 'super_admin'); }
 function canEditContract(req) { return req.user && (req.user.can_edit_contract === true || req.user.role === 'super_admin'); }
 function isSuperAdmin(req)  { return req.user && req.user.role === 'super_admin'; }
-// v18.3: 人员与权限管理入口 — 超级管理员或任意模块管理员
+// v18.5: 人员与权限管理入口 — 超级管理员、合同模块管理员、知识库模块管理员
+// （打印/发票没有管理员概念，由超级管理员直接赋权）
 function canManageUsers(req) {
   if (!req.user) return false;
   return req.user.role === 'super_admin'
     || req.user.can_admin_contract === true
-    || req.user.can_admin_print === true
-    || req.user.can_admin_kb === true
-    || req.user.can_admin_invoice === true;
+    || req.user.can_admin_kb === true;
 }
 
-// v18.3: 当前登录人允许修改的权限字段（防越权：模块管理员不得改 role/status）
+// v18.5: 当前登录人允许修改的权限字段（防越权：模块管理员不得改 role/status）
 function getAllowedUpdateFields(req) {
   if (!req.user) return [];
   if (req.user.role === 'super_admin') {
     return [
       'role', 'status',
       'can_view_contract', 'can_edit_contract',
-      'can_admin_contract', 'can_admin_print', 'can_admin_kb', 'can_admin_invoice',
+      'can_view_kb', 'can_edit_kb',
+      'can_access_print', 'can_access_invoice',
+      'can_admin_contract', 'can_admin_kb',
       'department', 'position',
     ];
   }
   const fields = [];
   if (req.user.can_admin_contract === true) fields.push('can_view_contract', 'can_edit_contract');
-  if (req.user.can_admin_print === true) fields.push('can_admin_print');
-  if (req.user.can_admin_kb === true) fields.push('can_admin_kb');
-  if (req.user.can_admin_invoice === true) fields.push('can_admin_invoice');
+  if (req.user.can_admin_kb === true) fields.push('can_view_kb', 'can_edit_kb');
   return fields;
 }
 
@@ -878,6 +877,8 @@ function authMiddleware(req, res, next) {
         name: '赵莘(本地测试)', department: null,
         role: 'super_admin', status: 'active',
         can_view_contract: true, can_edit_contract: true,
+        can_view_kb: true, can_edit_kb: true,
+        can_access_print: true, can_access_invoice: true,
         can_admin_contract: true, can_admin_print: true,
         can_admin_kb: true, can_admin_invoice: true,
       };
@@ -1117,6 +1118,10 @@ app.get('/api/dingtalk/login', async (req, res) => {
       status: sysUser.status,
       can_view_contract: sysUser.can_view_contract,
       can_edit_contract: sysUser.can_edit_contract,
+      can_view_kb: sysUser.can_view_kb === true,
+      can_edit_kb: sysUser.can_edit_kb === true,
+      can_access_print: sysUser.can_access_print === true,
+      can_access_invoice: sysUser.can_access_invoice === true,
       can_admin_contract: sysUser.can_admin_contract === true,
       can_admin_print: sysUser.can_admin_print === true,
       can_admin_kb: sysUser.can_admin_kb === true,
@@ -1144,6 +1149,10 @@ app.get('/api/dingtalk/login', async (req, res) => {
         role: sysUser.role,
         can_view_contract: sysUser.can_view_contract,
         can_edit_contract: sysUser.can_edit_contract,
+        can_view_kb: sysUser.can_view_kb === true,
+        can_edit_kb: sysUser.can_edit_kb === true,
+        can_access_print: sysUser.can_access_print === true,
+        can_access_invoice: sysUser.can_access_invoice === true,
         can_admin_contract: sysUser.can_admin_contract === true,
         can_admin_print: sysUser.can_admin_print === true,
         can_admin_kb: sysUser.can_admin_kb === true,
@@ -1170,6 +1179,10 @@ app.get('/api/dingtalk/me', authMiddleware, (req, res) => {
       role: req.user.role || 'guest',
       can_view_contract: req.user.can_view_contract || false,
       can_edit_contract: req.user.can_edit_contract || false,
+      can_view_kb: req.user.can_view_kb === true,
+      can_edit_kb: req.user.can_edit_kb === true,
+      can_access_print: req.user.can_access_print === true,
+      can_access_invoice: req.user.can_access_invoice === true,
       can_admin_contract: req.user.can_admin_contract === true,
       can_admin_print: req.user.can_admin_print === true,
       can_admin_kb: req.user.can_admin_kb === true,
@@ -10197,11 +10210,13 @@ app.put('/api/sys-users/:id', authMiddleware, async (req, res) => {
       throw fetchErr;
     }
 
-    // 允许更新的字段白名单（v18.3 增加四个模块管理员字段）
+    // 允许更新的字段白名单（v18.5 增加使用权限字段）
     const allowedFields = [
       'role', 'status',
       'can_view_contract', 'can_edit_contract',
-      'can_admin_contract', 'can_admin_print', 'can_admin_kb', 'can_admin_invoice',
+      'can_view_kb', 'can_edit_kb',
+      'can_access_print', 'can_access_invoice',
+      'can_admin_contract', 'can_admin_kb',
       'department', 'position',
     ];
     const record = {};
