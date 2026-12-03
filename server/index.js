@@ -10244,6 +10244,36 @@ app.put('/api/sys-users/:id', authMiddleware, async (req, res) => {
       });
     }
 
+    // ═══ v18.6: 同名双号同步 — 钉钉普通号 / 企业专属号 ═══
+    // 例：孙静 ↔ 孙静（企业）。大部分员工只有一个号，查不到就安静跳过。
+    const rawName = (oldUser.name || '').trim();
+    const enterpriseMatch = rawName.match(/^(.*?)[（(]企业[）)]$/);
+    const siblingName = enterpriseMatch
+      ? enterpriseMatch[1].trim()
+      : `${rawName}（企业）`;
+
+    let siblingUser = null;
+    if (rawName && siblingName) {
+      try {
+        const { data: siblingRows, error: siblingErr } = await supabase
+          .from('sys_users')
+          .select('id, name, user_id')
+          .eq('name', siblingName)
+          .neq('id', id);
+
+        if (siblingErr) {
+          console.warn('⚠️ 同名账号查询失败（跳过同步）:', siblingErr.message);
+        } else if (siblingRows && siblingRows.length > 0) {
+          // 必须 user_id 不同，避免误同步到同一账号
+          siblingUser = siblingRows.find(
+            (row) => String(row.user_id || '') !== String(oldUser.user_id || '')
+          ) || null;
+        }
+      } catch (e) {
+        console.warn('⚠️ 同名账号查询异常（跳过同步）:', e.message);
+      }
+    }
+
     // 更新 sys_users 表
     const { data: updated, error: updateErr } = await supabase
       .from('sys_users')
@@ -10253,6 +10283,31 @@ app.put('/api/sys-users/:id', authMiddleware, async (req, res) => {
       .single();
 
     if (updateErr) throw updateErr;
+
+    // 核心逻辑：把同样的权限变更同步到同名关联账号（失败不影响主流程）
+    let syncedSibling = null;
+    if (siblingUser) {
+      const { error: syncErr } = await supabase
+        .from('sys_users')
+        .update(record)
+        .eq('id', siblingUser.id);
+
+      if (syncErr) {
+        console.warn(
+          `⚠️ 同名账号权限同步失败（非致命）: ${siblingUser.name}(${siblingUser.id}) —`,
+          syncErr.message
+        );
+      } else {
+        syncedSibling = {
+          id: siblingUser.id,
+          name: siblingUser.name,
+          user_id: siblingUser.user_id,
+        };
+        console.log(
+          `🔗 已同步权限到同名账号: ${siblingUser.name}(${siblingUser.id}) ← ${oldUser.name}(${id}) | ${changes.join('; ')}`
+        );
+      }
+    }
 
     // 写入审计日志（字段严格对齐 sys_audit_logs 表结构）
     // 表字段: user_id / union_id / name / action / target_type / target_id / detail(JSONB) / ip_address
@@ -10267,6 +10322,7 @@ app.put('/api/sys-users/:id', authMiddleware, async (req, res) => {
       detail: {
         target_name: oldUser.name,         // 被修改人姓名
         changes,                           // 变更内容数组
+        ...(syncedSibling ? { synced_to: syncedSibling } : {}), // 同名账号同步记录
       },
       ip_address: req.ip || req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '',
       created_at: new Date().toISOString(),
@@ -10285,7 +10341,7 @@ app.put('/api/sys-users/:id', authMiddleware, async (req, res) => {
     );
 
     console.log(`✅ 权限已更新: ${oldUser.name} | ${changes.join('; ')} | 操作人: ${req.user.name}`);
-    res.json({ success: true, data: updated, changes });
+    res.json({ success: true, data: updated, changes, synced_to: syncedSibling });
   } catch (err) {
     console.error('❌ 修改用户权限失败:', err.message);
     res.status(500).json({ success: false, error: err.message });
