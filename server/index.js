@@ -1044,28 +1044,61 @@ app.get('/api/dingtalk/login', async (req, res) => {
 
     let sysUser = null;
     try {
-      // ── 第 1 轮: 用字母码匹配（精确、快速）──
-      const codeConditions = [];
-      if (dtUserId) codeConditions.push(`user_id.eq.${dtUserId}`);
-      if (dtUnionId) codeConditions.push(`user_id.eq.${dtUnionId}`);
-      if (dtUserId) codeConditions.push(`union_id.eq.${dtUserId}`);
-      if (dtUnionId) codeConditions.push(`union_id.eq.${dtUnionId}`);
-
-      if (codeConditions.length > 0) {
-        const { data: byCode, error: codeErr } = await supabase
+      // ═══ 第 1 轮: user_id 精确匹配（最高优先级，双号场景绝不串号）═══
+      if (dtUserId) {
+        const { data: byUserId, error: userIdErr } = await supabase
           .from('sys_users')
           .select('*')
-          .or(codeConditions.join(','))
+          .eq('user_id', dtUserId)
           .limit(1);
-        if (codeErr) {
-          console.warn('⚠️ 字母码查询失败:', codeErr.message);
-        } else if (byCode && byCode.length > 0) {
-          sysUser = byCode[0];
-          console.log(`   ✅ 字母码命中: ${sysUser.name} (matched by ${sysUser.user_id === dtUserId || sysUser.user_id === dtUnionId ? 'user_id' : 'union_id'})`);
+        if (userIdErr) {
+          console.warn('⚠️ user_id 查询失败:', userIdErr.message);
+        } else if (byUserId && byUserId.length > 0) {
+          sysUser = byUserId[0];
+          console.log(`   ✅ user_id 精确命中: ${sysUser.name} (id=${sysUser.id})`);
         }
       }
 
-      // ── 第 2 轮: 字母码未命中 → 用名字兜底（优先级低，但确保不锁死）──
+      // ═══ 第 2 轮: union_id 匹配（同一人可能有普通号/企业号，优先同名行）═══
+      if (!sysUser && dtUnionId) {
+        const { data: byUnion, error: unionErr } = await supabase
+          .from('sys_users')
+          .select('*')
+          .eq('union_id', dtUnionId)
+          .limit(5);
+        if (unionErr) {
+          console.warn('⚠️ union_id 查询失败:', unionErr.message);
+        } else if (byUnion && byUnion.length > 0) {
+          sysUser = byUnion.find((row) => row.name === userName) || byUnion[0];
+          console.log(`   ✅ union_id 命中: ${sysUser.name}（候选 ${byUnion.length} 行，优先同名）`);
+        }
+      }
+
+      // ═══ 第 3 轮: 历史数据 user_id / union_id 互换兜底 ═══
+      if (!sysUser && dtUserId) {
+        const { data } = await supabase
+          .from('sys_users')
+          .select('*')
+          .eq('union_id', dtUserId)
+          .limit(1);
+        if (data && data.length > 0) {
+          sysUser = data[0];
+          console.log(`   ✅ union_id(userId) 命中: ${sysUser.name}`);
+        }
+      }
+      if (!sysUser && dtUnionId) {
+        const { data } = await supabase
+          .from('sys_users')
+          .select('*')
+          .eq('user_id', dtUnionId)
+          .limit(1);
+        if (data && data.length > 0) {
+          sysUser = data[0];
+          console.log(`   ✅ user_id(unionId) 命中: ${sysUser.name}`);
+        }
+      }
+
+      // ═══ 第 4 轮: 字母码未命中 → 用名字兜底（优先级低，但确保不锁死）═══
       if (!sysUser && userName && userName !== '未知用户') {
         console.log(`   🔍 字母码未命中，尝试按名字匹配: "${userName}"`);
         const { data: byName, error: nameErr } = await supabase
@@ -1090,7 +1123,7 @@ app.get('/api/dingtalk/login', async (req, res) => {
       }
 
       if (!sysUser) {
-        console.warn(`   ❌ 两轮查询均未命中`);
+        console.warn(`   ❌ 四轮查询均未命中`);
       }
     } catch (dbErr) {
       console.error('❌ 查询 sys_users 异常:', dbErr.message);
@@ -1172,30 +1205,95 @@ app.get('/api/dingtalk/login', async (req, res) => {
   }
 });
 
-app.get('/api/dingtalk/me', authMiddleware, (req, res) => {
-  res.json({
-    success: true,
-    user: {
-      id: req.user.id,
-      userId: req.user.userId,
-      user_id: req.user.user_id,
-      name: req.user.name,
-      department: req.user.department || null,
-      position: req.user.position || null,
-      role: req.user.role || 'guest',
-      can_view_contract: req.user.can_view_contract || false,
-      can_edit_contract: req.user.can_edit_contract || false,
-      can_view_kb: req.user.can_view_kb === true,
-      can_edit_kb: req.user.can_edit_kb === true,
-      can_access_print: req.user.can_access_print === true,
-      can_access_invoice: req.user.can_access_invoice === true,
-      can_admin_contract: req.user.can_admin_contract === true,
-      can_admin_print: req.user.can_admin_print === true,
-      can_admin_kb: req.user.can_admin_kb === true,
-      can_admin_invoice: req.user.can_admin_invoice === true,
-      can_admin_basic_data: req.user.can_admin_basic_data === true,
-    },
-  });
+app.get('/api/dingtalk/me', authMiddleware, async (req, res) => {
+  try {
+    let u = req.user;
+
+    // v19.4: 每次 /me 都以数据库为准刷新权限，并重签 JWT。
+    // 解决「超管刚授权，但用户仍拿着 7 天旧 token → 菜单/接口回退」的问题。
+    if (u?.id) {
+      const { data: fresh, error } = await supabase
+        .from('sys_users')
+        .select('*')
+        .eq('id', u.id)
+        .single();
+
+      if (error && error.code !== 'PGRST116') {
+        console.warn('⚠️ [ME] 刷新用户权限失败（继续使用 JWT 权限）:', error.message);
+      } else if (!fresh) {
+        res.clearCookie('token', { path: '/' });
+        return res.status(403).json({ success: false, error: '账号不存在，请联系管理员' });
+      } else if (fresh.status === 'inactive') {
+        res.clearCookie('token', { path: '/' });
+        return res.status(403).json({ success: false, error: '您的账号已被禁用，请联系管理员' });
+      } else {
+        const permissionFields = [
+          'can_view_contract', 'can_edit_contract',
+          'can_view_kb', 'can_edit_kb',
+          'can_access_print', 'can_access_invoice',
+          'can_admin_contract', 'can_admin_print',
+          'can_admin_kb', 'can_admin_invoice',
+          'can_admin_basic_data',
+        ];
+        const refreshed = {
+          id: fresh.id,
+          userId: u.userId,
+          openId: u.openId,
+          user_id: fresh.user_id || u.user_id,
+          name: fresh.name || u.name,
+          department: fresh.department || null,
+          position: fresh.position || null,
+          role: fresh.role || 'user',
+          status: fresh.status || 'active',
+          ...Object.fromEntries(permissionFields.map((f) => [f, fresh[f] === true])),
+          loginTime: Date.now(),
+        };
+
+        const changed = ['role', 'status', ...permissionFields].some(
+          (f) => (refreshed[f] === true) !== (u[f] === true) || refreshed[f] !== u[f]
+        );
+        if (changed) {
+          console.log(`🔄 [ME] 检测到权限变更，重签 JWT: ${refreshed.name} role=${refreshed.role}`);
+          const token = jwt.sign(refreshed, JWT_SECRET, { expiresIn: '7d' });
+          res.cookie('token', token, {
+            httpOnly: true,
+            secure: true,
+            maxAge: 7 * 24 * 3600 * 1000,
+            sameSite: 'none',
+            path: '/',
+          });
+        }
+        u = refreshed;
+      }
+    }
+
+    res.json({
+      success: true,
+      user: {
+        id: u.id,
+        userId: u.userId,
+        user_id: u.user_id,
+        name: u.name,
+        department: u.department || null,
+        position: u.position || null,
+        role: u.role || 'guest',
+        can_view_contract: u.can_view_contract === true,
+        can_edit_contract: u.can_edit_contract === true,
+        can_view_kb: u.can_view_kb === true,
+        can_edit_kb: u.can_edit_kb === true,
+        can_access_print: u.can_access_print === true,
+        can_access_invoice: u.can_access_invoice === true,
+        can_admin_contract: u.can_admin_contract === true,
+        can_admin_print: u.can_admin_print === true,
+        can_admin_kb: u.can_admin_kb === true,
+        can_admin_invoice: u.can_admin_invoice === true,
+        can_admin_basic_data: u.can_admin_basic_data === true,
+      },
+    });
+  } catch (err) {
+    console.error('❌ [ME] 获取用户信息异常:', err.message);
+    res.status(500).json({ success: false, error: '获取用户信息失败' });
+  }
 });
 
 app.post('/api/dingtalk/logout', (req, res) => {

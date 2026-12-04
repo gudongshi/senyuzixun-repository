@@ -163,8 +163,10 @@ export default function Sidebar({
 
         {/* 底部：折叠按钮 + 用户 + 登出 */}
         <div className="border-t border-slate-100 p-3 space-y-2 shrink-0">
-          {/* 底部：版本号 */}
-          <div className="text-[10px] text-slate-400 text-center pb-1">System v18.5.0</div>
+          {/* 底部：版本号
+              ⚠️ 发版纪律：每次大的发版任务，必须顺手递增这里的版本号，
+                 并保持与 package.json / README 等对外版本号一致。 */}
+          <div className="text-[10px] text-slate-400 text-center pb-1">System v19.4.0</div>
 
           {/* 折叠切换 */}
           <button

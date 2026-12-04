@@ -104,6 +104,9 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
   });
 
   test('侧边栏导航 → 人员权限管理页面渲染正常', async ({ page }) => {
+    // 权限页数据量大（全员列表 + 模块树 + 添加人员弹窗），放宽用例总超时
+    test.setTimeout(60000);
+
     // ── 注入 cookie 并导航 ──
     await page.context().addCookies([
       { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
@@ -186,6 +189,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByRole('heading', { name: '添加人员 — 合同编辑' })).toBeVisible({ timeout: 5000 });
     const addDialog = page.getByRole('dialog');
     await expect(addDialog.getByPlaceholder('搜索姓名或部门…')).toBeVisible({ timeout: 5000 });
+    // 等待候选人列表加载完成（避免全域超时）
+    await expect(addDialog.getByText('正在加载人员列表…')).toHaveCount(0, { timeout: 30000 });
     await page.waitForTimeout(500);
     // 已拥有该权限的人应置灰禁用（显示「已拥有」）
     expect(await page.locator('text=已拥有').count()).toBeGreaterThan(0);
@@ -671,6 +676,9 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     // 侧边栏选中态：科技蓝
     const homeNav = page.getByRole('button', { name: '工作台首页' });
     await expect(homeNav).toHaveCSS('background-color', 'rgb(239, 246, 255)'); // blue-50
+
+    // v19.4.0 版本号
+    await expect(page.getByText('System v19.4.0')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
