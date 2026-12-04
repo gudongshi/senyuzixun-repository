@@ -111,6 +111,8 @@ export interface SysUser {
   can_admin_print: boolean;
   can_admin_kb: boolean;
   can_admin_invoice: boolean;
+  /** v18.8 基础数据管理（修改在职人数等），仅超级管理员可授予 */
+  can_admin_basic_data?: boolean;
   created_at?: string;
   updated_at?: string;
 }
@@ -150,6 +152,7 @@ export async function updateSysUser(
       | 'can_admin_print'
       | 'can_admin_kb'
       | 'can_admin_invoice'
+      | 'can_admin_basic_data'
       | 'department'
       | 'position'
     >

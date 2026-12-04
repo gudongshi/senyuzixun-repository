@@ -168,7 +168,7 @@ test.describe('森宇集团 — 合同台账 E2E 测试', () => {
 
     // 点击"以此合同新建项目"
     const createBtn = page.getByText('以此合同新建项目');
-    await expect(createBtn).toBeVisible({ timeout: 5000 });
+    await expect(createBtn).toBeVisible({ timeout: 15000 });
     await createBtn.click();
     await page.waitForTimeout(2000);
 

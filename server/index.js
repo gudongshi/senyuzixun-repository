@@ -844,6 +844,7 @@ function getAllowedUpdateFields(req) {
       'can_view_kb', 'can_edit_kb',
       'can_access_print', 'can_access_invoice',
       'can_admin_contract', 'can_admin_kb',
+      'can_admin_basic_data',
       'department', 'position',
     ];
   }
@@ -883,6 +884,7 @@ function authMiddleware(req, res, next) {
         can_access_print: true, can_access_invoice: true,
         can_admin_contract: true, can_admin_print: true,
         can_admin_kb: true, can_admin_invoice: true,
+        can_admin_basic_data: true,
       };
       return next();
     }
@@ -1128,6 +1130,7 @@ app.get('/api/dingtalk/login', async (req, res) => {
       can_admin_print: sysUser.can_admin_print === true,
       can_admin_kb: sysUser.can_admin_kb === true,
       can_admin_invoice: sysUser.can_admin_invoice === true,
+      can_admin_basic_data: sysUser.can_admin_basic_data === true,
       loginTime: Date.now(),
     };
 
@@ -1159,6 +1162,7 @@ app.get('/api/dingtalk/login', async (req, res) => {
         can_admin_print: sysUser.can_admin_print === true,
         can_admin_kb: sysUser.can_admin_kb === true,
         can_admin_invoice: sysUser.can_admin_invoice === true,
+        can_admin_basic_data: sysUser.can_admin_basic_data === true,
       },
     });
   } catch (err) {
@@ -1189,6 +1193,7 @@ app.get('/api/dingtalk/me', authMiddleware, (req, res) => {
       can_admin_print: req.user.can_admin_print === true,
       can_admin_kb: req.user.can_admin_kb === true,
       can_admin_invoice: req.user.can_admin_invoice === true,
+      can_admin_basic_data: req.user.can_admin_basic_data === true,
     },
   });
 });
@@ -5563,9 +5568,9 @@ app.get('/api/stats/employee-count', authMiddleware, async (req, res) => {
 // ============================================================
 app.post('/api/stats/employee-count', authMiddleware, async (req, res) => {
   try {
-    // 权限：仅超级管理员 / 系统管理员可修改基础数据（大屏端只读）
-    if (req.user?.role !== 'super_admin' && req.user?.role !== 'sys_admin') {
-      return res.status(403).json({ success: false, error: '仅超级管理员或系统管理员可修改基础数据' });
+    // 权限：超级管理员，或被授予「基础数据管理」权限的人员（大屏端只读）
+    if (req.user?.role !== 'super_admin' && req.user?.can_admin_basic_data !== true) {
+      return res.status(403).json({ success: false, error: '无基础数据修改权限' });
     }
 
     const { count, newCount } = req.body;
@@ -10272,6 +10277,7 @@ app.put('/api/sys-users/:id', authMiddleware, async (req, res) => {
       'can_view_kb', 'can_edit_kb',
       'can_access_print', 'can_access_invoice',
       'can_admin_contract', 'can_admin_kb',
+      'can_admin_basic_data',
       'department', 'position',
     ];
     const record = {};

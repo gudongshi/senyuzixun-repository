@@ -4,6 +4,7 @@ import {
   BookOpen,
   ChevronDown,
   ChevronRight,
+  Database,
   Eye,
   FileText,
   Loader2,
@@ -105,6 +106,7 @@ type FeatureKey =
   | 'can_admin_kb'
   | 'can_access_print'
   | 'can_access_invoice'
+  | 'can_admin_basic_data'
   | 'user_admin';
 
 interface FeatureDef {
@@ -115,7 +117,7 @@ interface FeatureDef {
 }
 
 interface FeatureGroup {
-  key: 'contract' | 'kb' | 'print' | 'invoice' | 'roles';
+  key: 'contract' | 'kb' | 'print' | 'invoice' | 'basicData' | 'roles';
   label: string;
   icon: typeof Eye;
   features: FeatureDef[];
@@ -204,6 +206,20 @@ const FEATURE_GROUPS: FeatureGroup[] = [
     ],
   },
   {
+    key: 'basicData',
+    label: '基础数据管理',
+    icon: Database,
+    leaf: true,
+    features: [
+      {
+        key: 'can_admin_basic_data',
+        label: '修改在职人数',
+        description: '可修改工作台系统设置中的在职人数等基础数据（仅超级管理员可授予）',
+        icon: Database,
+      },
+    ],
+  },
+  {
     key: 'roles',
     label: '人员角色管理',
     icon: Users,
@@ -233,6 +249,7 @@ type UpdatePayload = Partial<
     | 'can_access_invoice'
     | 'can_admin_contract'
     | 'can_admin_kb'
+    | 'can_admin_basic_data'
   >
 >;
 
@@ -256,6 +273,7 @@ function canManageFeature(user: UserInfo | null, key: FeatureKey): boolean {
     case 'can_admin_kb':
     case 'can_access_print':
     case 'can_access_invoice':
+    case 'can_admin_basic_data':
     case 'user_admin':
       return false;
   }
@@ -271,6 +289,7 @@ function hasFeature(user: SysUser, key: FeatureKey): boolean {
   if (key === 'can_edit_kb') return !!user.can_edit_kb;
   if (key === 'can_admin_kb') return !!user.can_admin_kb;
   if (key === 'can_access_print') return !!user.can_access_print;
+  if (key === 'can_admin_basic_data') return !!user.can_admin_basic_data;
   return !!user.can_access_invoice;
 }
 
@@ -298,6 +317,7 @@ function buildGrantPayload(key: FeatureKey, user: SysUser): UpdatePayload {
   if (key === 'can_edit_kb') return { can_edit_kb: true };
   if (key === 'can_admin_kb') return { can_admin_kb: true };
   if (key === 'can_access_print') return { can_access_print: true };
+  if (key === 'can_admin_basic_data') return { can_admin_basic_data: true };
   return { can_access_invoice: true };
 }
 
@@ -311,6 +331,7 @@ function buildRevokePayload(key: FeatureKey): UpdatePayload {
   if (key === 'can_edit_kb') return { can_edit_kb: false };
   if (key === 'can_admin_kb') return { can_admin_kb: false };
   if (key === 'can_access_print') return { can_access_print: false };
+  if (key === 'can_admin_basic_data') return { can_admin_basic_data: false };
   return { can_access_invoice: false };
 }
 
@@ -333,6 +354,7 @@ interface EditForm {
   can_access_invoice: boolean;
   can_admin_contract: boolean;
   can_admin_kb: boolean;
+  can_admin_basic_data: boolean;
 }
 
 type TabKey = 'byUser' | 'byFeature';
@@ -355,6 +377,7 @@ function buildTab1Payload(
       can_access_invoice: form.can_access_invoice,
       can_admin_contract: form.can_admin_contract,
       can_admin_kb: form.can_admin_kb,
+      can_admin_basic_data: form.can_admin_basic_data,
     };
   }
 
@@ -619,6 +642,7 @@ export default function UserPermissions() {
       can_access_invoice: !!user.can_access_invoice,
       can_admin_contract: !!user.can_admin_contract,
       can_admin_kb: !!user.can_admin_kb,
+      can_admin_basic_data: !!user.can_admin_basic_data,
     });
   };
 
@@ -1208,6 +1232,22 @@ export default function UserPermissions() {
                     hint="可管理他人的知识库查看/编辑授权"
                     checked={form.can_admin_kb}
                     onCheckedChange={(v) => setFormFlag('can_admin_kb', v)}
+                  />
+                </div>
+              )}
+
+              {/* v18.8 基础数据管理：仅超级管理员可授予 HR / 行政 */}
+              {isSuperAdmin && (
+                <div className="space-y-3">
+                  <p className="text-xs font-semibold text-slate-400 uppercase tracking-wide">
+                    基础数据管理
+                  </p>
+                  <SwitchRow
+                    id="can-admin-basic-data"
+                    label="修改在职人数"
+                    hint="允许进入系统设置 → 基础数据配置，修改在职人数"
+                    checked={form.can_admin_basic_data}
+                    onCheckedChange={(v) => setFormFlag('can_admin_basic_data', v)}
                   />
                 </div>
               )}

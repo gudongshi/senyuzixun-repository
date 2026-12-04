@@ -47,6 +47,8 @@ export interface UserInfo {
   can_admin_print?: boolean;
   can_admin_kb?: boolean;
   can_admin_invoice?: boolean;
+  /** v18.8 基础数据管理（在职人数），仅超级管理员可授予 */
+  can_admin_basic_data?: boolean;
   loginTime?: number;
 }
 
@@ -91,6 +93,7 @@ export function AuthGate({ children, loginError }: AuthGateProps) {
         can_admin_print: true,
         can_admin_kb: true,
         can_admin_invoice: true,
+        can_admin_basic_data: true,
         loginTime: Date.now(),
       });
       setLoading(false);
@@ -168,6 +171,7 @@ export function AuthGate({ children, loginError }: AuthGateProps) {
               can_admin_print: u.can_admin_print === true,
               can_admin_kb: u.can_admin_kb === true,
               can_admin_invoice: u.can_admin_invoice === true,
+              can_admin_basic_data: u.can_admin_basic_data === true,
               loginTime: u.loginTime,
             });
           } else if (data && !data.success) {
@@ -399,6 +403,7 @@ export function useCurrentUser() {
             can_admin_print: u.can_admin_print === true,
             can_admin_kb: u.can_admin_kb === true,
             can_admin_invoice: u.can_admin_invoice === true,
+            can_admin_basic_data: u.can_admin_basic_data === true,
             loginTime: u.loginTime,
           });
         }

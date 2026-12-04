@@ -37,6 +37,8 @@ export const NAV_ITEMS: NavItem[] = [
 export interface ModuleAdminFlags {
   can_admin_contract?: boolean;
   can_admin_kb?: boolean;
+  /** v18.8 基础数据管理（修改在职人数），仅超级管理员可授予 */
+  can_admin_basic_data?: boolean;
 }
 
 interface SidebarProps {
@@ -64,7 +66,8 @@ function canAccessSettings(
   return (
     userRole === 'super_admin' ||
     flags?.can_admin_contract === true ||
-    flags?.can_admin_kb === true
+    flags?.can_admin_kb === true ||
+    flags?.can_admin_basic_data === true
   );
 }
 

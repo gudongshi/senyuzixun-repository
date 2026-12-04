@@ -5,12 +5,12 @@ import { useAuthUser } from './AuthGate';
 
 /**
  * 基础数据配置（员工工作台 → 系统设置）
- * - 仅 super_admin / sys_admin 可渲染与修改（组件级权限兜底）
+ * - 仅 super_admin 或被授予 can_admin_basic_data 的人员可渲染与修改
  * - 大屏端只读展示，通过 60s 轮询自动同步
  */
 export default function CompanySettings() {
   const user = useAuthUser();
-  const isAdmin = user?.role === 'super_admin' || user?.role === 'sys_admin';
+  const isAdmin = user?.role === 'super_admin' || user?.can_admin_basic_data === true;
 
   const [count, setCount] = useState('');
   const [newCount, setNewCount] = useState('');

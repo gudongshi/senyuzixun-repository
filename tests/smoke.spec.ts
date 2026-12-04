@@ -137,6 +137,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.locator('#user-status')).toBeVisible({ timeout: 5000 });
     await expect(page.locator('#can-view-contract')).toBeVisible({ timeout: 5000 });
     await expect(page.locator('#can-edit-contract')).toBeVisible({ timeout: 5000 });
+    // v18.8 基础数据管理开关（仅超管可见/可授予）
+    await expect(page.locator('#can-admin-basic-data')).toBeVisible({ timeout: 5000 });
 
     // 等待弹窗打开动画结束，避免截到半透明中间态
     await page.waitForTimeout(500);
@@ -161,6 +163,10 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByRole('button', { name: /合同编辑/ })).toBeVisible({ timeout: 5000 });
     await expect(page.getByRole('button', { name: /^打印分摊管理/ })).toBeVisible({ timeout: 5000 });
     await expect(page.getByRole('button', { name: /^发票管理/ })).toBeVisible({ timeout: 5000 });
+    // v18.8 新增平级模块：基础数据管理 → 修改在职人数
+    await expect(page.getByRole('button', { name: /^基础数据管理/ })).toBeVisible({ timeout: 5000 });
+    await page.getByRole('button', { name: /^基础数据管理/ }).click();
+    await expect(page.getByRole('heading', { name: '修改在职人数' })).toBeVisible({ timeout: 5000 });
     await expect(page.getByRole('button', { name: /^管理员/ })).toBeVisible({ timeout: 5000 });
     await expect(page.getByRole('button', { name: '添加人员' })).toBeVisible({ timeout: 5000 });
 
@@ -287,6 +293,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByRole('button', { name: /^知识库管理$/ })).toHaveCount(0);
     await expect(page.getByRole('button', { name: /^打印分摊管理/ })).toHaveCount(0);
     await expect(page.getByRole('button', { name: /^发票管理/ })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /^基础数据管理$/ })).toHaveCount(0);
     await expect(page.getByRole('button', { name: /^人员角色管理$/ })).toHaveCount(0);
 
     // 裁剪字段下 Tab 2 仍能正常渲染（只依赖 id/name/department/权限字段）
@@ -735,6 +742,55 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect.poll(() => postedPayload).toEqual({ count: 0, newCount: 0 });
 
     console.log('✅ 冒烟测试通过：系统设置基础数据配置表单 + 恢复自动统计确认正常');
+  });
+
+  test('基础数据管理员（HR）→ 仅见基础数据配置', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+    // 模拟被超管单独授予 can_admin_basic_data 的普通员工（非 sys_admin）
+    await page.route('**/api/dingtalk/me', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          user: {
+            id: 888,
+            userId: 'hr-admin',
+            user_id: 'hr-admin',
+            name: 'HR(测试)',
+            department: '人力行政部',
+            position: null,
+            role: 'user',
+            can_view_contract: false,
+            can_edit_contract: false,
+            can_view_kb: false,
+            can_edit_kb: false,
+            can_access_print: false,
+            can_access_invoice: false,
+            can_admin_contract: false,
+            can_admin_kb: false,
+            can_admin_basic_data: true,
+          },
+        }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+
+    // 侧边栏应出现「系统设置」
+    await page.waitForSelector('text=系统设置', { timeout: 15000 });
+    await page.click('text=系统设置');
+
+    await expect(page.getByRole('heading', { name: '基础数据配置' })).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole('button', { name: '保存配置' })).toBeVisible();
+    // 没有人员管理权限 → 不渲染权限管理面板
+    await expect(page.getByRole('heading', { name: '人员权限管理' })).toHaveCount(0);
+
+    await page.screenshot({ path: 'test-results/smoke-basic-data-admin.png', fullPage: true });
+    console.log('✅ 冒烟测试通过：基础数据管理员仅见基础数据配置');
   });
 
   test('合同台账 → 分页跳转（回车 / 按钮 / 越界防呆）', async ({ page }) => {

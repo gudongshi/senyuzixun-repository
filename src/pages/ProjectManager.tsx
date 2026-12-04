@@ -157,6 +157,8 @@ interface UserInfo {
   /** 模块管理员标记（打印/发票已无管理员概念） */
   can_admin_contract?: boolean;
   can_admin_kb?: boolean;
+  /** v18.8 基础数据管理（修改在职人数），仅超级管理员可授予 */
+  can_admin_basic_data?: boolean;
   roles?: { dashboard?: boolean; [key: string]: any };
 }
 
@@ -2962,6 +2964,7 @@ export default function ProjectManager() {
         moduleAdminFlags={{
           can_admin_contract: user?.can_admin_contract,
           can_admin_kb: user?.can_admin_kb,
+          can_admin_basic_data: user?.can_admin_basic_data,
         }}
         onLogout={handleLogout}
         collapsed={sidebarCollapsed}
@@ -3885,14 +3888,16 @@ export default function ProjectManager() {
         {/* ── 系统设置 → 人员权限管理 v18.1 ── */}
         {activePage === 'settings' && (
           <>
-            {(user?.role === 'super_admin' || user?.role === 'sys_admin') && (
+            {(user?.role === 'super_admin' || user?.can_admin_basic_data === true) && (
               <div className="px-4 md:px-6 pt-4 md:pt-6">
                 <div className="max-w-6xl mx-auto">
                   <CompanySettings />
                 </div>
               </div>
             )}
-            <UserPermissions />
+            {(user?.role === 'super_admin' ||
+              user?.can_admin_contract === true ||
+              user?.can_admin_kb === true) && <UserPermissions />}
           </>
         )}
       </div>
