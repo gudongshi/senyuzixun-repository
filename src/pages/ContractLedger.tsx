@@ -180,6 +180,7 @@ export default function ContractLedger({ onCreateProject }: ContractLedgerProps)
   const [contracts, setContracts] = useState<ContractListItem[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
+  const [pageInput, setPageInput] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -251,6 +252,24 @@ export default function ContractLedger({ onCreateProject }: ContractLedgerProps)
   }, [page, year, keyword]);
 
   useEffect(() => { fetchContracts(page); }, [fetchContracts, page]);
+
+  // ── 分页跳转 ──
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const handleJumpPage = () => {
+    const target = Number(pageInput);
+    if (!pageInput.trim() || !Number.isInteger(target) || target < 1) {
+      toast.error('请输入有效的页码');
+      setPageInput('');
+      return;
+    }
+    if (target > totalPages) {
+      toast.warning(`已跳转到最后一页（第 ${totalPages} 页）`);
+      setPage(totalPages);
+    } else {
+      setPage(target);
+    }
+    setPageInput('');
+  };
 
   // ── 关键词搜索防抖 ──
   const handleKeywordChange = (val: string) => {
@@ -960,6 +979,34 @@ export default function ContractLedger({ onCreateProject }: ContractLedgerProps)
                       >
                         <ChevronRight size={16} />
                       </button>
+
+                      {/* 分页跳转 */}
+                      <div className="flex items-center gap-1.5 ml-2 text-slate-500 text-sm">
+                        <span>前往</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={totalPages}
+                          value={pageInput}
+                          onChange={e => setPageInput(e.target.value)}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleJumpPage();
+                            }
+                          }}
+                          placeholder={String(page)}
+                          aria-label="跳转页码"
+                          className="w-14 px-2 py-1.5 rounded-lg border border-slate-200 text-slate-700 text-sm text-center focus:outline-none focus:border-slate-300 focus:ring-1 focus:ring-slate-400/20"
+                        />
+                        <span>页</span>
+                        <button
+                          onClick={handleJumpPage}
+                          className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 text-sm"
+                        >
+                          跳转
+                        </button>
+                      </div>
                     </div>
                   </div>
                 )}

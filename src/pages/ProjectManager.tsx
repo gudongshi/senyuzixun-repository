@@ -517,8 +517,7 @@ function ProjectFormModal({
       : BUSINESS_TYPE_BY_SERVICE_CATEGORY[matchedCategory] || '';
     if (derivedBusinessType) updates.businessType = derivedBusinessType;
 
-    // 项目负责人：乙方负责人 → creator
-    setIf('projectLeader', contract.party_b_manager || contract.creator);
+    // 项目负责人：不由合同自动预填（经办人 ≠ 驻场项目负责人），必须由用户手填或下拉选择
 
     setIf('department', contract.contract_department);
     setIf('partnerUnit', contract.cooperating_unit);

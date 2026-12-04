@@ -424,7 +424,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(modal.getByPlaceholder('请输入合同编号')).toHaveValue('HT-001');
     await expect(modal.getByPlaceholder('请输入项目名称')).toHaveValue('测试合同项目');
     await expect(modal.getByPlaceholder('请输入合同金额')).toHaveValue('123456.78');
-    await expect(modal.getByPlaceholder('请输入项目负责人')).toHaveValue('张负责');
+    // v18.6：项目负责人不再由合同经办人自动预填，必须由用户手填或下拉选择
+    await expect(modal.getByPlaceholder('请输入项目负责人')).toHaveValue('');
     await expect(modal.getByPlaceholder('请输入合作单位')).toHaveValue('合作单位A');
     await expect(modal.getByPlaceholder('请输入服务内容')).toHaveValue('服务内容ABC');
     await expect(modal.getByPlaceholder('请输入付款条款')).toHaveValue('付款条款XYZ');
@@ -519,7 +520,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
       timeout: 10000,
     });
     await expect(modal.getByPlaceholder('请输入合同金额')).toHaveValue('88888');
-    await expect(modal.getByPlaceholder('请输入项目负责人')).toHaveValue('王负责');
+    // v18.6：项目负责人不再由合同经办人自动预填
+    await expect(modal.getByPlaceholder('请输入项目负责人')).toHaveValue('');
     await expect(modal.locator('select').nth(0)).toHaveValue('项目管理');
     await expect(modal.locator('select').nth(1)).toHaveValue('项目管理');
     await expect(modal.getByText('已锁定')).toBeVisible();
@@ -530,6 +532,66 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     });
 
     console.log('✅ 冒烟测试通过：以此合同新建项目自动填充并锁定');
+  });
+
+  test('合同台账 → 分页跳转（回车 / 按钮 / 越界防呆）', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    // 构造 25 条合同 → 共 3 页，仅 mock 列表接口（/api/contracts?page=...）
+    const allContracts = Array.from({ length: 25 }, (_, i) => ({
+      id: i + 1,
+      contract_code: `HT-${String(i + 1).padStart(3, '0')}`,
+      contract_name: `测试合同${i + 1}`,
+      client_name: '测试甲方',
+      amount_total: 1000 + i,
+      sign_date: '2025-01-01',
+      contract_year: 2025,
+    }));
+    await page.route(/\/api\/contracts\?/, (route) => {
+      const url = new URL(route.request().url());
+      const p = Number(url.searchParams.get('page') || '1');
+      const limit = Number(url.searchParams.get('limit') || '10');
+      const start = (p - 1) * limit;
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: allContracts.slice(start, start + limit),
+          total: allContracts.length,
+        }),
+      });
+    });
+
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'networkidle' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await page.getByRole('button', { name: '📑 合同台账' }).click();
+    await page.locator('tbody tr').first().waitFor({ state: 'visible', timeout: 15000 });
+
+    // 分页信息与跳转控件
+    await expect(page.getByText('共25条，第1/3页')).toBeVisible({ timeout: 10000 });
+    const jumpInput = page.getByLabel('跳转页码');
+    await expect(jumpInput).toBeVisible();
+    await expect(page.getByRole('button', { name: '跳转' })).toBeVisible();
+
+    // 方式一：输入页码后回车
+    await jumpInput.fill('3');
+    await jumpInput.press('Enter');
+    await expect(page.getByText('共25条，第3/3页')).toBeVisible({ timeout: 10000 });
+
+    // 方式二：输入越界页码后点击「跳转」→ 收敛到最后一页并提示
+    await jumpInput.fill('99');
+    await page.getByRole('button', { name: '跳转' }).click();
+    await expect(page.getByText('已跳转到最后一页（第 3 页）')).toBeVisible({ timeout: 5000 });
+    await expect(page.getByText('共25条，第3/3页')).toBeVisible({ timeout: 10000 });
+
+    await page.screenshot({
+      path: 'test-results/smoke-contract-ledger-pagination.png',
+    });
+
+    console.log('✅ 冒烟测试通过：合同台账分页跳转正常');
   });
 
   test('知识库智能问答 → AI 回答返回正常（RAG 链路）', async ({ page }) => {
