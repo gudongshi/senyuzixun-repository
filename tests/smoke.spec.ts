@@ -338,6 +338,200 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     console.log('✅ 冒烟测试通过：401 不再触发刷新死循环，dev Mock 正常生效');
   });
 
+  test('新建项目 → 从已有合同导入数据并锁定关联合同', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    const contractDetail = {
+      id: 123,
+      contract_code: 'HT-001',
+      contract_full_code: 'HT-001-FULL',
+      contract_name: '测试合同项目',
+      client_id: 7,
+      client_name: '测试甲方',
+      amount_total: 123456.78,
+      amount_contract: 100000,
+      amount_original: 100000,
+      party_b_manager: '张负责',
+      party_a_manager: '甲方负责人',
+      creator: '李创建',
+      contract_department: '工程部',
+      cooperating_unit: '合作单位A',
+      sign_date: '2025-01-02',
+      effective_date: '2025-02-01',
+      expire_date: '2025-12-31',
+      service_content: '服务内容ABC',
+      payment_terms: '付款条款XYZ',
+      remarks: '备注R',
+      service_categories: ['监理', '造价咨询'],
+      contract_type: '',
+      project_area: '不应映射的区域',
+    };
+
+    await page.route('**/api/clients', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: [{ id: 7, client_name: '测试甲方' }] }),
+      })
+    );
+    await page.route('**/api/contracts/search*', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [
+            {
+              id: 123,
+              contract_code: 'HT-001',
+              contract_name: '测试合同',
+              client_name: '测试甲方',
+            },
+          ],
+        }),
+      })
+    );
+    await page.route('**/api/contracts/123', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: contractDetail, supplements: [] }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'networkidle' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await page.getByRole('button', { name: '新建项目' }).first().click();
+
+    const modal = page
+      .locator('div.fixed.inset-0')
+      .filter({ has: page.getByRole('heading', { name: '新建项目' }) })
+      .first();
+    await expect(
+      modal.getByRole('heading', { name: '从已有合同导入数据' })
+    ).toBeVisible({ timeout: 5000 });
+
+    // 搜索并选择合同
+    await modal.getByPlaceholder('按合同编号 / 名称 / 甲方搜索...').fill('测试');
+    await modal.getByRole('button', { name: /测试合同/ }).first().click();
+
+    // 等待导入完成（顶部导入卡片 + 底部锁定区都会显示合同标签）
+    await expect(modal.getByText('HT-001 — 测试合同项目').first()).toBeVisible({ timeout: 10000 });
+
+    // 字段映射断言
+    await expect(modal.getByPlaceholder('请输入合同编号')).toHaveValue('HT-001');
+    await expect(modal.getByPlaceholder('请输入项目名称')).toHaveValue('测试合同项目');
+    await expect(modal.getByPlaceholder('请输入合同金额')).toHaveValue('123456.78');
+    await expect(modal.getByPlaceholder('请输入项目负责人')).toHaveValue('张负责');
+    await expect(modal.getByPlaceholder('请输入合作单位')).toHaveValue('合作单位A');
+    await expect(modal.getByPlaceholder('请输入服务内容')).toHaveValue('服务内容ABC');
+    await expect(modal.getByPlaceholder('请输入付款条款')).toHaveValue('付款条款XYZ');
+
+    const dateInputs = modal.locator('input[type="date"]');
+    await expect(dateInputs.nth(0)).toHaveValue('2025-01-02');
+    await expect(dateInputs.nth(1)).toHaveValue('2025-02-01');
+    await expect(dateInputs.nth(2)).toHaveValue('2025-12-31');
+
+    // 服务类别取第一个匹配项；项目类型按推导表；客户按 client_id 选中
+    await expect(modal.locator('select').nth(0)).toHaveValue('监理');
+    await expect(modal.locator('select').nth(1)).toHaveValue('工程监理');
+    await expect(modal.locator('select').filter({ hasText: '测试甲方' })).toHaveValue('7');
+
+    // 项目地址不映射
+    await expect(modal.getByPlaceholder('请输入项目地址')).toHaveValue('');
+
+    // 关联合同锁定
+    await expect(modal.getByText('已锁定')).toBeVisible();
+    await expect(modal.getByRole('button', { name: '重新选择' })).toBeVisible();
+
+    await page.screenshot({
+      path: 'test-results/smoke-project-contract-import.png',
+    });
+
+    console.log('✅ 冒烟测试通过：从已有合同导入数据并锁定关联合同');
+  });
+
+  test('合同详情 → 以此合同新建项目 → 自动填充并锁定', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    await page.route('**/api/clients', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: [{ id: 8, client_name: '待建甲方' }] }),
+      })
+    );
+
+    // 任意合同详情请求都返回同一份测试合同（保留原 id）
+    await page.route(/\/api\/contracts\/\d+$/, (route) => {
+      const url = new URL(route.request().url());
+      const id = Number(url.pathname.split('/').pop());
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: {
+            id,
+            contract_code: 'HT-PEND',
+            contract_name: '待建项目合同',
+            client_id: 8,
+            client_name: '待建甲方',
+            amount_total: 88888,
+            party_b_manager: '王负责',
+            creator: '',
+            contract_department: '市场部',
+            cooperating_unit: '合作单位B',
+            sign_date: '2025-03-03',
+            effective_date: '2025-04-01',
+            expire_date: '2025-10-01',
+            service_content: '待建服务内容',
+            payment_terms: '待建付款条款',
+            remarks: '待建备注',
+            service_categories: ['项目管理'],
+            contract_type: '项目管理',
+          },
+          supplements: [],
+        }),
+      });
+    });
+
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'networkidle' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await page.getByRole('button', { name: '📑 合同台账' }).click();
+    await page.locator('tbody tr').first().waitFor({ state: 'visible', timeout: 15000 });
+    await page.locator('tbody tr').first().click();
+
+    const createBtn = page.getByRole('button', { name: '以此合同新建项目' });
+    await expect(createBtn).toBeVisible({ timeout: 10000 });
+    await createBtn.click();
+
+    const modal = page
+      .locator('div.fixed.inset-0')
+      .filter({ has: page.getByRole('heading', { name: '新建项目' }) })
+      .first();
+
+    await expect(modal.getByPlaceholder('请输入项目名称')).toHaveValue('待建项目合同', {
+      timeout: 10000,
+    });
+    await expect(modal.getByPlaceholder('请输入合同金额')).toHaveValue('88888');
+    await expect(modal.getByPlaceholder('请输入项目负责人')).toHaveValue('王负责');
+    await expect(modal.locator('select').nth(0)).toHaveValue('项目管理');
+    await expect(modal.locator('select').nth(1)).toHaveValue('项目管理');
+    await expect(modal.getByText('已锁定')).toBeVisible();
+    await expect(modal.getByRole('button', { name: '重新选择' })).toBeVisible();
+
+    await page.screenshot({
+      path: 'test-results/smoke-project-contract-import-pending.png',
+    });
+
+    console.log('✅ 冒烟测试通过：以此合同新建项目自动填充并锁定');
+  });
+
   test('知识库智能问答 → AI 回答返回正常（RAG 链路）', async ({ page }) => {
     // ── 注入 cookie 并导航到知识库 ──
     await page.context().addCookies([
