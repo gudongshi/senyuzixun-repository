@@ -570,6 +570,11 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     // 等待用户信息加载完成，Header 操作区完全渲染
     await page.getByRole('button', { name: '全屏展示' }).waitFor({ state: 'visible', timeout: 15000 });
 
+    // 公共大屏：在职人数只读展示，不存在任何调整入口
+    await expect(page.getByText(/在职人数[：:]\s*\d+\s*人/)).toBeVisible();
+    await expect(page.getByText('调整在职人数')).toHaveCount(0);
+    await expect(page.locator('input[placeholder="请输入在职人数"]')).toHaveCount(0);
+
     // 首屏不可滚动：文档高度不得超过视口高度
     const overflow = await page.evaluate(() => ({
       docHeight: document.documentElement.scrollHeight,
@@ -623,8 +628,9 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(rankingScroller).toBeVisible();
     // 元素持续动画，Playwright 默认的“等待稳定”会一直失败 → 强制悬停
     await rankingScroller.hover({ force: true });
-    expect(
-      await rankingScroller.evaluate((el) => getComputedStyle(el).animationPlayState)
+    await expect.poll(
+      () => rankingScroller.evaluate((el) => getComputedStyle(el).animationPlayState),
+      { timeout: 3000 }
     ).toBe('paused');
     await page.mouse.move(5, 5);
 
@@ -682,6 +688,53 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     });
 
     console.log('✅ 冒烟测试通过：员工工作台首页对比度/品牌蓝/悬浮动效正常');
+  });
+
+  test('系统设置 → 基础数据配置（在职人数）', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await page.click('text=系统设置');
+
+    await expect(page.getByRole('heading', { name: '基础数据配置' })).toBeVisible({ timeout: 15000 });
+    const countInput = page.locator('#employee-count');
+    const newCountInput = page.locator('#new-employee-count');
+    await expect(countInput).toBeVisible();
+    await expect(newCountInput).toBeVisible();
+
+    // 拦截 POST，校验提交载荷，避免修改真实配置
+    let postedPayload: any = null;
+    await page.route('**/api/stats/employee-count', (route) => {
+      if (route.request().method() === 'POST') {
+        postedPayload = route.request().postDataJSON();
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ success: true }),
+        });
+      }
+      return route.continue();
+    });
+
+    await countInput.fill('70');
+    await newCountInput.fill('2');
+    await page.screenshot({ path: 'test-results/smoke-company-settings.png' });
+
+    await page.getByRole('button', { name: '保存配置' }).click();
+    await expect.poll(() => postedPayload).toEqual({ count: 70, newCount: 2 });
+
+    // 显式“恢复自动统计”按钮 + 二次确认
+    await expect(page.getByText('输入 0 可恢复钉钉通讯录自动统计。')).toHaveCount(0);
+    await page.getByRole('button', { name: '恢复为钉钉自动统计' }).click();
+    await expect(page.getByRole('heading', { name: '恢复为钉钉自动统计？' })).toBeVisible();
+    await page.screenshot({ path: 'test-results/smoke-company-settings-confirm.png' });
+
+    await page.getByRole('button', { name: '确认恢复' }).click();
+    await expect.poll(() => postedPayload).toEqual({ count: 0, newCount: 0 });
+
+    console.log('✅ 冒烟测试通过：系统设置基础数据配置表单 + 恢复自动统计确认正常');
   });
 
   test('合同台账 → 分页跳转（回车 / 按钮 / 越界防呆）', async ({ page }) => {

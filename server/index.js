@@ -5563,6 +5563,11 @@ app.get('/api/stats/employee-count', authMiddleware, async (req, res) => {
 // ============================================================
 app.post('/api/stats/employee-count', authMiddleware, async (req, res) => {
   try {
+    // 权限：仅超级管理员 / 系统管理员可修改基础数据（大屏端只读）
+    if (req.user?.role !== 'super_admin' && req.user?.role !== 'sys_admin') {
+      return res.status(403).json({ success: false, error: '仅超级管理员或系统管理员可修改基础数据' });
+    }
+
     const { count, newCount } = req.body;
     console.log(`📋 POST /api/stats/employee-count - 保存手动设置: count=${count}, newCount=${newCount}`);
 

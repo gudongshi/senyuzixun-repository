@@ -22,6 +22,7 @@ import StaffQualificationManager from '../components/StaffQualificationManager';
 import SiteContentManager from '../components/SiteContentManager';
 import SiteCMSManager from '../components/site/SiteCMSManager';
 import UserPermissions from './UserPermissions';
+import CompanySettings from '../components/CompanySettings';
 
 // ============================================================
 // 类型定义
@@ -3882,7 +3883,18 @@ export default function ProjectManager() {
         )}
 
         {/* ── 系统设置 → 人员权限管理 v18.1 ── */}
-        {activePage === 'settings' && <UserPermissions />}
+        {activePage === 'settings' && (
+          <>
+            {(user?.role === 'super_admin' || user?.role === 'sys_admin') && (
+              <div className="px-4 md:px-6 pt-4 md:pt-6">
+                <div className="max-w-6xl mx-auto">
+                  <CompanySettings />
+                </div>
+              </div>
+            )}
+            <UserPermissions />
+          </>
+        )}
       </div>
     </div>
   );
