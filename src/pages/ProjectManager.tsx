@@ -210,7 +210,7 @@ function parseServiceCategories(raw: unknown): string[] {
 // ══════════════════════════════════════════════════════════════
 // 模块级样式常量 — 所有子组件均可引用
 // ══════════════════════════════════════════════════════════════
-const inputClassV2 = "bg-white border border-slate-200 rounded-lg px-3 py-2 text-slate-700 text-sm focus:outline-none focus:border-slate-300 focus:ring-1 focus:ring-slate-400/20 transition-colors";
+const inputClassV2 = "bg-white border border-slate-200 rounded-lg px-3 py-2 text-slate-700 text-sm placeholder:text-slate-400 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/20 transition-colors";
 
 // ============================================================
 // 工具函数
@@ -222,6 +222,17 @@ function getStatusColor(status: string) {
     case '暂停': return 'bg-amber-900/20 border-amber-500/30 text-slate-200';
     case '规划中': return 'bg-slate-700/50 border-slate-500/30 text-slate-400';
     default: return 'bg-slate-700/50 border-slate-500/30 text-slate-400';
+  }
+}
+
+/** v18.8 工作台浅色主题状态徽标 */
+function getStatusColorLight(status: string) {
+  switch (status) {
+    case '进行中': return 'bg-emerald-50 border-emerald-200 text-emerald-700';
+    case '已结项': return 'bg-blue-50 border-blue-200 text-blue-700';
+    case '暂停': return 'bg-amber-50 border-amber-200 text-amber-700';
+    case '规划中': return 'bg-slate-100 border-slate-200 text-slate-600';
+    default: return 'bg-slate-100 border-slate-200 text-slate-600';
   }
 }
 
@@ -2319,7 +2330,7 @@ function WeeklyReportManager({
     }
   };
 
-  const inputClass = "bg-slate-700/50 border border-slate-600 rounded-lg px-3 py-2 text-slate-200 text-sm focus:outline-none focus:border-cyan-500/50 focus:ring-1 focus:ring-cyan-500/30 transition-colors";
+  const inputClass = "bg-white border border-slate-200 rounded-lg px-3 py-2 text-slate-700 text-sm placeholder:text-slate-400 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/20 transition-colors";
 
   return (
     <div className="px-6 pb-4">
@@ -2331,11 +2342,11 @@ function WeeklyReportManager({
             console.log('📋 [WeeklyReportManager] 切换折叠 — collapsed:', collapsed, '→', !collapsed, '| innerWidth:', window.innerWidth);
             setCollapsed(!collapsed);
           }}
-          className="w-full flex items-center justify-between px-5 py-3.5 hover:bg-slate-100 transition-colors"
+          className="w-full flex items-center justify-between px-5 py-3.5 hover:bg-slate-50 transition-colors duration-200"
         >
           <div className="flex items-center gap-3">
-            <FileText className="size-4 text-slate-600" />
-            <h2 className="text-base font-bold text-slate-800">周报管理</h2>
+            <FileText className="size-4 text-blue-600" />
+            <h2 className="text-base font-bold text-slate-900">周报管理</h2>
           </div>
           <ChevronRight size={18} className={`text-slate-400 transition-transform ${collapsed ? '' : 'rotate-90'}`} />
         </button>
@@ -2355,7 +2366,7 @@ function WeeklyReportManager({
               </div>
               {selectedProjectId && (
                 <button onClick={handleCreate}
-                  className="flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-slate-900 text-white hover:bg-slate-700 transition-all text-sm w-full md:w-auto">
+                  className="saas-btn-primary w-full md:w-auto">
                   <Plus size={16} /> 新建周报
                 </button>
               )}
@@ -2365,39 +2376,39 @@ function WeeklyReportManager({
             {selectedProjectId && (
               reportsLoading ? (
                 <div className="flex items-center justify-center py-10">
-                  <Loader2 className="size-6 text-slate-800 animate-spin" />
+                  <Loader2 className="size-6 text-blue-600 animate-spin" />
                 </div>
               ) : reports.length === 0 ? (
-                <div className="text-center py-10 text-slate-400 text-sm">暂无周报记录</div>
+                <div className="text-center py-10 text-slate-600 text-sm">暂无周报记录</div>
               ) : (
                 <>
                   <div className="overflow-x-auto hidden md:block">
                     <table className="w-full">
                       <thead>
-                        <tr className="border-b border-blue-900/30 bg-slate-800/80">
-                          <th className="text-left px-4 py-2.5 text-slate-400 text-xs font-medium">报告日期</th>
-                          <th className="text-left px-4 py-2.5 text-slate-400 text-xs font-medium">类型</th>
-                          <th className="text-left px-4 py-2.5 text-slate-400 text-xs font-medium">进度</th>
-                          <th className="text-left px-4 py-2.5 text-slate-400 text-xs font-medium">本周总结</th>
-                          <th className="text-right px-4 py-2.5 text-slate-400 text-xs font-medium">操作</th>
+                        <tr className="border-b border-slate-200 bg-slate-50">
+                          <th className="text-left px-4 py-2.5 text-slate-600 text-xs font-semibold">报告日期</th>
+                          <th className="text-left px-4 py-2.5 text-slate-600 text-xs font-semibold">类型</th>
+                          <th className="text-left px-4 py-2.5 text-slate-600 text-xs font-semibold">进度</th>
+                          <th className="text-left px-4 py-2.5 text-slate-600 text-xs font-semibold">本周总结</th>
+                          <th className="text-right px-4 py-2.5 text-slate-600 text-xs font-semibold">操作</th>
                         </tr>
                       </thead>
                       <tbody>
                         {reports.map(r => (
-                          <tr key={r.id} className="border-b border-slate-700/30 hover:bg-slate-100 transition-colors">
-                            <td className="px-4 py-2.5 text-slate-800 text-sm">{r.reportDate}</td>
+                          <tr key={r.id} className="border-b border-slate-100 hover:bg-blue-50/60 transition-colors">
+                            <td className="px-4 py-2.5 text-slate-900 text-sm font-medium">{r.reportDate}</td>
                             <td className="px-4 py-2.5">
-                              <span className={`px-2 py-0.5 rounded text-xs ${r.reportType === 'monthly' ? 'bg-purple-900/20 text-slate-200 border border-purple-500/30' : 'bg-cyan-900/20 text-slate-200 border border-cyan-500/30'}`}>
+                              <span className={`px-2 py-0.5 rounded border text-xs ${r.reportType === 'monthly' ? 'bg-purple-50 text-purple-700 border-purple-200' : 'bg-cyan-50 text-cyan-700 border-cyan-200'}`}>
                                 {r.reportType === 'monthly' ? '月报' : '周报'}
                               </span>
                             </td>
                             <td className="px-4 py-2.5 text-slate-700 text-sm">{r.currentProgress ?? '-'}%</td>
-                            <td className="px-4 py-2.5 text-slate-400 text-sm max-w-[200px] truncate">{r.weeklySummary || '-'}</td>
+                            <td className="px-4 py-2.5 text-slate-600 text-sm max-w-[200px] truncate">{r.weeklySummary || '-'}</td>
                             <td className="px-4 py-2.5">
                               <div className="flex items-center justify-end gap-1">
-                                <button onClick={() => handleView(r)} className="p-1 rounded text-slate-800 hover:bg-cyan-500/20" title="查看"><Eye size={14} /></button>
-                                <button onClick={() => handleEdit(r)} className="p-1 rounded text-blue-400 hover:bg-blue-500/20" title="编辑"><Edit size={14} /></button>
-                                <button onClick={() => handleDeleteClick(r)} className="p-1 rounded text-red-400 hover:bg-red-500/20" title="删除"><Trash2 size={14} /></button>
+                                <button onClick={() => handleView(r)} className="p-1.5 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-colors" title="查看"><Eye size={14} /></button>
+                                <button onClick={() => handleEdit(r)} className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 transition-colors" title="编辑"><Edit size={14} /></button>
+                                <button onClick={() => handleDeleteClick(r)} className="p-1.5 rounded-lg text-red-500 hover:bg-red-50 transition-colors" title="删除"><Trash2 size={14} /></button>
                               </div>
                             </td>
                           </tr>
@@ -2409,40 +2420,40 @@ function WeeklyReportManager({
                   {/* 移动端卡片列表 */}
                   <div className="md:hidden space-y-3">
                     {reports.map(r => (
-                      <div key={r.id} className="bg-slate-700/30 border border-slate-600/50 rounded-xl p-4 space-y-2.5">
+                      <div key={r.id} className="bg-white border border-slate-200 rounded-xl p-4 space-y-2.5 shadow-sm">
                         <div className="flex items-center justify-between">
-                          <span className="text-slate-200 text-sm font-medium">{r.reportDate}</span>
-                          <span className={`px-2 py-0.5 rounded text-xs ${r.reportType === 'monthly' ? 'bg-purple-900/20 text-slate-200 border border-purple-500/30' : 'bg-cyan-900/20 text-slate-200 border border-cyan-500/30'}`}>
+                          <span className="text-slate-900 text-sm font-medium">{r.reportDate}</span>
+                          <span className={`px-2 py-0.5 rounded border text-xs ${r.reportType === 'monthly' ? 'bg-purple-50 text-purple-700 border-purple-200' : 'bg-cyan-50 text-cyan-700 border-cyan-200'}`}>
                             {r.reportType === 'monthly' ? '月报' : '周报'}
                           </span>
                         </div>
-                        <div className="flex items-center gap-2 text-xs text-slate-400">
-                          <span className="text-slate-400">进度</span>
-                          <span className="text-slate-300">{r.currentProgress ?? '-'}%</span>
+                        <div className="flex items-center gap-2 text-xs text-slate-600">
+                          <span>进度</span>
+                          <span className="font-medium text-slate-900">{r.currentProgress ?? '-'}%</span>
                         </div>
-                        <div className="text-xs text-slate-400">
-                          <span className="text-slate-400">本周总结：</span>
-                          <span className="text-slate-300">{r.weeklySummary || '-'}</span>
+                        <div className="text-xs text-slate-600">
+                          <span>本周总结：</span>
+                          <span className="text-slate-700">{r.weeklySummary || '-'}</span>
                         </div>
-                        <div className="flex items-center gap-2 pt-1 border-t border-slate-600/30">
-                          <button onClick={() => handleView(r)} className="flex-1 py-1.5 rounded text-slate-200 text-xs border border-cyan-500/30 hover:bg-cyan-500/10 transition-colors">查看</button>
-                          <button onClick={() => handleEdit(r)} className="flex-1 py-1.5 rounded text-blue-400 text-xs border border-blue-500/30 hover:bg-blue-500/10 transition-colors">编辑</button>
-                          <button onClick={() => handleDeleteClick(r)} className="flex-1 py-1.5 rounded text-red-400 text-xs border border-red-500/30 hover:bg-red-500/10 transition-colors">删除</button>
+                        <div className="flex items-center gap-2 pt-1 border-t border-slate-100">
+                          <button onClick={() => handleView(r)} className="flex-1 py-1.5 rounded text-slate-600 text-xs border border-slate-200 hover:bg-slate-50 transition-colors">查看</button>
+                          <button onClick={() => handleEdit(r)} className="flex-1 py-1.5 rounded text-blue-600 text-xs border border-blue-200 hover:bg-blue-50 transition-colors">编辑</button>
+                          <button onClick={() => handleDeleteClick(r)} className="flex-1 py-1.5 rounded text-red-600 text-xs border border-red-200 hover:bg-red-50 transition-colors">删除</button>
                         </div>
                       </div>
                     ))}
                   </div>
                   {reportsPagination.totalPages > 1 && (
                     <div className="flex items-center justify-between pt-2">
-                      <span className="text-slate-400 text-xs">共 {reportsPagination.total} 条</span>
+                      <span className="text-slate-500 text-xs">共 {reportsPagination.total} 条</span>
                       <div className="flex items-center gap-1">
                         <button onClick={() => { setReportsPage(reportsPagination.page - 1); fetchReports(reportsPagination.page - 1); }}
                           disabled={reportsPagination.page <= 1}
-                          className="p-1 rounded border border-slate-600 text-slate-400 hover:text-slate-800 disabled:opacity-30"><ChevronLeft size={14} /></button>
-                        <span className="text-slate-400 text-xs px-1">{reportsPagination.page}</span>
+                          className="p-1 rounded border border-slate-200 text-slate-500 hover:text-blue-600 hover:bg-blue-50 disabled:opacity-30"><ChevronLeft size={14} /></button>
+                        <span className="text-slate-600 text-xs px-1">{reportsPagination.page}</span>
                         <button onClick={() => { setReportsPage(reportsPagination.page + 1); fetchReports(reportsPagination.page + 1); }}
                           disabled={reportsPagination.page >= reportsPagination.totalPages}
-                          className="p-1 rounded border border-slate-600 text-slate-400 hover:text-slate-800 disabled:opacity-30"><ChevronRight size={14} /></button>
+                          className="p-1 rounded border border-slate-200 text-slate-500 hover:text-blue-600 hover:bg-blue-50 disabled:opacity-30"><ChevronRight size={14} /></button>
                       </div>
                     </div>
                   )}
@@ -2940,7 +2951,7 @@ export default function ProjectManager() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-800">
+    <div className="min-h-screen bg-slate-50 text-slate-700">
       {/* ── 侧边栏 ── */}
       <Sidebar
         activePage={activePage}
@@ -2963,7 +2974,7 @@ export default function ProjectManager() {
       {/* ============================================================ */}
       {/* Toolbar */}
       {/* ============================================================ */}
-      <div className="px-4 md:px-6 py-3 md:py-4 bg-white border-b border-slate-200">
+      <div className="px-4 md:px-6 py-3 md:py-4 bg-white border-b border-slate-200 shadow-sm">
         <div className="flex items-center gap-2 flex-wrap">
           {/* 搜索框 */}
           <div className="relative flex-1 min-w-[200px]">
@@ -2973,7 +2984,7 @@ export default function ProjectManager() {
               value={search} onChange={e => setSearch(e.target.value)} />
           </div>
           <button type="submit" onClick={handleSearch}
-            className="px-4 py-2 rounded-lg bg-slate-900 text-white text-sm hover:bg-slate-700 transition-all whitespace-nowrap">
+            className="saas-btn-primary whitespace-nowrap">
             搜索
           </button>
 
@@ -2994,13 +3005,13 @@ export default function ProjectManager() {
           </select>
 
           <button onClick={() => fetchProjects(pagination.page)}
-            className="p-2 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors"
+            className="p-2 rounded-lg border border-slate-200 text-slate-500 hover:text-blue-600 hover:bg-blue-50 hover:border-blue-200 transition-colors"
             title="刷新">
             <RefreshCw size={16} />
           </button>
 
           <button onClick={handleCreate}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 text-white hover:bg-slate-700 transition-all text-sm font-medium flex-shrink-0">
+            className="saas-btn-primary flex-shrink-0">
             <Plus size={16} />
             新建项目
           </button>
@@ -3020,18 +3031,18 @@ export default function ProjectManager() {
               : '';
             return (
               <div
-                className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex items-center gap-2 text-slate-700 text-sm cursor-pointer hover:bg-slate-100 transition-colors"
+                className="bg-white border border-slate-200 border-l-4 border-l-blue-500 rounded-xl p-3 flex items-center gap-2 text-slate-700 text-sm cursor-pointer hover:bg-slate-50 hover:shadow-sm transition-all duration-300"
                 onClick={() => toast.info('请前往钉钉工作台查看公告详情')}
                 title="点击查看详情提示"
               >
-                📢 <span className="font-medium">最新公告：</span>
+                📢 <span className="font-semibold text-slate-900">最新公告：</span>
                 <span className="flex-1 truncate">{latest.title}</span>
                 {dateStr && <span className="text-slate-500 text-xs whitespace-nowrap">({dateStr})</span>}
               </div>
             );
           })()
         ) : (
-          <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex items-center gap-2 text-slate-700 text-sm">
+          <div className="bg-white border border-slate-200 border-l-4 border-l-blue-500 rounded-xl p-3 flex items-center gap-2 text-slate-700 text-sm">
             📢 集团公告：欢迎使用全新的森宇员工工作台，如有系统问题请联系信息部。
           </div>
         )}
@@ -3039,20 +3050,20 @@ export default function ProjectManager() {
         {/* 数据卡片 */}
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
           {/* 卡片一：我的项目 */}
-          <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-sm hover:border-slate-300 hover:shadow transition-all">
-            <div className="flex items-center gap-2 mb-2">
-              <div className="size-8 rounded-lg bg-slate-100 flex items-center justify-center">
-                <Building2 className="size-4 text-slate-600" />
+          <div className="saas-card p-4">
+            <div className="flex items-center gap-3 mb-3">
+              <div className="size-10 rounded-xl bg-blue-50 flex items-center justify-center">
+                <Building2 className="size-5 text-blue-600" />
               </div>
-              <h3 className="text-slate-700 text-sm font-medium">我的项目</h3>
+              <h3 className="text-sm font-semibold text-slate-900">我的项目</h3>
             </div>
-            <p className="text-lg font-semibold text-slate-900">{projects.length}</p>
-            <p className="text-slate-400 text-[11px] mt-0.5">查看我负责的所有项目</p>
+            <p className="text-3xl font-bold text-blue-600 leading-none">{projects.length}</p>
+            <p className="text-xs text-slate-600 mt-1.5">查看我负责的所有项目</p>
           </div>
 
           {/* 卡片二：快捷填报 */}
           <div
-            className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-sm hover:border-slate-300 hover:shadow transition-all cursor-pointer"
+            className="saas-card group p-4 cursor-pointer"
             onClick={() => {
               console.log('📋 快捷填报：打开周报管理');
               const el = document.getElementById('weekly-report-manager');
@@ -3073,50 +3084,50 @@ export default function ProjectManager() {
               }, 150);
             }}
           >
-            <div className="flex items-center gap-2 mb-2">
-              <div className="size-8 rounded-lg bg-slate-100 flex items-center justify-center">
-                <FileText className="size-4 text-slate-600" />
+            <div className="flex items-center gap-3 mb-3">
+              <div className="size-10 rounded-xl bg-blue-50 flex items-center justify-center transition-colors duration-300 group-hover:bg-blue-100">
+                <FileText className="size-5 text-blue-600" />
               </div>
-              <h3 className="text-slate-700 text-sm font-medium">快捷填报</h3>
+              <h3 className="text-sm font-semibold text-slate-900">快捷填报</h3>
             </div>
-            <p className="text-lg font-semibold text-slate-900">填写周报</p>
-            <p className="text-slate-400 text-[11px] mt-0.5">点击直接填报我的项目周报</p>
+            <p className="text-xl font-semibold text-slate-900">填写周报</p>
+            <p className="text-xs text-slate-600 mt-1.5">点击直接填报我的项目周报</p>
           </div>
 
           {/* 卡片三：AI 智能助理 */}
           <div
-            className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-sm hover:border-slate-300 hover:shadow transition-all cursor-pointer"
+            className="saas-card group p-4 cursor-pointer"
             onClick={() => {
               console.log('🤖 用户点击 AI 智能助理卡片');
               setChatOpen(true);
             }}
           >
-            <div className="flex items-center gap-2 mb-2">
-              <div className="size-8 rounded-lg bg-slate-100 flex items-center justify-center">
-                <Bot className="size-4 text-slate-600" />
+            <div className="flex items-center gap-3 mb-3">
+              <div className="size-10 rounded-xl bg-cyan-50 flex items-center justify-center transition-colors duration-300 group-hover:bg-cyan-100">
+                <Bot className="size-5 text-cyan-600" />
               </div>
-              <h3 className="text-slate-700 text-sm font-medium">AI 智能助理</h3>
+              <h3 className="text-sm font-semibold text-slate-900">AI 智能助理</h3>
             </div>
-            <p className="text-lg font-semibold text-slate-900">需要帮忙？</p>
-            <p className="text-slate-400 text-[11px] mt-0.5">点击右下角蓝球，随时向我提问</p>
+            <p className="text-xl font-semibold text-slate-900">需要帮忙？</p>
+            <p className="text-xs text-slate-600 mt-1.5">点击右下角蓝球，随时向我提问</p>
           </div>
 
           {/* 卡片四：资质查询 */}
           <div
-            className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-sm hover:border-slate-300 hover:shadow transition-all cursor-pointer"
+            className="saas-card group p-4 cursor-pointer"
             onClick={() => {
               console.log('🔍 用户点击资质查询卡片');
               setQualModalOpen(true);
             }}
           >
-            <div className="flex items-center gap-2 mb-2">
-              <div className="size-8 rounded-lg bg-slate-100 flex items-center justify-center">
-                <Search className="size-4 text-slate-600" />
+            <div className="flex items-center gap-3 mb-3">
+              <div className="size-10 rounded-xl bg-blue-50 flex items-center justify-center transition-colors duration-300 group-hover:bg-blue-100">
+                <Search className="size-5 text-blue-600" />
               </div>
-              <h3 className="text-slate-700 text-sm font-medium">🔍 资质查询</h3>
+              <h3 className="text-sm font-semibold text-slate-900">🔍 资质查询</h3>
             </div>
-            <p className="text-lg font-semibold text-slate-900">人员资质</p>
-            <p className="text-slate-400 text-[11px] mt-0.5">查询集团人员证书、职称等资质信息</p>
+            <p className="text-xl font-semibold text-slate-900">人员资质</p>
+            <p className="text-xs text-slate-600 mt-1.5">查询集团人员证书、职称等资质信息</p>
           </div>
         </div>
       </div>
@@ -3134,26 +3145,24 @@ export default function ProjectManager() {
       {/* Project Table */}
       {/* ============================================================ */}
       <div className="px-6 pb-6">
-        <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm">
+        <div className="saas-panel overflow-hidden">
           {loading ? (
             <div className="flex items-center justify-center py-20">
-              <Loader2 className="size-10 text-slate-800 animate-spin" />
+              <Loader2 className="size-10 text-blue-600 animate-spin" />
             </div>
           ) : error ? (
             <div className="text-center py-20">
               <AlertTriangle className="size-12 mx-auto mb-3 text-red-400" />
-              <p className="text-red-400 mb-3">{error}</p>
-              <button onClick={() => fetchProjects(1)}
-                className="px-4 py-2 rounded-lg bg-cyan-500/20 text-slate-800 hover:bg-cyan-500/30 transition-colors">
+              <p className="text-red-500 mb-3">{error}</p>
+              <button onClick={() => fetchProjects(1)} className="saas-btn-primary">
                 重试
               </button>
             </div>
           ) : projects.length === 0 ? (
             <div className="text-center py-20">
-              <Building2 className="size-12 mx-auto mb-3 text-slate-600" />
-              <p className="text-slate-400 mb-4">暂无项目数据</p>
-              <button onClick={handleCreate}
-                className="px-4 py-2 rounded-lg bg-slate-900 text-white hover:bg-slate-700 transition-all">
+              <Building2 className="size-12 mx-auto mb-3 text-slate-400" />
+              <p className="text-slate-600 mb-4">暂无项目数据</p>
+              <button onClick={handleCreate} className="saas-btn-primary">
                 创建第一个项目
               </button>
             </div>
@@ -3162,24 +3171,24 @@ export default function ProjectManager() {
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[800px]">
                   <thead>
-                    <tr className="border-b border-blue-900/30 bg-slate-800/80">
-                      <th className="text-left px-5 py-3.5 text-slate-400 text-sm font-medium">项目名称</th>
-                      <th className="text-left px-5 py-3.5 text-slate-400 text-sm font-medium">服务类别</th>
-                      <th className="text-left px-5 py-3.5 text-slate-400 text-sm font-medium">项目负责人</th>
-                      <th className="text-left px-5 py-3.5 text-slate-400 text-sm font-medium">当前进度</th>
-                      <th className="text-left px-5 py-3.5 text-slate-400 text-sm font-medium">项目状态</th>
-                      <th className="text-left px-5 py-3.5 text-slate-400 text-sm font-medium">最近周报</th>
-                      <th className="text-right px-5 py-3.5 text-slate-400 text-sm font-medium">操作</th>
+                    <tr className="border-b border-slate-200 bg-slate-50">
+                      <th className="text-left px-5 py-3.5 text-slate-600 text-sm font-semibold">项目名称</th>
+                      <th className="text-left px-5 py-3.5 text-slate-600 text-sm font-semibold">服务类别</th>
+                      <th className="text-left px-5 py-3.5 text-slate-600 text-sm font-semibold">项目负责人</th>
+                      <th className="text-left px-5 py-3.5 text-slate-600 text-sm font-semibold">当前进度</th>
+                      <th className="text-left px-5 py-3.5 text-slate-600 text-sm font-semibold">项目状态</th>
+                      <th className="text-left px-5 py-3.5 text-slate-600 text-sm font-semibold">最近周报</th>
+                      <th className="text-right px-5 py-3.5 text-slate-600 text-sm font-semibold">操作</th>
                     </tr>
                   </thead>
                   <tbody>
                     {projects.map(project => (
                       <tr key={project.id}
-                        className="border-b border-slate-700/30 hover:bg-slate-100 transition-colors">
+                        className="border-b border-slate-100 hover:bg-blue-50/60 transition-colors">
                         <td className="px-5 py-3.5">
                           <div>
-                            <p className="text-slate-800 text-sm font-medium">{project.projectName || '-'}</p>
-                            <p className="text-slate-400 text-xs mt-0.5">{project.contractNumber || '-'}</p>
+                            <p className="text-slate-900 text-sm font-semibold">{project.projectName || '-'}</p>
+                            <p className="text-slate-500 text-xs mt-0.5">{project.contractNumber || '-'}</p>
                           </div>
                         </td>
                         <td className="px-5 py-3.5">
@@ -3190,32 +3199,32 @@ export default function ProjectManager() {
                         </td>
                         <td className="px-5 py-3.5">
                           <div className="flex items-center gap-2 min-w-[120px]">
-                            <div className="flex-1 bg-slate-600/50 rounded-full h-2">
-                              <div className="bg-slate-900 h-2 rounded-full transition-all"
+                            <div className="flex-1 bg-slate-200 rounded-full h-2">
+                              <div className="bg-blue-600 h-2 rounded-full transition-all"
                                 style={{ width: `${project.currentProgress || 0}%` }} />
                             </div>
-                            <span className="text-slate-800 text-xs font-medium w-10 text-right">
+                            <span className="text-blue-700 text-xs font-semibold w-10 text-right">
                               {project.currentProgress ?? 0}%
                             </span>
                           </div>
                         </td>
                         <td className="px-5 py-3.5">
-                          <span className={`px-2.5 py-1 rounded-lg text-xs border font-medium ${getStatusColor(project.projectStatus || '')}`}>
+                          <span className={`px-2.5 py-1 rounded-lg text-xs border font-medium ${getStatusColorLight(project.projectStatus || '')}`}>
                             {project.projectStatus || '-'}
                           </span>
                         </td>
                         <td className="px-5 py-3.5">
-                          <span className="text-slate-400 text-sm">{formatDate(project.lastWeeklyReportAt)}</span>
+                          <span className="text-slate-500 text-sm">{formatDate(project.lastWeeklyReportAt)}</span>
                         </td>
                         <td className="px-5 py-3.5">
                           <div className="flex items-center justify-end gap-1.5">
                             <button onClick={() => handleView(project)}
-                              className="p-1.5 rounded-lg text-slate-800 hover:bg-cyan-500/20 transition-colors"
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-colors"
                               title="查看详情">
                               <Eye size={16} />
                             </button>
                             <button onClick={() => handleEdit(project)}
-                              className="p-1.5 rounded-lg text-blue-400 hover:bg-blue-500/20 transition-colors"
+                              className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 transition-colors"
                               title="编辑">
                               <Edit size={16} />
                             </button>
@@ -3223,12 +3232,12 @@ export default function ProjectManager() {
                               setWeeklyReportProject(project);
                               setWeeklyReportModalOpen(true);
                             }}
-                              className="p-1.5 rounded-lg text-slate-800 hover:bg-emerald-500/20 transition-colors"
+                              className="p-1.5 rounded-lg text-emerald-600 hover:bg-emerald-50 transition-colors"
                               title="提交周报">
                               <FileText size={16} />
                             </button>
                             <button onClick={() => handleDeleteClick(project)}
-                              className="p-1.5 rounded-lg text-red-400 hover:bg-red-500/20 transition-colors"
+                              className="p-1.5 rounded-lg text-red-500 hover:bg-red-50 transition-colors"
                               title="删除">
                               <Trash2 size={16} />
                             </button>
@@ -3242,20 +3251,20 @@ export default function ProjectManager() {
 
               {/* Pagination */}
               {pagination.totalPages > 1 && (
-                <div className="flex items-center justify-between px-5 py-3.5 border-t border-blue-900/30">
-                  <span className="text-slate-400 text-sm">
+                <div className="flex items-center justify-between px-5 py-3.5 border-t border-slate-200">
+                  <span className="text-slate-500 text-sm">
                     共 {pagination.total} 条记录，第 {pagination.page} / {pagination.totalPages} 页
                   </span>
                   <div className="flex items-center gap-2">
                     <button onClick={() => fetchProjects(pagination.page - 1)}
                       disabled={pagination.page <= 1}
-                      className="p-2 rounded-lg border border-slate-600 text-slate-400 hover:text-slate-200 hover:bg-slate-700 transition-colors disabled:opacity-30 disabled:cursor-not-allowed">
+                      className="p-2 rounded-lg border border-slate-200 text-slate-500 hover:text-blue-600 hover:bg-blue-50 hover:border-blue-200 transition-colors disabled:opacity-30 disabled:cursor-not-allowed">
                       <ChevronLeft size={16} />
                     </button>
-                    <span className="text-slate-400 text-sm px-2">{pagination.page}</span>
+                    <span className="text-slate-600 text-sm px-2">{pagination.page}</span>
                     <button onClick={() => fetchProjects(pagination.page + 1)}
                       disabled={pagination.page >= pagination.totalPages}
-                      className="p-2 rounded-lg border border-slate-600 text-slate-400 hover:text-slate-200 hover:bg-slate-700 transition-colors disabled:opacity-30 disabled:cursor-not-allowed">
+                      className="p-2 rounded-lg border border-slate-200 text-slate-500 hover:text-blue-600 hover:bg-blue-50 hover:border-blue-200 transition-colors disabled:opacity-30 disabled:cursor-not-allowed">
                       <ChevronRight size={16} />
                     </button>
                   </div>

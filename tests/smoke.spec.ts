@@ -648,6 +648,42 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     console.log('✅ 冒烟测试通过：大屏 Bento 布局无整页滚动，Kiosk 切换正常');
   });
 
+  test('员工工作台首页 → 对比度 / 品牌蓝 / 卡片悬浮', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+
+    // 侧边栏选中态：科技蓝
+    const homeNav = page.getByRole('button', { name: '工作台首页' });
+    await expect(homeNav).toHaveCSS('background-color', 'rgb(239, 246, 255)'); // blue-50
+
+    // 首张卡片：标题纯黑、数字品牌蓝
+    const firstCard = page.locator('.saas-card').first();
+    await expect(firstCard).toBeVisible({ timeout: 10000 });
+    await expect(firstCard.getByRole('heading', { name: '我的项目' })).toHaveCSS('color', 'rgb(15, 23, 42)'); // slate-900
+    await expect(firstCard.locator('p').first()).toHaveCSS('color', 'rgb(37, 99, 235)'); // blue-600
+
+    // Hover 上浮：transform 从 none → translateY(-4px)
+    const transformBefore = await firstCard.evaluate(el => getComputedStyle(el).transform);
+    await firstCard.hover();
+    await page.waitForTimeout(400);
+    const transformAfter = await firstCard.evaluate(el => getComputedStyle(el).transform);
+    expect(transformAfter).not.toBe(transformBefore);
+    expect(transformAfter).not.toBe('none');
+
+    // 等项目表数据加载完成，截图能同时看到卡片 + 新表格样式
+    await page.locator('table tbody tr').first().waitFor({ state: 'visible', timeout: 15000 }).catch(() => {});
+
+    await page.screenshot({
+      path: 'test-results/smoke-home-saas.png',
+      fullPage: true,
+    });
+
+    console.log('✅ 冒烟测试通过：员工工作台首页对比度/品牌蓝/悬浮动效正常');
+  });
+
   test('合同台账 → 分页跳转（回车 / 按钮 / 越界防呆）', async ({ page }) => {
     await page.context().addCookies([
       { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },

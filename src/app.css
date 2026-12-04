@@ -261,3 +261,38 @@
     z-index: 1;
   }
 }
+
+/* ============================================================
+   v18.8 员工工作台 SaaS 视觉规范
+   ============================================================ */
+@layer components {
+  /* 可交互卡片：轻阴影 → 悬浮上浮 + 阴影加深 */
+  .saas-card {
+    @apply bg-white border border-slate-200 rounded-2xl shadow-sm transition-all duration-300;
+  }
+
+  .saas-card:hover {
+    @apply -translate-y-1 shadow-md border-slate-300;
+  }
+
+  /* 静态面板：白底卡片，不做悬浮位移（表格/管理区） */
+  .saas-panel {
+    @apply bg-white border border-slate-200 rounded-2xl shadow-sm;
+  }
+
+  .saas-title {
+    @apply text-slate-900 font-semibold;
+  }
+
+  .saas-desc {
+    @apply text-slate-600;
+  }
+
+  /* 品牌主色按钮 */
+  .saas-btn-primary {
+    @apply inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg
+           bg-blue-600 text-white text-sm font-medium
+           hover:bg-blue-700 active:bg-blue-800
+           transition-colors duration-200 shadow-sm shadow-blue-600/20;
+  }
+}
