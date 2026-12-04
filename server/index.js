@@ -876,6 +876,8 @@ function authMiddleware(req, res, next) {
         id: 0, user_id: 'dev', userId: 'dev', openId: 'dev',
         name: '赵莘(本地测试)', department: null,
         role: 'super_admin', status: 'active',
+        // v18.7: 超级管理员默认拥有大屏全量数据视图（否则列表接口会按负责人过滤 → 表格空白）
+        roles: { dashboard: true, manager: true },
         can_view_contract: true, can_edit_contract: true,
         can_view_kb: true, can_edit_kb: true,
         can_access_print: true, can_access_invoice: true,
@@ -2850,8 +2852,8 @@ app.get('/api/projects', authMiddleware, async (req, res) => {
 
     let query = supabase.from('projects').select('*', { count: 'exact' });
 
-    // 数据隔离：普通员工仅查询自己负责的项目
-    const isExecutive = req.user?.roles?.dashboard === true;
+    // 数据隔离：超级管理员 / 大屏角色看全量，普通员工仅查询自己负责的项目
+    const isExecutive = req.user?.roles?.dashboard === true || req.user?.role === 'super_admin';
     if (!isExecutive && req.user?.name) {
       // 去掉"（企业）"后缀进行模糊匹配
       const cleanName = req.user.name.replace(/（企业）|\(企业\)/g, '').trim();
@@ -3056,8 +3058,8 @@ app.get('/api/tasks', authMiddleware, async (req, res) => {
     // 构建查询
     let query = supabase.from(tableName).select('*', { count: 'exact' });
 
-    // 数据隔离：普通员工仅查询自己负责的任务
-    const isExecutive = req.user?.roles?.dashboard === true;
+    // 数据隔离：超级管理员 / 大屏角色看全量，普通员工仅查询自己负责的任务
+    const isExecutive = req.user?.roles?.dashboard === true || req.user?.role === 'super_admin';
     if (!isExecutive && req.user?.name) {
       const cleanName = req.user.name.replace(/（企业）|\(企业\)/g, '').trim();
       query = query.ilike('责任人', `%${cleanName}%`);
@@ -4107,6 +4109,10 @@ app.get('/api/stats/projects-overview', async (req, res) => {
     let totalContractAmount = 0;
     let progressSum = 0;
     let progressCount = 0;
+    let weightedProgressSum = 0;
+    let contractWeightSum = 0;
+    let overdueProjects = 0;
+    const todayStr = new Date().toISOString().slice(0, 10);
     const categoryCounts = {};
 
     list.forEach(project => {
@@ -4127,6 +4133,17 @@ app.get('/api/stats/projects-overview', async (req, res) => {
       if (!isNaN(progress)) {
         progressSum += progress;
         progressCount++;
+        // v18.8: 按合同金额加权，供 CEO 驾驶舱使用
+        if (!isNaN(amount) && amount > 0) {
+          weightedProgressSum += progress * amount;
+          contractWeightSum += amount;
+        }
+      }
+
+      // v18.8: 延期项目 = 计划结束日期已过且未结项
+      const plannedEnd = project['计划结束日期'];
+      if (plannedEnd && String(plannedEnd).slice(0, 10) < todayStr && status !== '已结项') {
+        overdueProjects++;
       }
 
       // 服务类别分布
@@ -4138,6 +4155,10 @@ app.get('/api/stats/projects-overview', async (req, res) => {
       ? Math.round((progressSum / progressCount) * 10) / 10
       : 0;
 
+    const weightedProgress = contractWeightSum > 0
+      ? Math.round((weightedProgressSum / contractWeightSum) * 10) / 10
+      : avgProgress;
+
     const result = {
       total,
       inProgress,
@@ -4146,6 +4167,9 @@ app.get('/api/stats/projects-overview', async (req, res) => {
       planning,
       totalContractAmount,
       avgProgress,
+      weightedProgress,
+      overdueProjects,
+      healthyProjects: Math.max(0, total - overdueProjects),
       categoryCounts,
     };
 
@@ -5783,7 +5807,7 @@ app.post('/api/ai/knowledge-chat', authMiddleware, async (req, res) => {
     const taskKeywords = ['未完成', '待办', '进行中', '任务', '进度'];
     if (taskKeywords.some(kw => question.includes(kw))) {
       try {
-        const isExecutive = req.user?.roles?.dashboard === true;
+        const isExecutive = req.user?.roles?.dashboard === true || req.user?.role === 'super_admin';
         let taskQuery = supabase
           .from('tasks')
           .select('任务名称, 责任人, "当前进度(%)", 状态')

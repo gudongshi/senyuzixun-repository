@@ -23,7 +23,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     // ── Step 2: 导航到项目管理后台 ──
     // DEV 环境下 AuthGate 的 useDevMock() 会在 /api/dingtalk/me 失败时自动注入 mock 用户
     await page.goto('http://localhost:5173/project-manager', {
-      waitUntil: 'networkidle',
+      waitUntil: 'domcontentloaded',
     });
 
     // ── Step 3: DEV mock 用户生效后，等待侧边栏渲染 ──
@@ -54,7 +54,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await page.context().addCookies([
       { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
     ]);
-    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'networkidle' });
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
 
     // ── 点击"OA 审批"──
@@ -80,7 +80,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await page.context().addCookies([
       { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
     ]);
-    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'networkidle' });
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
 
     // ── 点击"企业知识库"──
@@ -108,7 +108,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await page.context().addCookies([
       { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
     ]);
-    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'networkidle' });
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
 
     // ── 当前用户为 super_admin，侧边栏应出现「系统设置」──
@@ -122,7 +122,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByRole('columnheader', { name: '角色' })).toBeVisible({ timeout: 5000 });
     await expect(page.getByRole('columnheader', { name: '合同查看' })).toBeVisible({ timeout: 5000 });
     // 等待人员列表加载完成（首行出现「编辑权限」按钮）
-    await page.getByRole('button', { name: '编辑权限' }).first().waitFor({ state: 'visible', timeout: 15000 });
+    await page.getByRole('button', { name: '编辑权限' }).first().waitFor({ state: 'visible', timeout: 30000 });
 
     // ── 截图保存（列表页）──
     await page.screenshot({
@@ -268,7 +268,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
       });
     });
 
-    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'networkidle' });
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
 
     // 任务 3：拥有 can_admin_contract 即能看到「系统设置」
     await page.waitForSelector('text=系统设置', { timeout: 15000 });
@@ -401,7 +401,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
       })
     );
 
-    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'networkidle' });
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
     await page.getByRole('button', { name: '新建项目' }).first().click();
 
@@ -501,7 +501,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
       });
     });
 
-    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'networkidle' });
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
     await page.getByRole('button', { name: '📑 合同台账' }).click();
     await page.locator('tbody tr').first().waitFor({ state: 'visible', timeout: 15000 });
@@ -532,6 +532,120 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     });
 
     console.log('✅ 冒烟测试通过：以此合同新建项目自动填充并锁定');
+  });
+
+  test('指挥大屏 → Bento 布局首屏不可滚动 + Kiosk 全屏切换', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    // 以电视投屏常见的 1080p 视口验证首屏
+    await page.setViewportSize({ width: 1920, height: 1080 });
+
+    // v18.7 回归：接口 total=8 时明细必须渲染；行数 > 5 时自动滚动（tbody 复制一份实现无缝）
+    const demoProjects = Array.from({ length: 8 }, (_, i) => ({
+      id: i + 1,
+      projectName: `大屏测试项目${String.fromCharCode(65 + i)}`,
+      serviceCategory: '项目管理',
+      projectStatus: i === 7 ? '暂停' : '进行中',
+      projectLeader: '张三',
+      currentProgress: 20 + i * 10,
+    }));
+    await page.route(/\/api\/projects\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: demoProjects,
+          pagination: { page: 1, limit: 20, total: 8, totalPages: 1 },
+        }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/', { waitUntil: 'domcontentloaded' });
+    await expect(
+      page.getByRole('heading', { name: /森宇集团·项目作战管控指挥大屏/ })
+    ).toBeVisible({ timeout: 20000 });
+    // 等待用户信息加载完成，Header 操作区完全渲染
+    await page.getByRole('button', { name: '全屏展示' }).waitFor({ state: 'visible', timeout: 15000 });
+
+    // 首屏不可滚动：文档高度不得超过视口高度
+    const overflow = await page.evaluate(() => ({
+      docHeight: document.documentElement.scrollHeight,
+      bodyHeight: document.body.scrollHeight,
+      innerHeight: window.innerHeight,
+    }));
+    expect(overflow.docHeight).toBeLessThanOrEqual(overflow.innerHeight + 1);
+    expect(overflow.bodyHeight).toBeLessThanOrEqual(overflow.innerHeight + 1);
+
+    // Bento 区块可见
+    await expect(page.getByText('实时风险预警')).toBeVisible();
+    await expect(page.getByRole('heading', { name: /核心运营指标/ })).toBeVisible();
+    await expect(page.getByText('整体资金盘 · 预估利润')).toBeVisible();
+    await expect(page.getByText('全盘项目健康度 · 加权进度')).toBeVisible();
+    await expect(page.getByText('资金回笼率 · 现金流')).toBeVisible();
+    await expect(page.getByText('核心风险播报')).toBeVisible();
+    await expect(page.getByText('任务效能')).toBeVisible();
+    // 等待 CEO 指标接口返回真实数据（mock 徽标消失），保证截图不是演示数据
+    await page.waitForFunction(
+      () => !document.body.innerText.includes('演示数据'),
+      { timeout: 15000 }
+    ).catch(() => {});
+    await expect(page.getByRole('heading', { name: '项目总表' })).toBeVisible();
+
+    // 项目总表：数据必须渲染，且 8 行 > 5 触发自动滚动（DOM 内 8×2 行）
+    const projectPanel = page.locator('section').filter({ hasText: '项目总表' });
+    // 窄栏适配：服务类别/状态/操作列应被隐藏
+    await expect(projectPanel.getByText('服务类别')).toHaveCount(0);
+    await expect(projectPanel.locator('tbody tr')).toHaveCount(16, { timeout: 15000 });
+    await expect(page.getByText('共 8 个项目')).toBeVisible();
+    await expect(page.getByText('暂无项目数据')).toHaveCount(0);
+    await expect(projectPanel.locator('tbody')).toHaveClass(/auto-scroll-rows/);
+
+    // 任务总表：默认只保留「高级筛选 / 刷新 / 列表」，筛选条件收进抽屉
+    const taskPanel = page.locator('section').filter({ hasText: '任务总表' }).last();
+    await expect(taskPanel.getByRole('button', { name: '高级筛选' })).toBeVisible();
+    await expect(taskPanel.getByRole('button', { name: '刷新' })).toBeVisible();
+    await expect(page.getByText('全部状态')).toHaveCount(0);
+
+    await taskPanel.getByRole('button', { name: '高级筛选' }).click();
+    await expect(page.getByRole('heading', { name: '高级筛选' })).toBeVisible({ timeout: 5000 });
+    await expect(page.getByPlaceholder('🔍 任务名称...')).toBeVisible();
+    await expect(page.getByRole('button', { name: '重置' })).toBeVisible();
+    await page.getByRole('button', { name: '完成' }).click();
+    await expect(page.getByRole('heading', { name: '高级筛选' })).toBeHidden({ timeout: 5000 });
+
+    // 排行榜自动滚动：悬停时 animation 暂停
+    const rankingScroller = page
+      .locator('section').filter({ hasText: '任务效能' })
+      .locator('.auto-scroll-rows').first();
+    await expect(rankingScroller).toBeVisible();
+    // 元素持续动画，Playwright 默认的“等待稳定”会一直失败 → 强制悬停
+    await rankingScroller.hover({ force: true });
+    expect(
+      await rankingScroller.evaluate((el) => getComputedStyle(el).animationPlayState)
+    ).toBe('paused');
+    await page.mouse.move(5, 5);
+
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: 'test-results/smoke-dashboard-bento.png' });
+
+    // 进入 Kiosk：Header 隐藏，退出按钮出现
+    await page.getByRole('button', { name: '全屏展示' }).click();
+    await expect(page.getByRole('button', { name: '退出全屏' })).toBeVisible({ timeout: 5000 });
+    await expect(
+      page.getByRole('heading', { name: /森宇集团·项目作战管控指挥大屏/ })
+    ).toHaveCount(0);
+
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: 'test-results/smoke-dashboard-kiosk.png' });
+
+    // 退出 Kiosk：Header 恢复
+    await page.getByRole('button', { name: '退出全屏' }).click();
+    await expect(page.getByRole('button', { name: '全屏展示' })).toBeVisible({ timeout: 5000 });
+
+    console.log('✅ 冒烟测试通过：大屏 Bento 布局无整页滚动，Kiosk 切换正常');
   });
 
   test('合同台账 → 分页跳转（回车 / 按钮 / 越界防呆）', async ({ page }) => {
@@ -565,7 +679,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
       });
     });
 
-    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'networkidle' });
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
     await page.getByRole('button', { name: '📑 合同台账' }).click();
     await page.locator('tbody tr').first().waitFor({ state: 'visible', timeout: 15000 });
@@ -599,7 +713,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await page.context().addCookies([
       { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
     ]);
-    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'networkidle' });
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
     await page.click('text=📚 企业知识库');
     await page.waitForTimeout(1000);

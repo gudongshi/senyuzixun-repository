@@ -1,7 +1,8 @@
 import { useRealtimeTasks } from '../hooks/useRealtimeTasks';
 import { useTaskMilestones } from '../hooks/useTaskMilestones';
-import { useState, useEffect, useCallback } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
+import { createPortal } from 'react-dom';
+import { RefreshCw, Filter, X, Trophy, AlertTriangle, ChevronLeft, ChevronRight } from 'lucide-react';
 import TaskDetailDrawer from './TaskDetailDrawer';
 import HoverChartCard from './HoverChartCard';
 
@@ -30,7 +31,44 @@ interface FilterOptions {
   riskLevel: string[];
 }
 
-export default function TaskList({ onTaskClick }: { onTaskClick?: (task: Task) => void }) {
+// ============================================================
+// v18.7 大屏排序：优先 AI 评分，缺失时按风险等级兜底
+// ============================================================
+const RISK_WEIGHT: Record<string, number> = {
+  '低风险': 1, '低': 1, '绿灯': 1,
+  '中风险': 2, '中': 2, '黄灯': 2,
+  '高风险': 3, '高': 3, '红灯': 3, '极高风险': 4,
+};
+
+/** 读取任务上的 AI 评分（不同数据源字段名不一致时逐个尝试） */
+function getTaskAiScore(task: any): number | null {
+  const scoreKeys = ['aiScore', 'ai_score', 'AI评分', 'AI 评分', 'aiAnalysisScore', 'analysisScore'];
+  for (const key of scoreKeys) {
+    const n = Number(task?.[key]);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
+/** 排序权重越小越好：AI 评分优先（分数越高越好），否则按风险等级 */
+function compareTaskQuality(a: Task, b: Task): number {
+  const sa = getTaskAiScore(a);
+  const sb = getTaskAiScore(b);
+  if (sa !== null && sb !== null && sa !== sb) return sb - sa;
+
+  const ra = RISK_WEIGHT[a['风险等级'] || ''] ?? 2;
+  const rb = RISK_WEIGHT[b['风险等级'] || ''] ?? 2;
+  return ra - rb;
+}
+
+export default function TaskList({
+  onTaskClick,
+  reserveRightSpace = false,
+}: {
+  onTaskClick?: (task: Task) => void;
+  /** 为右下角悬浮 AI 球预留空间，避免遮挡任务行 */
+  reserveRightSpace?: boolean;
+}) {
   const [organization, setOrganization] = useState<'森宇' | '风控中心'>('森宇');
   const tableName = organization === '风控中心' ? 'tasks_center' : 'tasks';
   const { tasks: realtimeTasks, loading: realtimeLoading } = useRealtimeTasks(tableName);
@@ -85,6 +123,22 @@ export default function TaskList({ onTaskClick }: { onTaskClick?: (task: Task) =
   const useApiData = hasFilters;
   const tasks = useApiData ? filteredTasks : realtimeTasks;
   const loading = useApiData ? filteredLoading : realtimeLoading;
+
+  // ---- 高级筛选抽屉 ----
+  const [filterDrawerOpen, setFilterDrawerOpen] = useState(false);
+
+  // ---- 大屏排序：最好置顶 / 最差置底 / 中间滚动 ----
+  const rankedTasks = useMemo(
+    () => [...tasks].sort(compareTaskQuality),
+    [tasks]
+  );
+  const bestTask = rankedTasks.length > 0 ? rankedTasks[0] : null;
+  const worstTask = rankedTasks.length > 1 ? rankedTasks[rankedTasks.length - 1] : null;
+  const middleTasks = rankedTasks.slice(
+    1,
+    worstTask ? rankedTasks.length - 1 : rankedTasks.length
+  );
+  const middleAutoScroll = middleTasks.length > 2;
 
   const handleTaskClick = (task: Task) => {
     if (onTaskClick) {
@@ -192,9 +246,9 @@ export default function TaskList({ onTaskClick }: { onTaskClick?: (task: Task) =
     filters.endDate,
   ]);
 
-  // 分页变化时请求
+  // 分页变化时请求（包含从第 2 页回到第 1 页）
   useEffect(() => {
-    if (hasFilters && pagination.page > 1) {
+    if (hasFilters) {
       fetchFilteredTasks();
     }
   }, [pagination.page]);
@@ -251,7 +305,18 @@ export default function TaskList({ onTaskClick }: { onTaskClick?: (task: Task) =
   };
 
   if (loading && tasks.length === 0) {
-    return <div className="text-center py-8 text-slate-400">加载任务中...</div>;
+    return (
+      <div className="h-full flex flex-col rounded-2xl bg-slate-900/30 border border-cyan-500/10 p-3 overflow-hidden">
+        <h3 className="text-lg font-semibold text-cyan-300 flex items-center gap-2">
+          <span className="w-1.5 h-5 bg-gradient-to-b from-blue-600 to-cyan-300 rounded-sm shadow-[0_0_10px_rgba(0,242,255,0.7)]"></span>
+          任务总表
+        </h3>
+        <div className="flex-1 flex items-center justify-center">
+          <RefreshCw className="size-5 animate-spin text-cyan-400" />
+          <span className="ml-2 text-sm text-slate-400">加载任务中...</span>
+        </div>
+      </div>
+    );
   }
 
   const getRiskLevelClass = (riskLevel: string | undefined) => {
@@ -265,211 +330,277 @@ export default function TaskList({ onTaskClick }: { onTaskClick?: (task: Task) =
     return 'bg-green-500/20 text-green-300';
   };
 
+  const drawerInputClass =
+    'w-full bg-slate-800 border border-cyan-500/15 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-cyan-400/50 transition-colors';
+
+  // 单行任务渲染：置顶/普通/置底三种视觉
+  const renderTaskRow = (task: Task, variant: 'best' | 'worst' | 'normal') => {
+    const progress = task['当前进度(%)'] ?? 0;
+    const risk = task['风险等级'] || '';
+    const isBest = variant === 'best';
+    const isWorst = variant === 'worst';
+
+    return (
+      <div
+        onClick={() => handleTaskClick(task)}
+        onMouseEnter={(e) => handleMouseEnter(task, e)}
+        onMouseLeave={handleMouseLeave}
+        className={`mb-1.5 flex h-14 items-center gap-2 rounded-lg border px-2.5 cursor-pointer transition-colors ${
+          isBest
+            ? 'border-emerald-400/40 bg-emerald-500/10 hover:bg-emerald-500/15 shadow-[0_0_14px_rgba(52,211,153,0.12)]'
+            : isWorst
+              ? 'border-red-500/40 bg-red-500/10 hover:bg-red-500/15 shadow-[0_0_14px_rgba(239,68,68,0.12)]'
+              : 'border-cyan-500/5 bg-slate-950/30 hover:bg-cyan-500/10'
+        }`}
+      >
+        <div className={`size-6 shrink-0 rounded-full flex items-center justify-center ${
+          isBest
+            ? 'bg-emerald-500/20 text-emerald-300'
+            : isWorst
+              ? 'bg-red-500/20 text-red-300'
+              : 'bg-slate-700/40 text-cyan-500/70'
+        }`}>
+          {isBest ? <Trophy size={13} /> : isWorst ? <AlertTriangle size={13} /> : <span className="text-[10px]">●</span>}
+        </div>
+
+        <div className="flex-1 min-w-0">
+          <div className="truncate text-sm font-medium text-slate-200">{task['任务名称']}</div>
+          <div className="truncate text-[11px] text-slate-500">
+            {task['所属项目'] || '未关联项目'} · {task['责任人'] || '未分配'}
+          </div>
+          <div className="mt-1 flex items-center gap-1.5">
+            <div className="h-1 flex-1 min-w-0 rounded-full bg-slate-700/70">
+              <div
+                className={`h-1 rounded-full ${
+                  isWorst
+                    ? 'bg-gradient-to-r from-red-500 to-amber-400'
+                    : 'bg-gradient-to-r from-cyan-500 to-blue-500'
+                }`}
+                style={{ width: `${progress}%` }}
+              />
+            </div>
+            <span className="shrink-0 text-[10px] text-cyan-400/80">{progress}%</span>
+          </div>
+        </div>
+
+        <span className={`shrink-0 max-w-[56px] truncate rounded-full px-1.5 py-0.5 text-[10px] ${getRiskLevelClass(risk)}`}>
+          {risk || '未设置'}
+        </span>
+        {isBest && <span className="shrink-0 text-[10px] font-semibold text-emerald-300">最佳</span>}
+        {isWorst && <span className="shrink-0 text-[10px] font-semibold text-red-300">最差</span>}
+      </div>
+    );
+  };
+
   return (
     <>
-      <div className="mt-6 bg-slate-800/60 border border-blue-900/30 rounded-2xl p-5">
-        <h3 className="text-lg font-semibold text-cyan-400 mb-4 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <span className="w-1 h-5 bg-gradient-to-b from-blue-700 to-cyan-400 rounded-sm"></span>
-            任务总表（实时同步）
+      <div className={`h-full flex flex-col rounded-2xl bg-slate-900/30 border border-cyan-500/10 p-3 overflow-hidden ${reserveRightSpace ? 'pr-20' : ''}`}>
+        <div className="shrink-0 flex items-center justify-between gap-2 mb-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <h3 className="text-lg font-semibold text-cyan-300 flex items-center gap-2 whitespace-nowrap">
+              <span className="w-1.5 h-5 bg-gradient-to-b from-blue-600 to-cyan-300 rounded-sm shadow-[0_0_10px_rgba(0,242,255,0.7)]"></span>
+              任务总表
+            </h3>
+            <span className="text-xs text-slate-500 whitespace-nowrap">{organization} · {pagination.total || tasks.length} 条</span>
+            {hasFilters && (
+              <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/20 whitespace-nowrap">
+                筛选中
+              </span>
+            )}
           </div>
-          <div className="flex items-center gap-2">
-            {/* 组织切换 */}
-            <select
-              value={organization}
-              onChange={(e) => setOrganization(e.target.value as '森宇' | '风控中心')}
-              className="bg-slate-700 border border-cyan-500/30 text-cyan-300 text-xs rounded-lg px-3 py-1.5 focus:outline-none focus:border-cyan-400 transition-colors"
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              onClick={() => setFilterDrawerOpen(true)}
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-cyan-500/25 text-cyan-300 text-xs hover:bg-cyan-500/10 transition-colors"
             >
-              <option value="森宇">森宇</option>
-              <option value="风控中心">风控中心</option>
-            </select>
-            {/* 刷新按钮 */}
+              <Filter size={13} />
+              高级筛选
+            </button>
             <button
               onClick={handleRefresh}
               disabled={loading}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-500/30 text-cyan-400 text-xs hover:bg-cyan-500/10 transition-colors disabled:opacity-50"
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-cyan-500/25 text-cyan-300 text-xs hover:bg-cyan-500/10 transition-colors disabled:opacity-50"
             >
-              <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+              <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
               刷新
             </button>
           </div>
-        </h3>
-
-        {/* ============================================================ */}
-        {/* 筛选面板 */}
-        {/* ============================================================ */}
-        <div className="mb-4 space-y-2 mt-4">
-          {/* 筛选控件行 */}
-          <div className="flex items-center gap-2 flex-wrap">
-            {/* 任务名称搜索 */}
-            <input
-              type="text"
-              placeholder="🔍 任务名称..."
-              value={filters.search}
-              onChange={(e) => handleFilterChange('search', e.target.value)}
-              className="bg-slate-700 border border-blue-800/50 text-slate-200 text-xs rounded-lg px-3 py-1.5 w-40 focus:outline-none focus:border-cyan-400 transition-colors placeholder-slate-500"
-            />
-
-            {/* 状态下拉 */}
-            <select
-              value={filters.status}
-              onChange={(e) => handleFilterChange('status', e.target.value)}
-              className="bg-slate-700 border border-blue-800/50 text-slate-300 text-xs rounded-lg px-2 py-1.5 focus:outline-none focus:border-cyan-400 transition-colors"
-            >
-              <option value="">全部状态</option>
-              {filterOptions.status.map(s => (
-                <option key={s} value={s}>{s}</option>
-              ))}
-            </select>
-
-            {/* 风险等级下拉 */}
-            <select
-              value={filters.riskLevel}
-              onChange={(e) => handleFilterChange('riskLevel', e.target.value)}
-              className="bg-slate-700 border border-blue-800/50 text-slate-300 text-xs rounded-lg px-2 py-1.5 focus:outline-none focus:border-cyan-400 transition-colors"
-            >
-              <option value="">全部风险</option>
-              {filterOptions.riskLevel.map(r => (
-                <option key={r} value={r}>{r}</option>
-              ))}
-            </select>
-
-            {/* 责任人下拉 */}
-            <select
-              value={filters.responsible}
-              onChange={(e) => handleFilterChange('responsible', e.target.value)}
-              className="bg-slate-700 border border-blue-800/50 text-slate-300 text-xs rounded-lg px-2 py-1.5 focus:outline-none focus:border-cyan-400 transition-colors max-w-[120px]"
-            >
-              <option value="">全部责任人</option>
-              {filterOptions.responsible.map(r => (
-                <option key={r} value={r}>{r}</option>
-              ))}
-            </select>
-
-            {/* 任务分类下拉 */}
-            <select
-              value={filters.category}
-              onChange={(e) => handleFilterChange('category', e.target.value)}
-              className="bg-slate-700 border border-blue-800/50 text-slate-300 text-xs rounded-lg px-2 py-1.5 focus:outline-none focus:border-cyan-400 transition-colors max-w-[120px]"
-            >
-              <option value="">全部分类</option>
-              {filterOptions.category.map(c => (
-                <option key={c} value={c}>{c}</option>
-              ))}
-            </select>
-
-            {/* 所属项目下拉 */}
-            <select
-              value={filters.project}
-              onChange={(e) => handleFilterChange('project', e.target.value)}
-              className="bg-slate-700 border border-blue-800/50 text-slate-300 text-xs rounded-lg px-2 py-1.5 focus:outline-none focus:border-cyan-400 transition-colors max-w-[120px]"
-            >
-              <option value="">全部项目</option>
-              {filterOptions.project.map(p => (
-                <option key={p} value={p}>{p}</option>
-              ))}
-            </select>
-
-            {/* 开始日期 */}
-            <input
-              type="date"
-              value={filters.startDate}
-              onChange={(e) => handleFilterChange('startDate', e.target.value)}
-              className="bg-slate-700 border border-blue-800/50 text-slate-300 text-xs rounded-lg px-2 py-1.5 focus:outline-none focus:border-cyan-400 transition-colors"
-              title="计划结束时间起始"
-            />
-
-            {/* 结束日期 */}
-            <input
-              type="date"
-              value={filters.endDate}
-              onChange={(e) => handleFilterChange('endDate', e.target.value)}
-              className="bg-slate-700 border border-blue-800/50 text-slate-300 text-xs rounded-lg px-2 py-1.5 focus:outline-none focus:border-cyan-400 transition-colors"
-              title="计划结束时间截止"
-            />
-
-            {/* 重置按钮 */}
-            <button
-              onClick={handleResetFilters}
-              className="bg-slate-700 border border-red-800/40 text-red-400 text-xs rounded-lg px-3 py-1.5 hover:bg-red-900/20 hover:border-red-500/50 transition-all"
-            >
-              🔄 重置
-            </button>
-          </div>
-
-          {/* 任务统计提示 */}
-          <div className="text-xs text-cyan-400 flex items-center gap-2">
-            {useApiData ? (
-              <>
-                <span>📋 {organization} · 筛选结果: {pagination.total} 条</span>
-                {pagination.totalPages > 1 && (
-                  <span className="text-slate-500">
-                    | 第 {pagination.page}/{pagination.totalPages} 页
-                  </span>
-                )}
-              </>
-            ) : (
-              <span>📋 {organization} · {tasks.length} 条任务（实时同步）</span>
-            )}
-          </div>
         </div>
 
-        {/* ============================================================ */}
-        {/* 任务表格 */}
-        {/* ============================================================ */}
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm text-left text-slate-300">
-            <thead className="text-xs uppercase bg-slate-700/50 text-cyan-400">
-              <tr>
-                <th className="px-4 py-3 w-24">任务名称</th>
-                <th className="px-4 py-3 w-20">进度 (%)</th>
-                <th className="px-4 py-3 w-32">风险等级</th>
-              </tr>
-            </thead>
-            <tbody>
-              {tasks.map((task) => {
-                const progress = task['当前进度(%)'] ?? 0;
-                const riskLevel = task['风险等级'] || '';
+        {/* 置顶：最佳任务 */}
+        {bestTask && (
+          <div className="shrink-0">
+            {renderTaskRow(bestTask, 'best')}
+          </div>
+        )}
 
-                return (
-                  <tr
-                    key={task.id}
-                    className="border-b border-blue-900/30 hover:bg-blue-900/40 cursor-pointer transition-all duration-200 hover:translate-x-0.5"
-                    onClick={() => handleTaskClick(task)}
-                    onMouseEnter={(e) => handleMouseEnter(task, e)}
-                    onMouseLeave={handleMouseLeave}
-                  >
-                    <td className="px-4 py-2 font-medium break-words">{task['任务名称']}</td>
-                    <td className="px-4 py-2">
-                      <div className="flex items-center gap-2">
-                        <div className="w-16 bg-slate-700 rounded-full h-2">
-                          <div
-                            className="bg-cyan-400 h-2 rounded-full transition-all duration-300"
-                            style={{ width: `${progress}%` }}
-                          />
-                        </div>
-                        <span>{progress}%</span>
-                      </div>
-                    </td>
-                    <td className="px-4 py-2">
-                      <span className={`px-2 py-0.5 rounded-full text-xs ${getRiskLevelClass(riskLevel)}`}>
-                        {riskLevel || '未设置'}
-                      </span>
-                    </td>
-                  </tr>
-                );
-              })}
-              {tasks.length === 0 && (
-                <tr>
-                  <td colSpan={3} className="text-center py-6 text-slate-400">
-                    {hasFilters ? '没有匹配的任务，请调整筛选条件' : `暂无任务数据${organization !== '森宇' ? `（${organization}）` : ''}，请在 AI 表格中添加任务。`}
-                  </td>
-                </tr>
+        {/* 中间区域：自动向上滚动，悬停暂停 */}
+        <div className="flex-1 min-h-0 overflow-hidden relative scroll-fade-y">
+          {middleTasks.length === 0 ? (
+            <div className="h-full flex flex-col items-center justify-center text-slate-500">
+              <AlertTriangle className="size-6 mb-1.5 text-slate-600" />
+              <p className="text-sm">{tasks.length === 0 ? (hasFilters ? '没有匹配的任务' : '暂无任务数据') : '暂无更多任务'}</p>
+            </div>
+          ) : (
+            <div
+              className={middleAutoScroll ? 'auto-scroll-rows' : ''}
+              style={middleAutoScroll ? { animationDuration: `${middleTasks.length * 3}s` } : undefined}
+            >
+              {(middleAutoScroll ? [...middleTasks, ...middleTasks] : middleTasks).map((task, idx) =>
+                renderTaskRow(task, 'normal', `${task.id}-${idx}`)
               )}
-            </tbody>
-          </table>
+            </div>
+          )}
         </div>
+
+        {/* 置底：最差任务 */}
+        {worstTask && (
+          <div className="shrink-0">
+            {renderTaskRow(worstTask, 'worst')}
+          </div>
+        )}
       </div>
+
+      {/* ═══ 高级筛选抽屉（Portal 到 body，避免被大屏 stacking context 压住）═══ */}
+      {filterDrawerOpen && createPortal(
+        <div className="fixed inset-0 z-[10000]" role="dialog" aria-label="高级筛选">
+          <div
+            className="absolute inset-0 bg-black/60 backdrop-blur-sm"
+            onClick={() => setFilterDrawerOpen(false)}
+          />
+          <aside className="absolute right-0 top-0 h-full w-[420px] max-w-[92vw] bg-slate-900 border-l border-cyan-500/20 shadow-2xl shadow-cyan-900/30 flex flex-col">
+            <div className="shrink-0 flex items-center justify-between px-5 py-4 border-b border-cyan-500/15">
+              <div className="flex items-center gap-2">
+                <Filter size={18} className="text-cyan-400" />
+                <h3 className="text-lg font-semibold text-cyan-200">高级筛选</h3>
+              </div>
+              <button
+                onClick={() => setFilterDrawerOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800"
+                aria-label="关闭高级筛选"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              <div>
+                <label className="block text-xs text-slate-500 mb-1">组织</label>
+                <select
+                  value={organization}
+                  onChange={(e) => setOrganization(e.target.value as '森宇' | '风控中心')}
+                  className={drawerInputClass}
+                >
+                  <option value="森宇">森宇</option>
+                  <option value="风控中心">风控中心</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs text-slate-500 mb-1">任务名称</label>
+                <input
+                  type="text"
+                  placeholder="🔍 任务名称..."
+                  value={filters.search}
+                  onChange={(e) => handleFilterChange('search', e.target.value)}
+                  className={drawerInputClass}
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-slate-500 mb-1">状态</label>
+                  <select value={filters.status} onChange={(e) => handleFilterChange('status', e.target.value)} className={drawerInputClass}>
+                    <option value="">全部状态</option>
+                    {filterOptions.status.map(s => <option key={s} value={s}>{s}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-500 mb-1">风险等级</label>
+                  <select value={filters.riskLevel} onChange={(e) => handleFilterChange('riskLevel', e.target.value)} className={drawerInputClass}>
+                    <option value="">全部风险</option>
+                    {filterOptions.riskLevel.map(r => <option key={r} value={r}>{r}</option>)}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-slate-500 mb-1">责任人</label>
+                  <select value={filters.responsible} onChange={(e) => handleFilterChange('responsible', e.target.value)} className={drawerInputClass}>
+                    <option value="">全部责任人</option>
+                    {filterOptions.responsible.map(r => <option key={r} value={r}>{r}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-500 mb-1">任务分类</label>
+                  <select value={filters.category} onChange={(e) => handleFilterChange('category', e.target.value)} className={drawerInputClass}>
+                    <option value="">全部分类</option>
+                    {filterOptions.category.map(c => <option key={c} value={c}>{c}</option>)}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs text-slate-500 mb-1">所属项目</label>
+                <select value={filters.project} onChange={(e) => handleFilterChange('project', e.target.value)} className={drawerInputClass}>
+                  <option value="">全部项目</option>
+                  {filterOptions.project.map(p => <option key={p} value={p}>{p}</option>)}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-slate-500 mb-1">计划结束（起）</label>
+                  <input type="date" value={filters.startDate} onChange={(e) => handleFilterChange('startDate', e.target.value)} className={drawerInputClass} />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-500 mb-1">计划结束（止）</label>
+                  <input type="date" value={filters.endDate} onChange={(e) => handleFilterChange('endDate', e.target.value)} className={drawerInputClass} />
+                </div>
+              </div>
+
+              {useApiData && pagination.totalPages > 1 && (
+                <div className="flex items-center justify-between pt-3 border-t border-cyan-500/10">
+                  <span className="text-xs text-slate-500">第 {pagination.page} / {pagination.totalPages} 页 · 共 {pagination.total} 条</span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      onClick={() => setPagination(p => ({ ...p, page: Math.max(1, p.page - 1) }))}
+                      disabled={pagination.page <= 1}
+                      className="p-1 rounded border border-slate-600/50 text-slate-400 hover:text-cyan-300 disabled:opacity-30"
+                    >
+                      <ChevronLeft size={15} />
+                    </button>
+                    <button
+                      onClick={() => setPagination(p => ({ ...p, page: Math.min(p.totalPages, p.page + 1) }))}
+                      disabled={pagination.page >= pagination.totalPages}
+                      className="p-1 rounded border border-slate-600/50 text-slate-400 hover:text-cyan-300 disabled:opacity-30"
+                    >
+                      <ChevronRight size={15} />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="shrink-0 flex items-center justify-between gap-3 px-5 py-4 border-t border-cyan-500/15">
+              <button
+                onClick={handleResetFilters}
+                className="px-3 py-1.5 rounded-lg border border-red-500/30 text-red-400 text-sm hover:bg-red-500/10"
+              >
+                重置
+              </button>
+              <button
+                onClick={() => setFilterDrawerOpen(false)}
+                className="px-4 py-1.5 rounded-lg bg-cyan-500/15 border border-cyan-400/30 text-cyan-200 text-sm hover:bg-cyan-500/25"
+              >
+                完成
+              </button>
+            </div>
+          </aside>
+        </div>,
+        document.body
+      )}
 
       {/* 悬停浮窗 */}
       <HoverChartCard

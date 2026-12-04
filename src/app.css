@@ -141,3 +141,123 @@
     animation: progress-fill 4s ease-out forwards;
   }
 }
+
+/* ============================================================
+   v18.7 电视大屏视觉：KPI 雷达脉冲 + 荧光数字
+   ============================================================ */
+@layer utilities {
+  @keyframes kpi-radar-pulse {
+    0%   { transform: scale(0.55); opacity: 0.55; }
+    70%  { opacity: 0; }
+    100% { transform: scale(1.9); opacity: 0; }
+  }
+
+  /* 静态细环：保证截图/静止画面也有雷达质感 */
+  .kpi-radar {
+    border: 1px solid rgba(0, 242, 255, 0.18);
+    box-shadow: inset 0 0 22px rgba(0, 242, 255, 0.10);
+  }
+
+  .kpi-radar::before,
+  .kpi-radar::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: 9999px;
+    border: 1px solid rgba(0, 242, 255, 0.45);
+    animation: kpi-radar-pulse 3.4s ease-out infinite;
+  }
+
+  .kpi-radar::after {
+    animation-delay: 1.7s;
+  }
+
+  .glow-cyan    { text-shadow: 0 0 10px rgba(0, 242, 255, 0.75), 0 0 30px rgba(0, 242, 255, 0.30); }
+  .glow-amber   { text-shadow: 0 0 10px rgba(251, 191, 36, 0.70), 0 0 28px rgba(251, 191, 36, 0.25); }
+  .glow-emerald { text-shadow: 0 0 10px rgba(52, 211, 153, 0.70), 0 0 28px rgba(52, 211, 153, 0.25); }
+  .glow-violet  { text-shadow: 0 0 10px rgba(167, 139, 250, 0.70), 0 0 28px rgba(167, 139, 250, 0.25); }
+
+  /* ============================================================
+     v18.7 大屏动态：无缝向上滚动 / 呼吸灯 / 网格 / 雷达扫描
+     ============================================================ */
+  @keyframes auto-scroll-up {
+    from { transform: translateY(0); }
+    to   { transform: translateY(-50%); }
+  }
+
+  .auto-scroll-rows {
+    animation-name: auto-scroll-up;
+    animation-duration: 15s;
+    animation-timing-function: linear;
+    animation-iteration-count: infinite;
+    will-change: transform;
+  }
+
+  /* 悬停暂停，方便查看 */
+  .auto-scroll-rows:hover {
+    animation-play-state: paused;
+  }
+
+  /* 滚动区域上下淡出，弱化“切边”感 */
+  .scroll-fade-y {
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, black 9%, black 91%, transparent 100%);
+    mask-image: linear-gradient(to bottom, transparent 0, black 9%, black 91%, transparent 100%);
+  }
+
+  @keyframes card-breathe {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(0, 242, 255, 0.00), inset 0 0 24px rgba(0, 242, 255, 0.02); }
+    50%      { box-shadow: 0 0 26px 0 rgba(0, 242, 255, 0.10), inset 0 0 30px rgba(0, 242, 255, 0.05); }
+  }
+
+  .card-breathe {
+    animation: card-breathe 6s ease-in-out infinite;
+  }
+
+  .card-breathe-delayed {
+    animation-delay: 2s;
+  }
+
+  @keyframes radar-sweep {
+    to { transform: rotate(360deg); }
+  }
+
+  /* 页面底纹：网格 + 雷达扫描，不遮挡内容 */
+  .screen-surface {
+    position: relative;
+    isolation: isolate;
+  }
+
+  .screen-surface::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    background-image:
+      linear-gradient(rgba(0, 242, 255, 0.045) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(0, 242, 255, 0.045) 1px, transparent 1px);
+    background-size: 48px 48px;
+    mask-image: radial-gradient(ellipse at center, black 30%, transparent 85%);
+  }
+
+  .screen-surface::after {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 160vmax;
+    height: 160vmax;
+    z-index: 0;
+    pointer-events: none;
+    transform-origin: center;
+    translate: -50% -50%;
+    background: conic-gradient(from 0deg, transparent 0deg, rgba(0, 242, 255, 0.055) 28deg, transparent 62deg);
+    animation: radar-sweep 22s linear infinite;
+  }
+
+  .screen-surface > header,
+  .screen-surface > main {
+    position: relative;
+    z-index: 1;
+  }
+}

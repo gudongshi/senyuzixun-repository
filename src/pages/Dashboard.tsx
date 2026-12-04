@@ -2,7 +2,7 @@ import TaskList from '../components/TaskList';
 import TaskDetailDrawer from '../components/TaskDetailDrawer';
 import { useEffect, useRef, useState, useCallback } from 'react';
 import * as echarts from 'echarts';
-import { X, RefreshCw, ChevronLeft, ChevronRight, FileText, Bot, Loader2, Eye, Building2, Video, Phone, Users, Search, Edit3, Send } from 'lucide-react';
+import { X, RefreshCw, ChevronLeft, ChevronRight, FileText, Bot, Loader2, Building2, Video, Phone, Users, Search, Edit3, Send, Maximize2, Minimize2, AlertTriangle, TrendingUp, Activity, Wallet, ShieldAlert } from 'lucide-react';
 import { rateLimitedAI } from '../utils/rateLimiter';
 import { supabase } from '../lib/supabase';
 import { toast } from 'sonner';
@@ -11,49 +11,53 @@ import { toast } from 'sonner';
 // Mock Data（降级数据，API 失败时使用）
 // ============================================================
 const mockData = {
-  revenueDistribution: [
-    { value: 35, name: '智慧园区' },
-    { value: 28, name: '数字化转型' },
-    { value: 22, name: '云平台建设' },
-    { value: 10, name: '数据中台' },
-    { value: 5, name: '其他' }
-  ],
-  projectProgress: [
-    { name: '智慧园区一期', value: 85 },
-    { name: '数字化转型', value: 62 },
-    { name: '云平台迁移', value: 45 },
-    { name: '数据中台', value: 78 },
-    { name: '移动端开发', value: 92 }
-  ],
-  categoryStats: [
-    { name: '进度', value: 85 },
-    { name: '质量', value: 78 },
-    { name: '成本', value: 92 },
-    { name: '风险', value: 65 },
-    { name: '资源', value: 88 }
-  ],
-  taskHeatmap: [
-    { name: '开发任务', value: 45 },
-    { name: '测试任务', value: 28 },
-    { name: '设计任务', value: 18 },
-    { name: '文档任务', value: 12 },
-    { name: '会议任务', value: 22 },
-    { name: '评审任务', value: 15 }
-  ],
   rankings: [
     { name: '张伟', score: 98, completed: 45 },
     { name: '李娜', score: 95, completed: 42 },
     { name: '王强', score: 92, completed: 38 },
     { name: '刘芳', score: 89, completed: 36 },
     { name: '陈明', score: 87, completed: 34 }
-  ],
-  weeklyReport: 87.5,
-  riskAlerts: [
-    { type: 'project' as const, id: 0, name: '智慧园区项目', issue: '进度延迟 15%', level: 'high' },
-    { type: 'project' as const, id: 0, name: '数字化转型项目', issue: '预算超支 8%', level: 'medium' },
-    { type: 'project' as const, id: 0, name: '云平台迁移', issue: '关键人员离职', level: 'high' },
-    { type: 'project' as const, id: 0, name: '数据中台建设', issue: '需求变更频繁', level: 'medium' }
   ]
+};
+
+// ============================================================
+// CEO 驾驶舱指标
+// TODO（后端待补字段）：
+// 1. /api/stats/overview → kpi.profitAmount / profitRate（精确利润，目前用 合同额-目标成本 估算）
+// 2. /api/stats/projects-overview → { weightedProgress, overdueProjects, healthyProjects }（已在本仓库后端补充）
+// 3. /api/stats/overview → kpi.receivableAmount（应收总额；当前用合同总额代替）
+// ============================================================
+interface CeoMetrics {
+  profitAmount: number;
+  profitRate: number;
+  contractAmount: number;
+  targetCost: number;
+  avgProgress: number;
+  healthyProjects: number;
+  delayedProjects: number;
+  totalProjects: number;
+  receivedAmount: number;
+  receivableAmount: number;
+  unreceivedAmount: number;
+  collectionRate: number;
+  /** true = 后端数据不足时的兜底演示数据 */
+  isMock: boolean;
+}
+
+const MOCK_CEO_METRICS: CeoMetrics = {
+  profitAmount: 12_680_000,
+  profitRate: 21.4,
+  contractAmount: 59_200_000,
+  targetCost: 46_520_000,
+  avgProgress: 68.2,
+  healthyProjects: 27,
+  delayedProjects: 3,
+  totalProjects: 30,
+  receivedAmount: 36_200_000,
+  receivableAmount: 59_200_000,
+  unreceivedAmount: 23_000_000,
+  collectionRate: 61.1,
+  isMock: true,
 };
 
 // ============================================================
@@ -173,6 +177,13 @@ function getRiskColor(level: string) {
 function formatMoney(amount: number | null) {
   if (amount === null || amount === undefined) return '-';
   return amount.toLocaleString('zh-CN');
+}
+
+/** 大屏金额：自动换算为 万 / 亿 */
+function formatWan(amount: number): string {
+  if (!Number.isFinite(amount) || amount === 0) return '0';
+  if (Math.abs(amount) >= 1e8) return `${(amount / 1e8).toFixed(2)}亿`;
+  return `${Math.round(amount / 1e4).toLocaleString('zh-CN')}万`;
 }
 
 // ============================================================
@@ -573,9 +584,54 @@ function ProjectDetailDrawerSimple({
 }
 
 // ============================================================
+// 大屏 KPI 视觉：荧光配色 + 微型趋势线
+// ============================================================
+const KPI_TRENDS: Record<string, number[]> = {
+  ongoing:  [12, 14, 13, 16, 15, 18, 17, 20, 22, 21, 24, 24],
+  newTasks: [80, 96, 90, 110, 124, 118, 136, 148, 152, 150, 154, 156],
+  risk:     [42, 39, 36, 34, 31, 29, 28, 26, 25, 24, 24, 23],
+  load:     [62, 66, 64, 70, 72, 71, 75, 74, 76, 77, 77, 78],
+};
+
+const KPI_STYLES: Record<string, { color: string; glow: string }> = {
+  ongoing:  { color: '#22d3ee', glow: 'glow-cyan' },
+  newTasks: { color: '#34d399', glow: 'glow-emerald' },
+  risk:     { color: '#fbbf24', glow: 'glow-amber' },
+  load:     { color: '#a78bfa', glow: 'glow-violet' },
+};
+
+function KpiSparkline({ points, color }: { points: number[]; color: string }) {
+  const max = Math.max(...points);
+  const min = Math.min(...points);
+  const span = max - min || 1;
+  const coords = points.map(
+    (p, i) => `${(i / (points.length - 1)) * 100},${26 - ((p - min) / span) * 20}`
+  );
+  return (
+    <svg viewBox="0 0 100 30" preserveAspectRatio="none" className="relative w-full h-5 mt-1" aria-hidden="true">
+      <polygon points={`0,30 ${coords.join(' ')} 100,30`} fill={color} opacity="0.12" />
+      <polyline
+        points={coords.join(' ')}
+        fill="none"
+        stroke={color}
+        strokeWidth="1.5"
+        vectorEffect="non-scaling-stroke"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+// ============================================================
 // 主页面组件 Dashboard
 // ============================================================
-export default function Dashboard() {
+interface DashboardProps {
+  /** 全屏（Kiosk）状态变化回调：预留供父容器隐藏 Sidebar 等外壳使用 */
+  onKioskChange?: (kiosk: boolean) => void;
+}
+
+export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
   // ── 临时测试后门：自动为所有 fetch 请求注入 x-test-bypass 头 ──
   useEffect(() => {
     const isTestBypass = new URLSearchParams(window.location.search).get('test_bypass') === '1';
@@ -592,20 +648,6 @@ export default function Dashboard() {
     }
   }, []);
 
-  // ---- 图表 DOM refs ----
-  const revenueChartRef = useRef<HTMLDivElement>(null);
-  const progressChartRef = useRef<HTMLDivElement>(null);
-  const categoryChartRef = useRef<HTMLDivElement>(null);
-  const centralChartRef = useRef<HTMLDivElement>(null);
-  const heatmapChartRef = useRef<HTMLDivElement>(null);
-  const gaugeChartRef = useRef<HTMLDivElement>(null);
-
-  // ---- 图表实例 refs（用于后续 setOption 更新）----
-  const revenueChartInstance = useRef<echarts.ECharts | null>(null);
-  const progressChartInstance = useRef<echarts.ECharts | null>(null);
-  const categoryChartInstance = useRef<echarts.ECharts | null>(null);
-  const heatmapChartInstance = useRef<echarts.ECharts | null>(null);
-
   // ---- 数据是否已请求标记 ----
   const statsFetchedRef = useRef(false);
   const projectsFetchedRef = useRef(false);
@@ -614,11 +656,13 @@ export default function Dashboard() {
   const [kpis, setKpis] = useState<KPI[]>([
     { label: '进行中项目数', value: 24, key: 'ongoing' },
     { label: '本月新增任务', value: 156, key: 'newTasks' },
-    { label: '整体风险指数', value: '23%', key: 'risk' },
+    { label: '整体风险指数', value: 23, key: 'risk' },
     { label: '人员负荷率', value: '78%', key: 'load' }
   ]);
 
   // ---- 面板状态 ----
+  /** 沉浸式全屏模式：隐藏 Header，大屏数据撑满整个屏幕（电视投屏） */
+  const [isKioskMode, setIsKioskMode] = useState(false);
   const [aiPanelOpen, setAiPanelOpen] = useState(false);
   const [selectedTarget, setSelectedTarget] = useState<string>('');
   const [currentTime, setCurrentTime] = useState(new Date());
@@ -634,8 +678,8 @@ export default function Dashboard() {
 } | null>(null);
   const [riskAlerts, setRiskAlerts] = useState<RiskAlert[]>([]);
   const [monthlyNewTasks, setMonthlyNewTasks] = useState<number>(156);
-  const [taskCategories, setTaskCategories] = useState<{ name: string; value: number }[]>(mockData.taskHeatmap);
   const [rankingData, setRankingData] = useState<{ name: string; score: number; completed: number }[]>(mockData.rankings);
+  const [ceoMetrics, setCeoMetrics] = useState<CeoMetrics>(MOCK_CEO_METRICS);
   const [workloadData, setWorkloadData] = useState<{
     loadRate: number;
     projectCount: number;
@@ -689,6 +733,7 @@ export default function Dashboard() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectPagination, setProjectPagination] = useState<Pagination>({ page: 1, limit: 20, total: 0, totalPages: 0 });
   const [projectsLoading, setProjectsLoading] = useState(false);
+  const [projectsError, setProjectsError] = useState<string | null>(null);
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
   const [projectDrawerOpen, setProjectDrawerOpen] = useState(false);
   const [highRiskDrawerOpen, setHighRiskDrawerOpen] = useState(false);
@@ -822,90 +867,66 @@ export default function Dashboard() {
   }, [chatMessages, chatOpen]);
 
   // ============================================================
-  // 任务 B & C：获取项目统计数据（图表 + KPI）
+  // 获取项目统计 + CEO 驾驶舱指标
   // ============================================================
   const fetchProjectStats = useCallback(async () => {
-    console.log('[Dashboard] 开始获取项目统计数据...');
+    console.log('[Dashboard] 开始获取项目统计与 CEO 指标...');
     try {
-      const [categoryRes, progressRes, overviewRes] = await Promise.all([
-        fetch('/api/stats/projects-category').then(r => r.json()).catch(() => ({ success: false })),
-        fetch('/api/stats/projects-progress').then(r => r.json()).catch(() => ({ success: false })),
-        fetch('/api/stats/projects-overview').then(r => r.json()).catch(() => ({ success: false })),
+      const [overviewRes, financeRes] = await Promise.all([
+        fetch('/api/stats/projects-overview').then(r => r.json()).catch(() => null),
+        fetch('/api/stats/overview').then(r => r.json()).catch(() => null),
       ]);
 
-      // --- 饼图：服务类别占比 ---
-      if (categoryRes.success && categoryRes.data?.length > 0) {
-        console.log('[Dashboard] 项目类别数据:', categoryRes.data);
-        if (revenueChartInstance.current) {
-          revenueChartInstance.current.setOption({
-            series: [{
-              type: 'pie',
-              data: categoryRes.data,
-            }]
-          });
-          revenueChartInstance.current.resize();
-        }
-      } else {
-        console.warn('[Dashboard] 项目类别数据获取失败，使用降级 mock 数据');
+      const po = overviewRes?.success ? overviewRes.data : null;
+      const fin = financeRes?.success ? financeRes.data?.kpi : null;
+
+      if (!po && !fin) {
+        console.warn('[Dashboard] CEO 指标接口不可用，保留 mock 数据');
+        return;
       }
 
-      // --- 条形图：项目进度（取前 10 个）---
-      if (progressRes.success && progressRes.data?.length > 0) {
-        console.log('[Dashboard] 项目进度数据:', progressRes.data);
-        if (progressChartInstance.current) {
-          progressChartInstance.current.setOption({
-            yAxis: {
-              type: 'category',
-              data: progressRes.data.map((item: { projectName: string; progress: number }) => item.projectName),
-            },
-            series: [{
-              type: 'bar',
-              data: progressRes.data.map((item: { projectName: string; progress: number }) => item.progress),
-            }]
-          });
-          progressChartInstance.current.resize();
+      if (po) {
+        console.log('[Dashboard] 项目概览数据:', po);
+        if (po.inProgress !== undefined && po.inProgress !== null) {
+          setKpis(prev => prev.map(kpi => (
+            kpi.key === 'ongoing' ? { ...kpi, value: po.inProgress } : kpi
+          )));
         }
-      } else {
-        console.warn('[Dashboard] 项目进度数据获取失败，使用降级 mock 数据');
       }
 
-      // --- 雷达图 + KPI「进行中项目数」---
-      if (overviewRes.success && overviewRes.data) {
-        const d = overviewRes.data;
-        console.log('[Dashboard] 项目概览数据:', d);
+      const contractAmount = Number(fin?.contractAmount ?? po?.totalContractAmount ?? 0);
+      const targetCost = Number(fin?.targetCost ?? 0);
+      const costAvailable = targetCost > 0;
+      // 后端暂无精确利润字段 → 无成本时按 78% 成本率估算，并标记为模拟
+      const estimatedCost = costAvailable ? targetCost : contractAmount * 0.78;
+      const profitAmount = contractAmount - estimatedCost;
+      const profitRate = contractAmount > 0 ? (profitAmount / contractAmount) * 100 : 0;
 
-        // 任务 C：更新 KPI「进行中项目数」
-        if (d.inProgress !== undefined && d.inProgress !== null) {
-          setKpis(prev => prev.map(kpi => {
-            if (kpi.key === 'ongoing') return { ...kpi, value: d.inProgress };
-            return kpi;
-          }));
-        }
+      const receivedAmount = Number(fin?.receivedAmount ?? 0);
+      const collectionRate = contractAmount > 0
+        ? (receivedAmount / contractAmount) * 100
+        : Number(fin?.paymentRate ?? 0);
 
-        // 雷达图 5 个维度
-        const total = d.total || 1;
-        const radarValues = [
-          d.avgProgress ?? 0,                                                          // 进度
-          d.total ? Math.round(Math.max(0, 100 - ((d.overdueProjects || 0) / total * 100))) : 100,  // 质量（按时完成率）
-          d.paymentRate ?? 0,                                                          // 成本（回款率）
-          d.total ? Math.round(Math.max(0, 100 - ((d.highRiskProjects || 0) / total * 100))) : 100, // 风险（安全率）
-          d.total ? Math.round(((d.inProgress || 0) / total) * 100) : 0,               // 资源（活跃率）
-        ];
+      const total = Number(po?.total ?? 0);
+      const delayed = Number(po?.overdueProjects ?? 0);
 
-        if (categoryChartInstance.current) {
-          categoryChartInstance.current.setOption({
-            series: [{
-              type: 'radar',
-              data: [{ value: radarValues, name: '项目综合评估' }]
-            }]
-          });
-          categoryChartInstance.current.resize();
-        }
-      } else {
-        console.warn('[Dashboard] 项目概览数据获取失败，使用降级 mock 数据');
-      }
+      setCeoMetrics({
+        profitAmount,
+        profitRate,
+        contractAmount,
+        targetCost: estimatedCost,
+        avgProgress: Number(po?.weightedProgress ?? po?.avgProgress ?? 0),
+        healthyProjects: Number(po?.healthyProjects ?? Math.max(0, total - delayed)),
+        delayedProjects: delayed,
+        totalProjects: total,
+        receivedAmount,
+        receivableAmount: contractAmount,
+        unreceivedAmount: Math.max(0, contractAmount - receivedAmount),
+        collectionRate,
+        isMock: !costAvailable || !fin,
+      });
     } catch (err) {
-      console.error('[Dashboard] 获取项目统计数据失败:', err);
+      console.error('[Dashboard] 获取 CEO 指标失败:', err);
     }
   }, []);
 
@@ -963,261 +984,70 @@ export default function Dashboard() {
     console.log(`[Dashboard] 获取项目列表 page=${page} limit=20...`);
     projectPageRef.current = page;
     setProjectsLoading(true);
+    setProjectsError(null);
     try {
       const resp = await fetch(`/api/projects?page=${page}&limit=20`);
       const result = await resp.json();
-      if (result.success) {
-        console.log('[Dashboard] 项目列表:', result.data?.length, '条, 总计:', result.pagination?.total);
-        setProjects(result.data || []);
-        setProjectPagination(result.pagination || { page, limit: 20, total: 0, totalPages: 0 });
-      } else {
-        console.warn('[Dashboard] 项目列表获取失败:', result.error);
+      if (!resp.ok || !result.success) {
+        throw new Error(result.error || `获取项目列表失败 (${resp.status})`);
       }
-    } catch (err) {
+
+      // 防御：data 必须是数组，避免异常响应把表格打空
+      const rows: Project[] = Array.isArray(result.data) ? result.data : [];
+      const pagination: Pagination = result.pagination || {
+        page, limit: 20, total: rows.length, totalPages: Math.ceil(rows.length / 20),
+      };
+
+      console.log('[Dashboard] 项目列表:', rows.length, '条, 总计:', pagination.total);
+      setProjects(rows);
+      setProjectPagination(pagination);
+
+      // 总数与明细不一致（常见于后端越权过滤/页码越界）→ 明确提示，不再误显示“暂无数据”
+      if (rows.length === 0 && (pagination.total || 0) > 0) {
+        setProjectsError(`接口返回共 ${pagination.total} 个项目，但明细为空，请点击刷新重试`);
+      }
+    } catch (err: any) {
       console.error('[Dashboard] 获取项目列表失败:', err);
+      setProjectsError(err?.message || '项目列表加载失败');
     } finally {
       setProjectsLoading(false);
     }
   }, []);
 
   // ============================================================
-  // 初始化图表（使用 mockData 作为降级数据）
+  // 全屏（Kiosk）模式：进入 / 退出 / Esc
   // ============================================================
+  const enterKiosk = useCallback(() => {
+    setIsKioskMode(true);
+    onKioskChange?.(true);
+    // 浏览器原生全屏失败不影响 CSS 沉浸式全屏
+    document.documentElement.requestFullscreen?.().catch(() => {});
+  }, [onKioskChange]);
+
+  const exitKiosk = useCallback(() => {
+    setIsKioskMode(false);
+    onKioskChange?.(false);
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  }, [onKioskChange]);
+
   useEffect(() => {
-    const charts: echarts.ECharts[] = [];
-
-    if (revenueChartRef.current) {
-      const chart = echarts.init(revenueChartRef.current);
-      revenueChartInstance.current = chart;
-      chart.setOption({
-        tooltip: { trigger: 'item' },
-        legend: {
-          orient: 'vertical',
-          right: 10,
-          top: 'center',
-          textStyle: { color: '#e2e8f0' }
-        },
-        series: [{
-          type: 'pie',
-          radius: ['40%', '70%'],
-          center: ['35%', '50%'],
-          data: mockData.revenueDistribution,
-          label: { show: false },
-          itemStyle: {
-            borderRadius: 8,
-            borderColor: '#1e293b',
-            borderWidth: 2
-          },
-          emphasis: {
-            itemStyle: {
-              shadowBlur: 20,
-              shadowColor: '#00f2ff'
-            }
-          }
-        }]
-      });
-      charts.push(chart);
-    }
-
-    if (progressChartRef.current) {
-      const chart = echarts.init(progressChartRef.current);
-      progressChartInstance.current = chart;
-      chart.setOption({
-        tooltip: { trigger: 'axis' },
-        grid: { left: '3%', right: '4%', bottom: '3%', top: '3%', containLabel: true },
-        xAxis: {
-          type: 'value',
-          max: 100,
-          axisLabel: { color: '#94a3b8' },
-          splitLine: { lineStyle: { color: 'rgba(255,255,255,0.1)' } }
-        },
-        yAxis: {
-          type: 'category',
-          data: mockData.projectProgress.map(item => item.name),
-          axisLabel: { color: '#e2e8f0' }
-        },
-        series: [{
-          type: 'bar',
-          data: mockData.projectProgress.map(item => item.value),
-          itemStyle: {
-            color: new echarts.graphic.LinearGradient(0, 0, 1, 0, [
-              { offset: 0, color: '#0047AB' },
-              { offset: 1, color: '#00f2ff' }
-            ]),
-            borderRadius: [0, 4, 4, 0]
-          },
-          label: {
-            show: true,
-            position: 'right',
-            color: '#00f2ff',
-            formatter: '{c}%'
-          }
-        }]
-      });
-      charts.push(chart);
-    }
-
-    if (categoryChartRef.current) {
-      const chart = echarts.init(categoryChartRef.current);
-      categoryChartInstance.current = chart;
-      chart.setOption({
-        radar: {
-          indicator: mockData.categoryStats.map(item => ({
-            name: item.name,
-            max: 100
-          })),
-          center: ['50%', '50%'],
-          radius: '65%',
-          axisName: { color: '#00f2ff' },
-          splitLine: { lineStyle: { color: 'rgba(0, 71, 171, 0.3)' } },
-          splitArea: { areaStyle: { color: ['rgba(0, 71, 171, 0.1)', 'rgba(0, 71, 171, 0.05)'] } }
-        },
-        series: [{
-          type: 'radar',
-          data: [{
-            value: mockData.categoryStats.map(item => item.value),
-            name: '项目综合评估'
-          }],
-          lineStyle: { color: '#00f2ff', width: 2 },
-          itemStyle: { color: '#00f2ff' },
-          areaStyle: {
-            color: new (echarts.graphic as any).RadialGradient(0, 0, 1, [
-              { offset: 0, color: 'rgba(0, 242, 255, 0.5)' },
-              { offset: 1, color: 'rgba(0, 71, 171, 0.2)' }
-            ])
-          }
-        }]
-      });
-      charts.push(chart);
-    }
-
-    if (centralChartRef.current) {
-      const chart = echarts.init(centralChartRef.current);
-      const trendData = Array.from({ length: 12 }, (_, i) => i + 1);
-      const trendValues = [65, 72, 68, 75, 82, 79, 85, 88, 84, 91, 87, 93];
-      chart.setOption({
-        tooltip: { trigger: 'axis' },
-        legend: { data: ['项目完成数', '任务完成率'], textStyle: { color: '#e2e8f0' } },
-        xAxis: {
-          type: 'category',
-          data: trendData.map(m => `${m}月`),
-          axisLabel: { color: '#94a3b8' }
-        },
-        yAxis: [
-          {
-            type: 'value',
-            name: '项目数',
-            axisLabel: { color: '#94a3b8' },
-            splitLine: { lineStyle: { color: 'rgba(255,255,255,0.1)' } }
-          },
-          {
-            type: 'value',
-            name: '完成率',
-            max: 100,
-            axisLabel: { color: '#94a3b8', formatter: '{c}%' },
-            splitLine: { show: false }
-          }
-        ],
-        series: [
-          {
-            name: '项目完成数',
-            type: 'bar',
-            data: trendValues.map(v => Math.floor(v / 3)),
-            itemStyle: {
-              color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-                { offset: 0, color: '#00f2ff' },
-                { offset: 1, color: '#0047AB' }
-              ])
-            }
-          },
-          {
-            name: '任务完成率',
-            type: 'line',
-            yAxisIndex: 1,
-            data: trendValues,
-            smooth: true,
-            lineStyle: { color: '#00f2ff', width: 3 },
-            itemStyle: { color: '#00f2ff' },
-            areaStyle: {
-              color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-                { offset: 0, color: 'rgba(0, 242, 255, 0.3)' },
-                { offset: 1, color: 'rgba(0, 242, 255, 0)' }
-              ])
-            }
-          }
-        ]
-      });
-      charts.push(chart);
-    }
-
-    if (heatmapChartRef.current) {
-      const chart = echarts.init(heatmapChartRef.current);
-      heatmapChartInstance.current = chart;
-      // @ts-ignore - ECharts treemap options
-      chart.setOption({
-        series: [{
-          type: 'treemap',
-          data: mockData.taskHeatmap,
-          itemStyle: {
-            borderColor: '#1e293b',
-            borderWidth: 2,
-            color: new (echarts.graphic as any).LinearGradient(0, 0, 1, 1, [
-              { offset: 0, color: '#0047AB' },
-              { offset: 1, color: '#00f2ff' }
-            ])
-          },
-          label: {
-            color: '#fff',
-            formatter: '{b}\n{c}个'
-          }
-        }]
-      });
-      charts.push(chart);
-    }
-
-    if (gaugeChartRef.current) {
-      const chart = echarts.init(gaugeChartRef.current);
-      // @ts-ignore - ECharts gauge options
-      (chart as any).setOption({
-        series: [{
-          type: 'gauge',
-          startAngle: 180,
-          endAngle: 0,
-          min: 0,
-          max: 100,
-          splitNumber: 5,
-          itemStyle: { color: '#00f2ff' },
-          progress: { show: true, width: 18 },
-          pointer: { show: false },
-          axisLine: { lineStyle: { width: 18, color: [[1, 'rgba(0, 71, 171, 0.3)']] } },
-          axisTick: { show: false },
-          splitLine: { show: false },
-          axisLabel: { show: false },
-          title: { show: false },
-          detail: {
-            offsetCenter: [0, '20%'],
-            fontSize: 24,
-            fontWeight: 'bold',
-            color: '#00f2ff',
-            formatter: '{value}%'
-          },
-          data: [{ value: mockData.weeklyReport }]
-        }]
-      });
-      charts.push(chart);
-    }
-
-    // Resize handler
-    const handleResize = () => {
-      charts.forEach(c => c.resize());
+    if (!isKioskMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') exitKiosk();
     };
-    window.addEventListener('resize', handleResize);
-
+    // 浏览器原生全屏被 Esc 退出时，同步退出 CSS Kiosk 模式
+    const onFullscreenChange = () => {
+      if (!document.fullscreenElement) exitKiosk();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('fullscreenchange', onFullscreenChange);
     return () => {
-      charts.forEach(c => c.dispose());
-      window.removeEventListener('resize', handleResize);
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
     };
-  }, []);
+  }, [isKioskMode, exitKiosk]);
 
   // ============================================================
   // 初始数据加载（仅执行一次）
@@ -1232,6 +1062,74 @@ export default function Dashboard() {
       fetchProjects(1);
     }
   }, [fetchProjectStats, fetchProjects]);
+
+  // ============================================================
+  // 大屏常开自动静默更新
+  // 每 30 分钟拉取线上 index.html，对比入口 JS 的 hash 指纹；
+  // 发版后 hash 变化 → 自动 reload，避免电视长期显示旧版本。
+  // ============================================================
+  useEffect(() => {
+    // 收集构建产物指纹（JS + CSS 都参与比较，避免只改样式时漏检）
+    const collectAssetUrls = (root: Document | HTMLElement): string[] => {
+      const urls: string[] = [];
+      root.querySelectorAll('script[src], link[rel="stylesheet"][href]').forEach(el => {
+        const raw = el.getAttribute('src') || el.getAttribute('href') || '';
+        if (/\/assets\/.+\.(js|css)(\?|$)/.test(raw)) {
+          try {
+            urls.push(new URL(raw, window.location.origin).href);
+          } catch {
+            /* ignore malformed url */
+          }
+        }
+      });
+      return urls;
+    };
+
+    const currentAssets = collectAssetUrls(document);
+
+    // 开发环境（Vite /src/main.tsx）没有 hash 指纹，跳过检测
+    if (currentAssets.length === 0) {
+      console.log('[Dashboard] 未检测到构建产物指纹，跳过自动版本检测（dev 模式）');
+      return;
+    }
+
+    const checkVersion = async () => {
+      try {
+        const resp = await fetch(`/index.html?__v=${Date.now()}`, { cache: 'no-store' });
+        if (!resp.ok) return;
+
+        const html = await resp.text();
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const remoteAssets = collectAssetUrls(doc);
+
+        const hasNewAsset = remoteAssets.some(src => !currentAssets.includes(src));
+        if (hasNewAsset) {
+          console.log('🚀 [Dashboard] 检测到线上版本更新，自动刷新页面', {
+            current: currentAssets,
+            remote: remoteAssets,
+          });
+          window.location.reload();
+        } else {
+          console.log('[Dashboard] 版本检测：已是最新');
+        }
+      } catch (err) {
+        console.warn('[Dashboard] 版本检测失败（不影响大屏运行）:', err);
+      }
+    };
+
+    const timer = setInterval(checkVersion, 30 * 60 * 1000); // 30 分钟
+    const firstCheck = setTimeout(checkVersion, 60 * 1000);   // 启动 1 分钟后先查一次
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') checkVersion();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+
+    return () => {
+      clearInterval(timer);
+      clearTimeout(firstCheck);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, []);
 
   // ============================================================
   // 页面加载时获取在职人数
@@ -1353,32 +1251,6 @@ export default function Dashboard() {
     };
   }, [fetchProjects]);
 
-  // ============================================================
-  // 更新热度图（taskCategories 变更时）
-  // ============================================================
-  useEffect(() => {
-    if (heatmapChartInstance.current && taskCategories.length > 0) {
-      heatmapChartInstance.current.setOption({
-        series: [{
-          type: 'treemap',
-          data: taskCategories,
-          itemStyle: {
-            borderColor: '#1e293b',
-            borderWidth: 2,
-            color: new (echarts.graphic as any).LinearGradient(0, 0, 1, 1, [
-              { offset: 0, color: '#0047AB' },
-              { offset: 1, color: '#00f2ff' }
-            ])
-          },
-          label: {
-            color: '#fff',
-            formatter: '{b}\n{c}个'
-          }
-        }]
-      });
-    }
-  }, [taskCategories]);
-
   // Fetch monthly new tasks
   useEffect(() => {
     fetch('/api/stats/monthly-new-tasks')
@@ -1393,18 +1265,6 @@ export default function Dashboard() {
         }
       })
       .catch(err => console.error('获取本月新增任务数失败:', err));
-  }, []);
-
-  // Fetch task categories
-  useEffect(() => {
-    fetch('/api/stats/task-categories')
-      .then(res => res.json())
-      .then(result => {
-        if (result.success && result.data && result.data.length > 0) {
-          setTaskCategories(result.data);
-        }
-      })
-      .catch(err => console.error('获取任务分类统计失败:', err));
   }, []);
 
   // Fetch user ranking
@@ -1471,7 +1331,7 @@ export default function Dashboard() {
           });
           setKpis(prev => prev.map(kpi => {
             if (kpi.key === 'risk') {
-              return { ...kpi, value: `风险评分：${d.score}（${d.level}）` };
+              return { ...kpi, value: d.score };
             }
             return kpi;
           }));
@@ -1528,7 +1388,7 @@ export default function Dashboard() {
             });
             setKpis(prev => prev.map(kpi => {
               if (kpi.key === 'risk') {
-                return { ...kpi, value: `风险评分：${d.score}（${d.level}）` };
+                return { ...kpi, value: d.score };
               }
               return kpi;
             }));
@@ -1576,6 +1436,10 @@ export default function Dashboard() {
     console.log('[Dashboard] 手动刷新项目列表');
     fetchProjects(projectPageRef.current);
   };
+
+  // 项目表自动滚动：行数超过可视区域时启用（每行 3 秒）
+  const projectAutoScroll = !projectsLoading && projects.length > 5;
+  const rankingList = rankingData.length > 0 ? rankingData : mockData.rankings;
 
   const fetchHighRiskTasks = async () => {
     setHighRiskTasksLoading(true);
@@ -2009,27 +1873,34 @@ export default function Dashboard() {
   }, [meetingStatusTimer]);
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-800 text-slate-200 p-5 overflow-x-hidden">
-      {/* Header */}
-      <header className="flex justify-between items-center pb-5 mb-5 border-b border-cyan-500/20">
-        <div className="flex items-center gap-4">
+    <div
+      className={
+        isKioskMode
+          ? 'screen-surface fixed inset-0 z-[100] h-screen w-screen overflow-hidden bg-gradient-to-br from-slate-950 via-slate-900 to-slate-800 text-slate-200 flex flex-col'
+          : 'screen-surface h-screen w-screen overflow-hidden bg-gradient-to-br from-slate-950 via-slate-900 to-slate-800 text-slate-200 flex flex-col'
+      }
+    >
+      {/* Header（Kiosk 全屏模式下隐藏） */}
+      {!isKioskMode && (
+      <header className="h-16 shrink-0 flex justify-between items-center px-4 md:px-6 border-b border-cyan-500/20">
+        <div className="flex items-center gap-3 min-w-0">
           <img
             src="https://dt-beebot-prod.oss-cn-zhangjiakou.aliyuncs.com/dingtalk_prod_media/20260511/14/22/34/468053ed-51e7-4f77-ab5b-f0c6e1cdd6ee/%E6%A3%AE%E5%AE%87logo-1.jpg"
             alt="森宇集团 Logo"
-            className="h-12 w-auto rounded-lg"
+            className="h-9 w-auto rounded-lg shrink-0"
             onError={(e) => (e.currentTarget.style.display = 'none')}
           />
-          <h1 className="text-3xl font-bold bg-gradient-to-r from-blue-700 to-cyan-400 bg-clip-text text-transparent">
+          <h1 className="text-2xl md:text-3xl font-bold bg-gradient-to-r from-blue-600 via-cyan-400 to-cyan-200 bg-clip-text text-transparent truncate drop-shadow-[0_0_12px_rgba(0,242,255,0.25)]">
             森宇集团·项目作战管控指挥大屏
           </h1>
         </div>
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-2.5 shrink-0">
           {user && (
-            <span className="text-cyan-400 text-sm font-medium">
+            <span className="text-cyan-300 text-base font-medium">
               👤 {user.name}
             </span>
           )}
-          <span className="text-cyan-400 text-lg font-medium tracking-wider drop-shadow-lg">
+          <span className="text-cyan-300 text-lg font-semibold tracking-wider drop-shadow-[0_0_10px_rgba(0,242,255,0.35)]">
             {formatDateTime(currentTime)}
           </span>
           {user && (
@@ -2045,6 +1916,13 @@ export default function Dashboard() {
               👥 在职人数 {employeeCount} 人
             </div>
           )}
+          <button
+            onClick={enterKiosk}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-500/40 text-cyan-300 text-sm hover:bg-cyan-500/10 transition-colors"
+            title="隐藏所有外壳，全屏投屏展示（Esc 退出）"
+          >
+            <Maximize2 size={15} /> 全屏展示
+          </button>
           {user && (
             <>
               <button
@@ -2079,7 +1957,7 @@ export default function Dashboard() {
                     console.error('❌ 退出登录异常:', err.message);
                   }
                 }}
-                className="ml-3 px-3 py-1.5 rounded-lg border border-red-500/30 text-red-400 text-sm hover:bg-red-500/10 transition-colors"
+                className="px-3 py-1.5 rounded-lg border border-red-500/30 text-red-400 text-sm hover:bg-red-500/10 transition-colors"
               >
                 退出登录
               </button>
@@ -2087,176 +1965,71 @@ export default function Dashboard() {
           )}
         </div>
       </header>
+      )}
 
-      {/* Main Grid */}
-      <main className="grid grid-cols-3 gap-5 min-h-[calc(100vh-140px)]">
-        {/* ============================================================ */}
-        {/* Left Panel — 项目全景 */}
-        {/* ============================================================ */}
-        <section className="bg-slate-800/60 border border-blue-900/30 rounded-2xl p-5 backdrop-blur-sm">
-          <h2 className="text-lg font-semibold text-cyan-400 mb-4 flex items-center gap-2">
-            <span className="w-1 h-5 bg-gradient-to-b from-blue-700 to-cyan-400 rounded-sm"></span>
-            项目全景
-          </h2>
+      {/* Kiosk 模式下仅保留悬浮退出按钮 */}
+      {isKioskMode && (
+        <button
+          onClick={exitKiosk}
+          className="fixed top-3 right-3 z-[120] flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900/80 border border-cyan-500/40 text-cyan-300 text-sm backdrop-blur hover:bg-cyan-500/10 transition-colors shadow-lg"
+          title="退出全屏（Esc）"
+        >
+          <Minimize2 size={15} /> 退出全屏
+        </button>
+      )}
 
-          <div ref={revenueChartRef} className="w-full h-72 mb-5"></div>
-          <div ref={progressChartRef} className="w-full h-56 mb-5"></div>
-          <div ref={categoryChartRef} className="w-full h-56"></div>
-
-          {/* ============================================================ */}
-          {/* 任务 A：项目总表（实时同步） */}
-          {/* ============================================================ */}
-          <div className="border-t border-blue-900/30 mt-4 pt-4">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="text-lg font-semibold text-cyan-400 flex items-center gap-2">
-                <span className="w-1 h-5 bg-gradient-to-b from-blue-700 to-cyan-400 rounded-sm"></span>
-                项目总表（实时同步）
-              </h2>
-              <button
-                onClick={handleRefreshProjects}
-                disabled={projectsLoading}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-500/30 text-cyan-400 text-xs hover:bg-cyan-500/10 transition-colors disabled:opacity-50"
-              >
-                <RefreshCw size={14} className={projectsLoading ? 'animate-spin' : ''} />
-                刷新
-              </button>
-            </div>
-
-            {/* 项目表格 */}
-            {projectsLoading ? (
-              <div className="flex items-center justify-center py-12">
-                <Loader2 className="size-6 text-cyan-400 animate-spin" />
-                <span className="ml-2 text-slate-400 text-sm">加载中...</span>
-              </div>
-            ) : projects.length === 0 ? (
-              <div className="text-center py-12 text-slate-500">
-                <Building2 className="size-10 mx-auto mb-2 text-slate-600" />
-                <p className="text-sm">暂无项目数据</p>
-              </div>
-            ) : (
-              <>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="border-b border-blue-900/30 text-slate-400 text-xs">
-                        <th className="text-left py-2 pr-2 font-medium">项目名称</th>
-                        <th className="text-left py-2 px-2 font-medium whitespace-nowrap">服务类别</th>
-                        <th className="text-left py-2 px-2 font-medium whitespace-nowrap">负责人</th>
-                        <th className="text-left py-2 px-2 font-medium">进度</th>
-                        <th className="text-left py-2 px-2 font-medium">状态</th>
-                        <th className="text-center py-2 pl-2 font-medium">操作</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {projects.map((proj) => (
-                        <tr key={proj.id} className="border-b border-slate-700/30 hover:bg-blue-900/10 transition-colors">
-                          <td className="py-2.5 pr-2">
-                            <span className="text-slate-200 truncate block max-w-[140px]" title={proj.projectName || ''}>
-                              {proj.projectName || '-'}
-                            </span>
-                          </td>
-                          <td className="py-2.5 px-2 whitespace-nowrap">
-                            <span className="text-slate-400 text-xs">{proj.serviceCategory || '-'}</span>
-                          </td>
-                          <td className="py-2.5 px-2 whitespace-nowrap">
-                            <span className="text-slate-400 text-xs">{proj.projectLeader || '-'}</span>
-                          </td>
-                          <td className="py-2.5 px-2">
-                            <div className="flex items-center gap-2">
-                              <div className="flex-1 min-w-[50px] bg-slate-600/50 rounded-full h-1.5">
-                                <div
-                                  className="bg-gradient-to-r from-cyan-500 to-blue-600 h-1.5 rounded-full transition-all"
-                                  style={{ width: `${proj.currentProgress ?? 0}%` }}
-                                />
-                              </div>
-                              <span className="text-cyan-400 text-xs w-8 text-right">{proj.currentProgress ?? 0}%</span>
-                            </div>
-                          </td>
-                          <td className="py-2.5 px-2 whitespace-nowrap">
-                            <span className={`px-2 py-0.5 rounded text-xs border ${getStatusColor(proj.projectStatus || '')}`}>
-                              {proj.projectStatus || '-'}
-                            </span>
-                          </td>
-                          <td className="py-2.5 pl-2 text-center">
-                            <button
-                              onClick={() => handleViewProjectDetail(proj)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-cyan-500/30 text-cyan-400 text-xs hover:bg-cyan-500/10 transition-colors"
-                            >
-                              <Eye size={12} />
-                              查看详情
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* 分页 */}
-                <div className="flex items-center justify-between mt-3 pt-2 border-t border-blue-900/20">
-                  <span className="text-xs text-slate-500">
-                    共 {projectPagination.total} 个项目
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => handleProjectPageChange(projectPagination.page - 1)}
-                      disabled={projectPagination.page <= 1}
-                      className="p-1 rounded border border-slate-600/50 text-slate-400 hover:border-cyan-500/50 hover:text-cyan-400 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-                    >
-                      <ChevronLeft size={14} />
-                    </button>
-                    <span className="text-xs text-slate-400">
-                      {projectPagination.page} / {projectPagination.totalPages || 1}
-                    </span>
-                    <button
-                      onClick={() => handleProjectPageChange(projectPagination.page + 1)}
-                      disabled={projectPagination.page >= projectPagination.totalPages}
-                      className="p-1 rounded border border-slate-600/50 text-slate-400 hover:border-cyan-500/50 hover:text-cyan-400 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-                    >
-                      <ChevronRight size={14} />
-                    </button>
-                  </div>
-                </div>
-              </>
-            )}
-          </div>
-        </section>
-
-        {/* ============================================================ */}
-        {/* Center Panel — 核心态势 */}
-        {/* ============================================================ */}
-        <section className="bg-slate-800/60 border border-blue-900/30 rounded-2xl p-5 backdrop-blur-sm">
-          <h2 className="text-lg font-semibold text-cyan-400 mb-4 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="w-1 h-5 bg-gradient-to-b from-blue-700 to-cyan-400 rounded-sm"></span>
+      {/* ════════════════════════════════════════════════════════════ */}
+      {/* Bento Grid 外壳（12 列 / 4 行，整页禁止滚动） */}
+      {/* ════════════════════════════════════════════════════════════ */}
+      {/* 三栏包围式：顶部 KPI/播报 + 左(项目表 3) 中(全景 60% / 效能 40% 共 6) 右(任务表 3) */}
+      <main className="flex-1 min-h-0 overflow-y-auto lg:overflow-hidden p-3 md:p-4 grid grid-cols-12 grid-rows-[auto_auto_minmax(0,0.6fr)_minmax(0,0.4fr)] gap-3">
+        {/* ── 顶部（横向拉满）：核心态势 KPI ── */}
+        <section className={`card-breathe col-span-12 min-h-0 rounded-2xl bg-slate-900/35 border border-cyan-500/10 px-4 py-2.5 backdrop-blur-sm flex items-center gap-4 overflow-hidden lg:mr-1 lg:[transform:skewX(-0.35deg)] ${isKioskMode ? 'pr-32' : ''}`}>
+          <div className="shrink-0 flex flex-col items-start gap-1.5">
+            <h2 className="text-lg font-semibold text-cyan-300 flex items-center gap-2">
+              <span className="w-1.5 h-5 bg-gradient-to-b from-blue-600 to-cyan-300 rounded-sm shadow-[0_0_10px_rgba(0,242,255,0.7)]"></span>
               核心态势
-            </div>
+            </h2>
             <button
               onClick={handleOpenMeetingModal}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium bg-gradient-to-r from-red-600 to-red-500 text-white border border-red-400/30 hover:from-red-500 hover:to-red-400 transition-all duration-300 animate-pulse shadow-lg shadow-red-500/30"
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-sm font-medium bg-gradient-to-r from-red-600 to-red-500 text-white border border-red-400/30 hover:from-red-500 hover:to-red-400 transition-all duration-300 animate-pulse shadow-lg shadow-red-500/30"
             >
-              <Video size={16} />
+              <Video size={14} />
               连线现场
             </button>
-          </h2>
-
-          <div className="grid grid-cols-2 gap-4 mb-5">
-            {kpis.map((kpi) => (
-              <div
-                key={kpi.key}
-                onClick={() => handleKPIClick(kpi.label)}
-                className="bg-gradient-to-br from-blue-900/30 to-cyan-500/10 border border-blue-900/40 rounded-xl p-5 text-center cursor-pointer transition-all duration-300 hover:-translate-y-1 hover:shadow-lg hover:shadow-blue-900/40"
-              >
-                <div className={`font-bold bg-gradient-to-r from-cyan-400 to-blue-700 bg-clip-text text-transparent ${kpi.key === 'risk' ? 'text-xl' : 'text-4xl'}`}>
-                  {kpi.value}
-                </div>
-                <div className="text-sm text-slate-400 mt-2">{kpi.label}</div>
-              </div>
-            ))}
           </div>
 
+          <div className="flex-1 min-w-0 grid grid-cols-2 md:grid-cols-4 gap-2.5">
+            {kpis.map((kpi) => {
+              const style = KPI_STYLES[kpi.key] || KPI_STYLES.ongoing;
+              return (
+                <div
+                  key={kpi.key}
+                  onClick={() => handleKPIClick(kpi.label)}
+                  className="relative min-w-0 overflow-hidden bg-gradient-to-b from-slate-900/55 to-slate-950/15 border border-cyan-500/10 rounded-2xl px-3 py-2 text-center cursor-pointer transition-all duration-300 hover:-translate-y-0.5 hover:border-cyan-400/30"
+                >
+                  {/* 雷达脉冲动效 */}
+                  <div className="absolute left-1/2 top-1.5 -translate-x-1/2 size-16 rounded-full kpi-radar opacity-50 pointer-events-none" />
+                  <div
+                    className={`relative text-4xl font-extrabold leading-none tracking-tight ${style.glow}`}
+                    style={{ color: style.color }}
+                  >
+                    {kpi.value}
+                  </div>
+                  <div className="relative mt-1 text-sm text-slate-300 truncate">
+                    {kpi.label}
+                    {kpi.key === 'risk' && overallRisk?.level ? (
+                      <span className="ml-1 text-xs text-amber-300/80">· {overallRisk.level}</span>
+                    ) : null}
+                  </div>
+                  <KpiSparkline points={KPI_TRENDS[kpi.key] || KPI_TRENDS.ongoing} color={style.color} />
+                </div>
+              );
+            })}
+          </div>
+
+          {/* 风险概览（紧凑 2×2，保持可点击） */}
           {overallRisk && (() => {
-            // 动态计算悬浮窗内容 - 修复数据不一致
             const highRiskProjectsFromProjects = projects.filter(p => {
               const ai = (p as any).ai_analysis_result;
               if (!ai || typeof ai !== 'object') return false;
@@ -2264,7 +2037,6 @@ export default function Dashboard() {
               return level === '高风险' || level === '极高风险';
             });
 
-            // 优先使用 projects 筛选结果，如果为空但 overallRisk 有数据，则显示提示
             const highRiskProjectNames = highRiskProjectsFromProjects.length > 0
               ? highRiskProjectsFromProjects.slice(0, 5).map(p => p.projectName || '未知项目')
               : (overallRisk.highRiskProjects > 0 ? ['有 ' + overallRisk.highRiskProjects + ' 个高风险项目，请点击查看详情'] : []);
@@ -2294,120 +2066,377 @@ export default function Dashboard() {
             const projectBreakdownTooltip = `总项目数：${overallRisk.totalProjects}\n- 进行中：${projectStatusCounts.inProgress}\n- 已结项：${projectStatusCounts.completed}\n- 暂停：${projectStatusCounts.paused}`;
 
             return (
-            <div style={{
-              display: 'grid',
-              gridTemplateColumns: '1fr 1fr',
-              gap: '8px 16px',
-              marginBottom: '16px',
-              padding: '10px 16px',
-              background: 'rgba(0, 242, 255, 0.05)',
-              borderRadius: '10px',
-              border: '1px solid rgba(0, 242, 255, 0.15)',
-            }}>
-              {/* 高风险任务数 */}
-              <div onClick={() => handleRiskClick('task', 'high')} title={highRiskTaskTooltip} style={{ cursor: 'pointer' }}>
-                <span style={{ color: '#f87171', fontSize: '13px', fontWeight: '600' }}>
-                  高风险任务数：{overallRisk.highRiskTasks}
-                </span>
+              <div className="hidden xl:grid shrink-0 grid-cols-2 gap-x-4 gap-y-1 rounded-xl border border-cyan-500/20 bg-cyan-500/5 px-3 py-2">
+                <div onClick={() => handleRiskClick('task', 'high')} title={highRiskTaskTooltip} className="cursor-pointer">
+                  <span className="text-red-400 text-xs font-semibold whitespace-nowrap">高风险任务：{overallRisk.highRiskTasks}</span>
+                </div>
+                <div onClick={() => handleRiskClick('project', 'high')} title={highRiskProjectTooltip} className="cursor-pointer">
+                  <span className="text-red-400 text-xs font-semibold whitespace-nowrap">高风险项目：{overallRisk.highRiskProjects}</span>
+                </div>
+                <div onClick={() => handleRiskClick('task', 'all')} title={taskBreakdownTooltip} className="cursor-pointer">
+                  <span className="text-slate-200 text-xs font-semibold whitespace-nowrap">总任务数：{overallRisk.totalTasks}</span>
+                </div>
+                <div onClick={() => handleRiskClick('project', 'all')} title={projectBreakdownTooltip} className="cursor-pointer">
+                  <span className="text-slate-200 text-xs font-semibold whitespace-nowrap">总项目数：{overallRisk.totalProjects}</span>
+                </div>
               </div>
-              {/* 高风险项目数 */}
-              <div onClick={() => handleRiskClick('project', 'high')} title={highRiskProjectTooltip} style={{ cursor: 'pointer' }}>
-                <span style={{ color: '#f87171', fontSize: '13px', fontWeight: '600' }}>
-                  高风险项目数：{overallRisk.highRiskProjects}
-                </span>
-              </div>
-              {/* 总任务数 */}
-              <div onClick={() => handleRiskClick('task', 'all')} title={taskBreakdownTooltip} style={{ cursor: 'pointer' }}>
-                <span style={{ color: '#e2e8f0', fontSize: '13px', fontWeight: '600' }}>
-                  总任务数：{overallRisk.totalTasks}
-                </span>
-              </div>
-              {/* 总项目数 */}
-              <div onClick={() => handleRiskClick('project', 'all')} title={projectBreakdownTooltip} style={{ cursor: 'pointer' }}>
-                <span style={{ color: '#e2e8f0', fontSize: '13px', fontWeight: '600' }}>
-                  总项目数：{overallRisk.totalProjects}
-                </span>
-              </div>
-            </div>
             );
           })()}
+        </section>
 
-          <div ref={centralChartRef} className="w-full h-96 mb-5"></div>
-
-          {/* Risk Alert Bar */}
-          <div className="bg-red-900/10 border border-red-500/30 rounded-xl p-4 overflow-hidden">
-            <div className="text-red-400 text-sm mb-3 flex items-center gap-2">
-              <span>⚠️</span> 实时风险预警
+        {/* ── 顶部（横向拉满）：实时风险滚动播报 ── */}
+        <section className="col-span-12 min-h-0 rounded-xl bg-red-950/20 border border-red-500/15 px-4 py-1.5 flex items-center gap-3 overflow-hidden lg:ml-2">
+          <span className="shrink-0 text-red-400 text-sm font-semibold flex items-center gap-1.5">
+            <span className="animate-pulse">⚠️</span> 实时风险预警
+          </span>
+          <div className="flex-1 min-w-0 overflow-hidden">
+            <div className="flex animate-scroll-left">
+              {riskAlerts.length > 0 ? [...riskAlerts, ...riskAlerts].map((alert, idx) => (
+                <div
+                  key={idx}
+                  onClick={() => handleAlertClick(alert)}
+                  className="flex-shrink-0 bg-red-900/20 rounded-lg px-3 py-1 mr-3 text-sm text-red-300 whitespace-nowrap cursor-pointer hover:bg-red-900/40 transition-colors"
+                  title={`点击查看${alert.type === 'task' ? '任务' : '项目'}详情: ${alert.name}`}
+                >
+                  <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-700/50 text-slate-400 mr-1.5">
+                    [{alert.type === 'task' ? '任务' : '项目'}]
+                  </span>
+                  {alert.level === 'high' ? '🔴' : '🟡'} {alert.name} - {alert.issue}
+                </div>
+              )) : (
+                <div className="flex-shrink-0 text-slate-400 px-4 py-1 text-sm">暂无风险预警</div>
+              )}
             </div>
-            <div className="overflow-hidden">
-              <div className="flex animate-scroll-left">
-                {riskAlerts.length > 0 ? [...riskAlerts, ...riskAlerts].map((alert, idx) => (
+          </div>
+        </section>
+
+        {/* ── 中部核心区：核心运营指标（CEO 驾驶舱） ── */}
+        <section className="card-breathe card-breathe-delayed col-span-12 lg:col-span-6 lg:col-start-4 lg:row-start-3 min-h-0 rounded-2xl bg-slate-900/30 border border-cyan-500/10 p-3 backdrop-blur-sm flex flex-col overflow-hidden lg:-mt-0.5 lg:[transform:skewX(0.3deg)]">
+          <h2 className="shrink-0 text-lg font-semibold text-cyan-300 mb-2 flex items-center gap-2 min-w-0">
+            <span className="w-1.5 h-5 bg-gradient-to-b from-blue-600 to-cyan-300 rounded-sm shadow-[0_0_10px_rgba(0,242,255,0.7)] shrink-0"></span>
+            <span className="truncate">核心运营指标</span>
+            <span className="text-xs font-normal text-cyan-500/70 whitespace-nowrap">CEO 驾驶舱</span>
+            <span className="ml-auto inline-flex items-center gap-1 text-[11px] font-normal text-emerald-400/80 whitespace-nowrap">
+              <span className="size-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              实时
+            </span>
+            {ceoMetrics.isMock && (
+              <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/20 whitespace-nowrap">
+                演示数据
+              </span>
+            )}
+          </h2>
+
+          <div className="flex-1 min-h-0 grid grid-cols-2 grid-rows-2 gap-2.5">
+            {/* ① 整体资金盘（利润） */}
+            <div className="relative overflow-hidden rounded-2xl border border-emerald-500/20 bg-gradient-to-br from-emerald-900/25 via-slate-900/40 to-slate-950/20 p-3 flex flex-col justify-between">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-emerald-300/80 truncate">整体资金盘 · 预估利润</span>
+                <TrendingUp size={16} className="text-emerald-400 shrink-0" />
+              </div>
+              <div>
+                <div className="text-4xl xl:text-5xl font-extrabold leading-none text-emerald-300 glow-emerald truncate">
+                  ¥{formatWan(ceoMetrics.profitAmount)}
+                </div>
+                <div className="mt-1 text-xs text-slate-400">
+                  利润率 <span className="text-sm font-bold text-emerald-300">{ceoMetrics.profitRate.toFixed(1)}%</span>
+                </div>
+              </div>
+              <div>
+                <div className="h-2 rounded-full bg-slate-700/60 overflow-hidden">
                   <div
-                    key={idx}
-                    onClick={() => handleAlertClick(alert)}
-                    className="flex-shrink-0 bg-red-900/20 rounded-lg px-4 py-2 mr-3 text-sm text-red-300 whitespace-nowrap cursor-pointer hover:bg-red-900/40 transition-colors"
-                    title={`点击查看${alert.type === 'task' ? '任务' : '项目'}详情: ${alert.name}`}
-                  >
-                    <span className="text-xs px-1.5 py-0.5 rounded bg-slate-700/50 text-slate-400 mr-1.5">
-                      [{alert.type === 'task' ? '任务' : '项目'}]
-                    </span>
-                    {alert.level === 'high' ? '🔴' : '🟡'} {alert.name} - {alert.issue}
-                  </div>
-                )) : (
-                  <div className="flex-shrink-0 text-slate-400 px-4 py-2">暂无风险预警</div>
-                )}
+                    className="h-2 rounded-full bg-gradient-to-r from-emerald-500 via-cyan-400 to-blue-500 shadow-[0_0_12px_rgba(52,211,153,0.5)]"
+                    style={{ width: `${Math.min(100, Math.max(0, ceoMetrics.profitRate))}%` }}
+                  />
+                </div>
+                <div className="mt-1 flex justify-between gap-2 text-[10px] text-slate-500">
+                  <span className="truncate">合同 {formatWan(ceoMetrics.contractAmount)}</span>
+                  <span className="truncate">成本 {formatWan(ceoMetrics.targetCost)}</span>
+                </div>
+              </div>
+            </div>
+
+            {/* ② 全盘项目健康度（加权进度） */}
+            <div className="relative overflow-hidden rounded-2xl border border-cyan-500/20 bg-gradient-to-br from-cyan-900/25 via-slate-900/40 to-slate-950/20 p-3 flex flex-col justify-between">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-cyan-300/80 truncate">全盘项目健康度 · 加权进度</span>
+                <Activity size={16} className="text-cyan-400 shrink-0" />
+              </div>
+              <div>
+                <div className="text-4xl xl:text-5xl font-extrabold leading-none text-cyan-300 glow-cyan">
+                  {ceoMetrics.avgProgress.toFixed(1)}%
+                </div>
+                <div className="mt-1 text-xs text-slate-400">按合同金额加权平均</div>
+              </div>
+              <div>
+                <div className="h-2 rounded-full bg-slate-700/60 overflow-hidden">
+                  <div
+                    className="h-2 rounded-full bg-gradient-to-r from-cyan-400 to-blue-600 shadow-[0_0_12px_rgba(0,242,255,0.5)]"
+                    style={{ width: `${Math.min(100, Math.max(0, ceoMetrics.avgProgress))}%` }}
+                  />
+                </div>
+                <div className="mt-1 flex items-center justify-between text-[11px]">
+                  <span className="text-emerald-300">● 正常 {ceoMetrics.healthyProjects}</span>
+                  <span className="text-red-300">● 延期 {ceoMetrics.delayedProjects}</span>
+                </div>
+              </div>
+            </div>
+
+            {/* ③ 资金回笼率（现金流） */}
+            <div className="relative overflow-hidden rounded-2xl border border-amber-500/20 bg-gradient-to-br from-amber-900/20 via-slate-900/40 to-slate-950/20 p-3 flex flex-col justify-between">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-amber-300/80 truncate">资金回笼率 · 现金流</span>
+                <Wallet size={16} className="text-amber-400 shrink-0" />
+              </div>
+              <div>
+                <div className="text-4xl xl:text-5xl font-extrabold leading-none text-amber-300 glow-amber">
+                  {ceoMetrics.collectionRate.toFixed(1)}%
+                </div>
+                <div className="mt-1 text-xs text-slate-400">
+                  已回款 <span className="text-amber-300 font-semibold">¥{formatWan(ceoMetrics.receivedAmount)}</span>
+                </div>
+              </div>
+              <div>
+                <div className="h-2 rounded-full bg-slate-700/60 overflow-hidden">
+                  <div
+                    className="h-2 rounded-full bg-gradient-to-r from-amber-400 to-orange-500 shadow-[0_0_12px_rgba(251,191,36,0.5)]"
+                    style={{ width: `${Math.min(100, Math.max(0, ceoMetrics.collectionRate))}%` }}
+                  />
+                </div>
+                <div className="mt-1 flex justify-between gap-2 text-[10px] text-slate-500">
+                  <span className="truncate">应收 ¥{formatWan(ceoMetrics.receivableAmount)}</span>
+                  <span className="truncate text-red-300/80">未回 ¥{formatWan(ceoMetrics.unreceivedAmount)}</span>
+                </div>
+              </div>
+            </div>
+
+            {/* ④ 核心风险播报（大字号融合顶部预警） */}
+            <div className="relative overflow-hidden rounded-2xl border border-red-500/25 bg-gradient-to-br from-red-950/45 via-slate-900/40 to-slate-950/20 p-3 flex flex-col">
+              <div className="flex items-center justify-between gap-2 shrink-0">
+                <span className="text-xs text-red-300/80 truncate">核心风险播报</span>
+                <ShieldAlert size={16} className="text-red-400 shrink-0" />
+              </div>
+
+              <div className="shrink-0 mt-1 flex items-end gap-5">
+                <div className="flex items-baseline gap-1">
+                  <span className="text-4xl xl:text-5xl font-extrabold leading-none text-red-400 glow-amber">
+                    {overallRisk?.highRiskProjects ?? 0}
+                  </span>
+                  <span className="text-[11px] text-red-300/70">高风险项目</span>
+                </div>
+                <div className="flex items-baseline gap-1">
+                  <span className="text-2xl xl:text-3xl font-bold leading-none text-amber-300">
+                    {overallRisk?.highRiskTasks ?? 0}
+                  </span>
+                  <span className="text-[11px] text-amber-300/60">高风险任务</span>
+                </div>
+              </div>
+
+              <div className="flex-1 min-h-0 mt-2 overflow-hidden scroll-fade-y">
+                <div className="flex animate-scroll-left">
+                  {riskAlerts.length > 0 ? [...riskAlerts, ...riskAlerts].map((alert, idx) => (
+                    <div
+                      key={idx}
+                      onClick={() => handleAlertClick(alert)}
+                      className="flex-shrink-0 mr-4 text-base text-red-300/90 whitespace-nowrap cursor-pointer hover:text-red-200 transition-colors"
+                      title={`点击查看${alert.type === 'task' ? '任务' : '项目'}详情: ${alert.name}`}
+                    >
+                      <span className="text-[11px] px-1.5 py-0.5 rounded bg-red-500/15 text-red-300/70 mr-1.5">
+                        {alert.type === 'task' ? '任务' : '项目'}
+                      </span>
+                      {alert.level === 'high' ? '🔴' : '🟡'} {alert.name} · {alert.issue}
+                    </div>
+                  )) : (
+                    <div className="flex-shrink-0 text-base text-slate-500">暂无风险预警</div>
+                  )}
+                </div>
               </div>
             </div>
           </div>
         </section>
 
-        {/* ============================================================ */}
-        {/* Right Panel — 任务效能 */}
-        {/* ============================================================ */}
-        <section className="bg-slate-800/60 border border-blue-900/30 rounded-2xl p-5 backdrop-blur-sm">
-          <h2 className="text-lg font-semibold text-cyan-400 mb-4 flex items-center justify-between gap-2">
+        {/* ── 侧边：任务效能 ── */}
+        <section className="col-span-12 lg:col-span-6 lg:col-start-4 lg:row-start-4 min-h-0 rounded-2xl bg-slate-900/30 border border-cyan-500/10 p-3 backdrop-blur-sm flex flex-col overflow-hidden lg:mt-0.5 lg:[transform:skewX(-0.25deg)]">
+          <h2 className="shrink-0 text-lg font-semibold text-cyan-300 mb-2 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <span className="w-1 h-5 bg-gradient-to-b from-blue-700 to-cyan-400 rounded-sm"></span>
+              <span className="w-1.5 h-5 bg-gradient-to-b from-blue-600 to-cyan-300 rounded-sm shadow-[0_0_10px_rgba(0,242,255,0.7)]"></span>
               任务效能
             </div>
             <select
               value={rankingOrganization}
               onChange={(e) => setRankingOrganization(e.target.value as '森宇' | '风控中心')}
-              className="bg-slate-700 border border-cyan-500/30 text-cyan-300 text-xs rounded-lg px-3 py-1.5 focus:outline-none focus:border-cyan-400 transition-colors"
+              className="bg-slate-800/80 border border-cyan-500/20 text-cyan-300 text-sm rounded-lg px-2.5 py-1 focus:outline-none focus:border-cyan-400 transition-colors"
             >
               <option value="森宇">森宇</option>
               <option value="风控中心">风控中心</option>
             </select>
           </h2>
 
-          <div ref={heatmapChartRef} className="w-full h-56 mb-5"></div>
+          <div className="flex-1 min-h-0 rounded-xl bg-slate-950/20 border border-cyan-500/5 p-2 flex flex-col overflow-hidden">
+            <div className="shrink-0 flex items-center justify-between text-[11px] text-slate-500 mb-2">
+              <span className="text-cyan-400/80">个人效能排行榜 TOP {rankingList.length}</span>
+              <span>每 3 秒滚动 · 悬停暂停</span>
+            </div>
 
-          <div className="mb-5">
-            <h3 className="text-base text-cyan-400 mb-3">个人效能排行榜 TOP 5</h3>
-            <ul className="space-y-2">
-              {(rankingData.length > 0 ? rankingData : mockData.rankings).map((item, index) => (
-                <li
-                  key={item.name}
-                  onClick={() => handleKPIClick(item.name)}
-                  className="flex items-center bg-blue-900/20 rounded-lg p-3 cursor-pointer transition-all duration-300 hover:bg-blue-900/40 hover:translate-x-1"
-                >
-                  <div className={`w-7 h-7 rounded-full flex items-center justify-center font-bold text-sm mr-3 ${getRankingNumClass(index)}`}>
-                    {index + 1}
-                  </div>
-                  <div className="flex-1">
-                    <div className="text-sm font-medium text-slate-200">{item.name}</div>
-                    <div className="text-xs text-cyan-400 mt-1">
-                      效能分：{item.score} | 完成任务：{item.completed}个
+            {/* 无缝自动向上滚动，悬停暂停 */}
+            <div className="flex-1 min-h-0 overflow-hidden scroll-fade-y">
+              <div
+                className="auto-scroll-rows"
+                style={{ animationDuration: `${Math.max(rankingList.length, 1) * 3}s` }}
+              >
+                {[...rankingList, ...rankingList].map((item, index) => {
+                  const rank = (index % rankingList.length) + 1;
+                  return (
+                    <div
+                      key={`${item.name}-${index}`}
+                      onClick={() => handleKPIClick(item.name)}
+                      className="mb-2 flex h-14 items-center bg-cyan-500/5 rounded-xl px-3 cursor-pointer transition-colors hover:bg-cyan-500/10"
+                    >
+                      <div className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-sm mr-3 shrink-0 ${getRankingNumClass(rank - 1)}`}>
+                        {rank}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="text-base font-semibold text-slate-200 truncate">{item.name}</div>
+                        <div className="text-xs text-cyan-400/90 mt-0.5 truncate">
+                          效能分 {item.score} · 完成任务 {item.completed} 个
+                        </div>
+                      </div>
+                      <div className="ml-2 h-8 w-1.5 rounded-full bg-gradient-to-b from-cyan-400 to-blue-600 shadow-[0_0_10px_rgba(0,242,255,0.6)]" />
                     </div>
-                  </div>
-                </li>
-              ))}
-            </ul>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* ── 底部：项目总表（表格内部滚动，不撑破外层） ── */}
+        <section className="col-span-12 lg:col-span-3 lg:col-start-1 lg:row-start-3 lg:row-span-2 min-h-0 rounded-2xl bg-slate-900/30 border border-cyan-500/10 p-3 backdrop-blur-sm flex flex-col overflow-hidden lg:[transform:skewX(0.2deg)]">
+          <div className="shrink-0 flex items-center justify-between mb-2 gap-2">
+            <h2 className="text-lg font-semibold text-cyan-300 flex items-center gap-2 min-w-0">
+              <span className="w-1.5 h-5 bg-gradient-to-b from-blue-600 to-cyan-300 rounded-sm shadow-[0_0_10px_rgba(0,242,255,0.7)] shrink-0"></span>
+              <span className="truncate">项目总表</span>
+            </h2>
+            <button
+              onClick={handleRefreshProjects}
+              disabled={projectsLoading}
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-cyan-500/30 text-cyan-400 text-xs hover:bg-cyan-500/10 transition-colors disabled:opacity-50"
+            >
+              <RefreshCw size={13} className={projectsLoading ? 'animate-spin' : ''} />
+              刷新
+            </button>
           </div>
 
-          <div ref={gaugeChartRef} className="w-full h-56"></div>
-          {/* 新增任务列表 */}
-          <TaskList onTaskClick={handleTaskListTaskClick} />
+          {projectsLoading ? (
+            <div className="flex-1 min-h-0 flex items-center justify-center">
+              <Loader2 className="size-6 text-cyan-400 animate-spin" />
+              <span className="ml-2 text-slate-400 text-sm">加载中...</span>
+            </div>
+          ) : projects.length === 0 ? (
+            <div className="flex-1 min-h-0 flex flex-col items-center justify-center text-slate-500">
+              {projectsError || projectPagination.total > 0 ? (
+                <>
+                  <AlertTriangle className="size-8 mb-2 text-amber-500" />
+                  <p className="text-sm text-amber-400/90 px-4 text-center">
+                    {projectsError || `接口返回共 ${projectPagination.total} 个项目，但明细为空`}
+                  </p>
+                  <button
+                    onClick={() => fetchProjects(1)}
+                    className="mt-3 px-3 py-1 rounded-lg border border-cyan-500/30 text-cyan-400 text-xs hover:bg-cyan-500/10"
+                  >
+                    重新加载
+                  </button>
+                </>
+              ) : (
+                <>
+                  <Building2 className="size-8 mb-2 text-slate-600" />
+                  <p className="text-sm">暂无项目数据</p>
+                </>
+              )}
+            </div>
+          ) : (
+            <>
+              <div className={`flex-1 min-h-0 ${projectAutoScroll ? 'overflow-hidden' : 'overflow-auto'}`}>
+                {/* 窄栏适配：仅保留 项目名称 / 负责人 / 进度，行点击查看详情 */}
+                <table className="w-full table-fixed text-sm">
+                  <thead className="sticky top-0 z-10 bg-slate-950/85 backdrop-blur">
+                    <tr className="border-b border-cyan-500/10 text-slate-400 text-xs">
+                      <th className="text-left py-2 pr-2 font-medium w-[46%]">项目名称</th>
+                      <th className="text-left py-2 px-2 font-medium w-[24%] whitespace-nowrap">负责人</th>
+                      <th className="text-left py-2 pl-2 font-medium w-[30%]">进度</th>
+                    </tr>
+                  </thead>
+                  <tbody
+                    className={projectAutoScroll ? 'auto-scroll-rows' : ''}
+                    style={projectAutoScroll ? { animationDuration: `${projects.length * 3}s` } : undefined}
+                  >
+                    {(projectAutoScroll ? [...projects, ...projects] : projects).map((proj, rowIdx) => (
+                      <tr
+                        key={`${proj.id}-${rowIdx}`}
+                        onClick={() => handleViewProjectDetail(proj)}
+                        className="border-b border-slate-700/20 hover:bg-cyan-500/5 transition-colors cursor-pointer"
+                      >
+                        <td className="py-2 pr-2">
+                          <span className="block truncate text-slate-200" title={proj.projectName || ''}>
+                            {proj.projectName || '-'}
+                          </span>
+                        </td>
+                        <td className="py-2 px-2">
+                          <span className="block truncate text-slate-400 text-xs" title={proj.projectLeader || ''}>
+                            {proj.projectLeader || '-'}
+                          </span>
+                        </td>
+                        <td className="py-2 pl-2">
+                          <div className="flex items-center gap-1.5">
+                            <div className="flex-1 min-w-0 bg-slate-600/50 rounded-full h-1.5">
+                              <div
+                                className="bg-gradient-to-r from-cyan-500 to-blue-600 h-1.5 rounded-full transition-all shadow-[0_0_8px_rgba(0,242,255,0.5)]"
+                                style={{ width: `${proj.currentProgress ?? 0}%` }}
+                              />
+                            </div>
+                            <span className="text-cyan-400 text-xs w-8 text-right shrink-0">{proj.currentProgress ?? 0}%</span>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* 分页 */}
+              <div className="shrink-0 flex items-center justify-between mt-2 pt-2 border-t border-blue-900/20">
+                <span className="text-sm text-slate-500">
+                  共 {projectPagination.total} 个项目
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => handleProjectPageChange(projectPagination.page - 1)}
+                    disabled={projectPagination.page <= 1}
+                    className="p-1 rounded border border-slate-600/50 text-slate-400 hover:border-cyan-500/50 hover:text-cyan-400 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+                  >
+                    <ChevronLeft size={16} />
+                  </button>
+                  <span className="text-sm text-slate-400">
+                    {projectPagination.page} / {projectPagination.totalPages || 1}
+                  </span>
+                  <button
+                    onClick={() => handleProjectPageChange(projectPagination.page + 1)}
+                    disabled={projectPagination.page >= projectPagination.totalPages}
+                    className="p-1 rounded border border-slate-600/50 text-slate-400 hover:border-cyan-500/50 hover:text-cyan-400 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+                  >
+                    <ChevronRight size={16} />
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+        </section>
+
+        {/* ── 底部：任务总表（内部滚动） ── */}
+        <section className="col-span-12 lg:col-span-3 lg:col-start-10 lg:row-start-3 lg:row-span-2 min-h-0 overflow-hidden lg:[transform:skewX(-0.2deg)]">
+          <div className="h-full overflow-hidden">
+            <TaskList onTaskClick={handleTaskListTaskClick} reserveRightSpace={!isKioskMode} />
+          </div>
         </section>
       </main>
 
@@ -3355,7 +3384,8 @@ export default function Dashboard() {
       {/* AI 智能问答助手 —— 悬浮球 + 聊天面板 */}
       {/* ============================================================ */}
 
-      {/* Floating Ball */}
+      {/* Floating Ball（Kiosk 投屏模式下隐藏，避免遮挡大屏） */}
+      {!isKioskMode && (
       <button
         onClick={() => setChatOpen(true)}
         className={`fixed bottom-8 right-8 z-[9999] w-14 h-14 rounded-full bg-gradient-to-br from-cyan-500 to-blue-700 shadow-lg shadow-blue-500/40 flex items-center justify-center transition-all duration-300 hover:scale-110 hover:shadow-blue-500/60 group ${
@@ -3367,6 +3397,7 @@ export default function Dashboard() {
         <Bot className="size-7 text-white relative z-10" />
         <span className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-emerald-400 border-2 border-slate-900 animate-pulse" />
       </button>
+      )}
 
       {/* Chat Panel */}
       {chatOpen && (

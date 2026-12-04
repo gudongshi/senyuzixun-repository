@@ -20,7 +20,7 @@ test.describe('森宇集团 — 合同台账 E2E 测试', () => {
   });
 
   test('菜单进入合同台账 → 列表页渲染正常', async ({ page }) => {
-    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'networkidle' });
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
 
     // 点击侧边栏"📑 合同台账"按钮
@@ -43,7 +43,7 @@ test.describe('森宇集团 — 合同台账 E2E 测试', () => {
   });
 
   test('列表页分页功能正常 — 实际翻到第 2 页并验证数据变化', async ({ page }) => {
-    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'networkidle' });
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
     await page.getByRole('button', { name: '📑 合同台账' }).click();
     await page.waitForTimeout(2000);
@@ -65,14 +65,12 @@ test.describe('森宇集团 — 合同台账 E2E 测试', () => {
     if (nextBtnCount > 0 && await paginationNextBtn.first().isEnabled({ timeout: 2000 }).catch(() => false)) {
       // 点击下一页
       await paginationNextBtn.first().click();
-      await page.waitForTimeout(1500);
 
-      // 获取第 2 页第一条数据
-      const firstRowCodePage2 = await page.locator('table tbody tr').first().locator('td').first().textContent();
+      // 等待第 2 页数据真正渲染（自动重试，避免接口稍慢时读到旧行）
+      const page2FirstCell = page.locator('table tbody tr').first().locator('td').first();
+      await expect(page2FirstCell).not.toHaveText(firstRowCodePage1 || '', { timeout: 15000 });
+      const firstRowCodePage2 = await page2FirstCell.textContent();
       console.log(`📄 第 2 页第一条合同编号: ${firstRowCodePage2}`);
-
-      // 断言两页数据不同
-      expect(firstRowCodePage2).not.toBe(firstRowCodePage1);
       console.log('✅ 翻页后数据已变化，分页功能正常');
     } else {
       console.log('⚠️ 只有一页数据（total ≤ 10），无法测试翻页，但分页控件状态正确');
@@ -88,7 +86,7 @@ test.describe('森宇集团 — 合同台账 E2E 测试', () => {
   });
 
   test('年份筛选 + 关键词搜索功能正常', async ({ page }) => {
-    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'networkidle' });
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
     await page.getByRole('button', { name: '📑 合同台账' }).click();
     await page.waitForTimeout(2000);
@@ -115,7 +113,7 @@ test.describe('森宇集团 — 合同台账 E2E 测试', () => {
   });
 
   test('进入合同详情 → 4 个 Tab 切换 + 子表数据展示', async ({ page }) => {
-    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'networkidle' });
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
     await page.getByRole('button', { name: '📑 合同台账' }).click();
     await page.waitForTimeout(2500);
@@ -157,7 +155,7 @@ test.describe('森宇集团 — 合同台账 E2E 测试', () => {
   });
 
   test('"以此合同新建项目" → 预填合同 → 保存成功', async ({ page }) => {
-    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'networkidle' });
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
     await page.getByRole('button', { name: '📑 合同台账' }).click();
     await page.waitForTimeout(2500);
