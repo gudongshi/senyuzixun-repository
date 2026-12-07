@@ -831,6 +831,89 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     console.log('✅ 冒烟测试通过：周报提交成功后项目列表自动刷新');
   });
 
+  test('月报表单 → 成本与税金字段可填写并提交', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    let postedReport: any = null;
+
+    await page.route(/\/api\/projects\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [{
+            id: 501,
+            projectName: '月报成本测试项目',
+            contractNumber: 'HT-COST-001',
+            serviceCategory: '项目管理',
+            businessType: '项目管理',
+            projectStatus: '进行中',
+            projectLeader: '张三',
+            currentProgress: 30,
+            taskCount: 0,
+          }],
+          pagination: { page: 1, limit: 15, total: 1, totalPages: 1 },
+        }),
+      })
+    );
+
+    await page.route(/\/api\/weekly-reports(?:\?.*)?$/, (route) => {
+      if (route.request().method() === 'POST') {
+        postedReport = route.request().postDataJSON();
+        return route.fulfill({
+          status: 201,
+          contentType: 'application/json',
+          body: JSON.stringify({ success: true, data: { id: 5101, ...postedReport } }),
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [],
+          pagination: { page: 1, limit: 20, total: 0, totalPages: 0 },
+        }),
+      });
+    });
+
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+
+    await page.locator('#weekly-report-manager button[data-expand-toggle]').click();
+    await page.locator('#weekly-report-manager select').first().selectOption('501');
+    await page.getByRole('button', { name: '新建周报' }).click();
+
+    // 切换为月报
+    await page.locator('input[type="radio"][value="monthly"]').check();
+    await expect(
+      page.getByText('若本月确实无成本发生，请填 0；但无成本的月份系统不会计算真实利润率。')
+    ).toBeVisible();
+    await page.getByPlaceholder('请描述本周完成的主要工作').fill('月报成本字段测试');
+
+    await page.getByPlaceholder('请输入本月直接成本').fill('1000');
+    await page.getByPlaceholder('请输入本月部门管理成本').fill('200');
+    await page.getByPlaceholder('请输入本月公司分摊成本').fill('100');
+    await page.getByPlaceholder('请输入本月外部委托付款').fill('50');
+    await page.getByPlaceholder('请输入本月税金').fill('30');
+
+    await page.screenshot({ path: 'test-results/smoke-monthly-cost-fields.png' });
+    await page.locator('button[type="submit"]').filter({ hasText: '提交周报' }).click();
+
+    await expect.poll(() => postedReport).not.toBeNull();
+    expect(postedReport.reportType).toBe('monthly');
+    expect(Number(postedReport.monthlyDirectCost)).toBe(1000);
+    expect(Number(postedReport.monthlyDeptCost)).toBe(200);
+    expect(Number(postedReport.monthlyCompanyCost)).toBe(100);
+    expect(Number(postedReport.monthlyExternalPayment)).toBe(50);
+    expect(Number(postedReport.monthlyTax)).toBe(30);
+
+    console.log('✅ 冒烟测试通过：月报表单成本与税金字段已提交');
+  });
+
   test('工作台项目编辑 → 投标信息折叠面板保存到 bidding_info', async ({ page }) => {
     await page.context().addCookies([
       { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
@@ -1280,6 +1363,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
             analyzedProjectCount: 1,
             grossProfitRate: 18.5,
             grossProfitAmount: 185000,
+            analysisWarnings: ['成本未录入，无法计算真实利润率'],
+            analysisWarningProjectCount: 2,
           },
         }),
       })
@@ -1330,6 +1415,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
 
     await expect(page.getByText('18.5%')).toBeVisible({ timeout: 15000 });
     await expect(page.getByText('演示数据')).toHaveCount(0);
+    await expect(page.getByText('成本未录入，无法计算真实利润率')).toBeVisible();
+    await expect(page.getByText('涉及 2 个项目')).toBeVisible();
 
     await page.screenshot({ path: 'test-results/smoke-dashboard-analysis-profit.png' });
     console.log('✅ 冒烟测试通过：CEO 驾驶舱使用 project_analysis_data 毛利润率');

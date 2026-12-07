@@ -2882,7 +2882,12 @@ async function recalculateProjectAnalysis(projectId, projectOverride = null) {
   const costTargetRatio = safePercent(totals.actualCost, targetCost);
   const costValueRatio = safePercent(totals.actualCost, totals.output);
   const paymentCostRatio = safePercent(totals.received, totals.actualCost);
-  const grossProfitRate = safePercent(totals.output - totals.actualCost, totals.output);
+
+  // 有产值但成本未录入时，不能按 0 成本算出 100% 毛利润率
+  const costNotEntered = totals.output > 0 && totals.actualCost === 0;
+  const grossProfitRate = costNotEntered
+    ? null
+    : safePercent(totals.output - totals.actualCost, totals.output);
 
   const valueVariance =
     valueCompletionRatio === null ? null : round2(valueCompletionRatio - plannedProgress);
@@ -2919,6 +2924,7 @@ async function recalculateProjectAnalysis(projectId, projectOverride = null) {
       plannedProgress,
       actualProgress,
       totals,
+      ...(costNotEntered ? { warning: '成本未录入，无法计算真实利润率' } : {}),
     },
   };
 
@@ -4161,6 +4167,11 @@ const FINANCIAL_FIELDS = [
   'monthlyTax', 'cumulativeTax',
 ];
 
+// 周报表单允许填报人维护“本月成本/税金”；累计财务字段仍只允许财务批量接口更新
+const REPORT_FORM_READONLY_FINANCIAL_FIELDS = [
+  'cumulativeDirectCost', 'cumulativeDeptCost', 'cumulativeCompanyCost', 'cumulativeTax',
+];
+
 // 周报请求 → 数据库记录
 function mapWeeklyReportToDb(body) {
   const record = {};
@@ -4429,10 +4440,10 @@ app.put('/api/weekly-reports/:id', authMiddleware, async (req, res) => {
       return res.status(403).json({ success: false, error: '仅允许填报人修改' });
     }
 
-    // 过滤掉财务字段
+    // 仅过滤累计财务字段；本月成本/税金允许周报表单填报人修改
     const safeBody = {};
     for (const [key, value] of Object.entries(req.body)) {
-      if (!FINANCIAL_FIELDS.includes(key)) {
+      if (!REPORT_FORM_READONLY_FINANCIAL_FIELDS.includes(key)) {
         safeBody[key] = value;
       }
     }
@@ -4744,7 +4755,7 @@ app.get('/api/stats/projects-overview', async (req, res) => {
     // 同一天若有多条，用 id 倒序取最后写入的一条。
     const { data: analysisRows, error: analysisError } = await supabase
       .from('project_analysis_data')
-      .select('id, project_id, analysis_date, analysis_type, gross_profit_rate')
+      .select('id, project_id, analysis_date, analysis_type, gross_profit_rate, status_indicators')
       .eq('analysis_type', PROJECT_ANALYSIS_TYPE)
       .order('analysis_date', { ascending: false })
       .order('id', { ascending: false });
@@ -4785,6 +4796,26 @@ app.get('/api/stats/projects-overview', async (req, res) => {
       ? Math.round((profitWeightedSum / 100) * 100) / 100
       : 0;
 
+    // 汇总项目分析快照里的 warning（例如“成本未录入，无法计算真实利润率”）
+    const warningSet = new Set();
+    let analysisWarningProjectCount = 0;
+    for (const project of list) {
+      const analysis = latestAnalysisMap.get(project.id);
+      let indicators = analysis?.status_indicators;
+      if (typeof indicators === 'string') {
+        try {
+          indicators = JSON.parse(indicators);
+        } catch {
+          indicators = null;
+        }
+      }
+      const warning = indicators?.warning;
+      if (typeof warning === 'string' && warning.trim()) {
+        warningSet.add(warning.trim());
+        analysisWarningProjectCount++;
+      }
+    }
+
     const avgProgress = progressCount > 0
       ? Math.round((progressSum / progressCount) * 10) / 10
       : 0;
@@ -4808,6 +4839,8 @@ app.get('/api/stats/projects-overview', async (req, res) => {
       analyzedProjectCount,
       grossProfitRate,
       grossProfitAmount,
+      analysisWarnings: [...warningSet],
+      analysisWarningProjectCount,
     };
 
     console.log(`✅ 项目总览KPI: 总数=${total}, 进行中=${inProgress}, 已结项=${completed}, 暂停=${paused}, 规划中=${planning}, 合同总金额=${totalContractAmount}, 平均进度=${avgProgress}%, 分析项目=${analyzedProjectCount}, 毛利润率=${grossProfitRate ?? '-'}%`);

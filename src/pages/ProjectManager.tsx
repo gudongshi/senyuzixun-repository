@@ -2273,7 +2273,7 @@ function WeeklyReportFormModal({
     depositReturned: '',
     progressNodes: '',
     externalPaymentRatio: '',
-    // 财务字段（只读展示）
+    // 财务字段（本月成本可编辑；累计成本只读）
     monthlyDirectCost: '',
     monthlyDeptCost: '',
     monthlyCompanyCost: '',
@@ -2404,10 +2404,16 @@ function WeeklyReportFormModal({
         body.monthlyReceivedAmount = form.monthlyReceivedAmount ? parseFloat(form.monthlyReceivedAmount) : null;
         body.cumulativeReceivedAmount = form.cumulativeReceivedAmount ? parseFloat(form.cumulativeReceivedAmount) : null;
 
+        // 成本与税金：所有月报通用，用于计算真实毛利润率
+        body.monthlyDirectCost = form.monthlyDirectCost ? parseFloat(form.monthlyDirectCost) : null;
+        body.monthlyDeptCost = form.monthlyDeptCost ? parseFloat(form.monthlyDeptCost) : null;
+        body.monthlyCompanyCost = form.monthlyCompanyCost ? parseFloat(form.monthlyCompanyCost) : null;
+        body.monthlyExternalPayment = form.monthlyExternalPayment ? parseFloat(form.monthlyExternalPayment) : null;
+        body.monthlyTax = form.monthlyTax ? parseFloat(form.monthlyTax) : null;
+
         if (isEngineering || isConsulting) {
           body.contractAmount = form.contractAmount ? parseFloat(form.contractAmount) : null;
           body.supplementalAmount = form.supplementalAmount ? parseFloat(form.supplementalAmount) : null;
-          body.monthlyExternalPayment = form.monthlyExternalPayment ? parseFloat(form.monthlyExternalPayment) : null;
           body.cumulativeExternalPayment = form.cumulativeExternalPayment ? parseFloat(form.cumulativeExternalPayment) : null;
         }
         if (isBidding) {
@@ -2538,7 +2544,6 @@ function WeeklyReportFormModal({
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div><label className={labelClass}>合同额</label><input type="number" className={isView ? readOnlyClass : inputClass} value={form.contractAmount} onChange={e => update('contractAmount', e.target.value)} disabled={isView} /></div>
                     <div><label className={labelClass}>补充协议金额</label><input type="number" className={isView ? readOnlyClass : inputClass} value={form.supplementalAmount} onChange={e => update('supplementalAmount', e.target.value)} disabled={isView} /></div>
-                    <div><label className={labelClass}>本月外部委托付款</label><input type="number" className={isView ? readOnlyClass : inputClass} value={form.monthlyExternalPayment} onChange={e => update('monthlyExternalPayment', e.target.value)} disabled={isView} /></div>
                     <div><label className={labelClass}>累计外部委托付款</label><input type="number" className={isView ? readOnlyClass : inputClass} value={form.cumulativeExternalPayment} onChange={e => update('cumulativeExternalPayment', e.target.value)} disabled={isView} /></div>
                     {isConsulting && (
                       <div><label className={labelClass}>外部委托应付款比例 (%)</label><input type="number" className={isView ? readOnlyClass : inputClass} value={form.externalPaymentRatio} onChange={e => update('externalPaymentRatio', e.target.value)} disabled={isView} /></div>
@@ -2564,17 +2569,69 @@ function WeeklyReportFormModal({
                 </div>
               )}
 
-              {/* 财务字段（只读） */}
+              {/* 成本与税金：可编辑，用于计算真实毛利润率 */}
               <div className={sectionClass}>
-                <h3 className={sectionTitleClass}>🏦 财务字段 <span className="text-xs text-slate-200 font-normal">（财务部维护，不可编辑）</span></h3>
+                <h3 className={sectionTitleClass}>
+                  💰 成本与税金
+                  <span className="text-xs text-slate-200 font-normal ml-1">（本月实际发生额）</span>
+                </h3>
+                <p className="text-xs text-slate-400 mb-3">
+                  用于计算真实毛利润率；若本月产值为正但成本未录入，系统不会计算利润率。
+                </p>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div><label className={labelClass}>本月直接成本</label><input type="number" className={readOnlyClass} value={form.monthlyDirectCost} readOnly disabled /></div>
-                  <div><label className={labelClass}>本月部门管理成本</label><input type="number" className={readOnlyClass} value={form.monthlyDeptCost} readOnly disabled /></div>
-                  <div><label className={labelClass}>本月公司分摊成本</label><input type="number" className={readOnlyClass} value={form.monthlyCompanyCost} readOnly disabled /></div>
+                  <div>
+                    <label className={labelClass}>本月直接成本</label>
+                    <input type="number" className={isView ? readOnlyClass : inputClass}
+                      value={form.monthlyDirectCost}
+                      onChange={e => update('monthlyDirectCost', e.target.value)}
+                      disabled={isView}
+                      placeholder="请输入本月直接成本" />
+                  </div>
+                  <div>
+                    <label className={labelClass}>本月部门管理成本</label>
+                    <input type="number" className={isView ? readOnlyClass : inputClass}
+                      value={form.monthlyDeptCost}
+                      onChange={e => update('monthlyDeptCost', e.target.value)}
+                      disabled={isView}
+                      placeholder="请输入本月部门管理成本" />
+                  </div>
+                  <div>
+                    <label className={labelClass}>本月公司分摊成本</label>
+                    <input type="number" className={isView ? readOnlyClass : inputClass}
+                      value={form.monthlyCompanyCost}
+                      onChange={e => update('monthlyCompanyCost', e.target.value)}
+                      disabled={isView}
+                      placeholder="请输入本月公司分摊成本" />
+                  </div>
+                  <div>
+                    <label className={labelClass}>本月外部委托付款</label>
+                    <input type="number" className={isView ? readOnlyClass : inputClass}
+                      value={form.monthlyExternalPayment}
+                      onChange={e => update('monthlyExternalPayment', e.target.value)}
+                      disabled={isView}
+                      placeholder="请输入本月外部委托付款" />
+                  </div>
+                  <div>
+                    <label className={labelClass}>本月税金</label>
+                    <input type="number" className={isView ? readOnlyClass : inputClass}
+                      value={form.monthlyTax}
+                      onChange={e => update('monthlyTax', e.target.value)}
+                      disabled={isView}
+                      placeholder="请输入本月税金" />
+                  </div>
+                </div>
+                <p className="text-xs text-amber-400/80 mt-2">
+                  若本月确实无成本发生，请填 0；但无成本的月份系统不会计算真实利润率。
+                </p>
+              </div>
+
+              {/* 累计财务字段（只读，财务部维护） */}
+              <div className={sectionClass}>
+                <h3 className={sectionTitleClass}>🏦 累计财务字段 <span className="text-xs text-slate-200 font-normal">（财务部维护，不可编辑）</span></h3>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div><label className={labelClass}>累计直接成本</label><input type="number" className={readOnlyClass} value={form.cumulativeDirectCost} readOnly disabled /></div>
                   <div><label className={labelClass}>累计部门管理成本</label><input type="number" className={readOnlyClass} value={form.cumulativeDeptCost} readOnly disabled /></div>
                   <div><label className={labelClass}>累计公司分摊成本</label><input type="number" className={readOnlyClass} value={form.cumulativeCompanyCost} readOnly disabled /></div>
-                  <div><label className={labelClass}>本月税金</label><input type="number" className={readOnlyClass} value={form.monthlyTax} readOnly disabled /></div>
                   <div><label className={labelClass}>累计税金</label><input type="number" className={readOnlyClass} value={form.cumulativeTax} readOnly disabled /></div>
                 </div>
               </div>

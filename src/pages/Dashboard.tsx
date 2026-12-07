@@ -702,6 +702,8 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
   const [monthlyNewTasks, setMonthlyNewTasks] = useState<number>(156);
   const [rankingData, setRankingData] = useState<{ name: string; score: number; completed: number }[]>(mockData.rankings);
   const [ceoMetrics, setCeoMetrics] = useState<CeoMetrics>(MOCK_CEO_METRICS);
+  const [analysisWarnings, setAnalysisWarnings] = useState<string[]>([]);
+  const [analysisWarningProjectCount, setAnalysisWarningProjectCount] = useState(0);
   const [workloadData, setWorkloadData] = useState<{
     loadRate: number;
     projectCount: number;
@@ -904,6 +906,12 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
           )));
         }
       }
+
+      const warnings = Array.isArray(po?.analysisWarnings)
+        ? po.analysisWarnings.filter((warning: unknown) => typeof warning === 'string' && warning.trim())
+        : [];
+      setAnalysisWarnings(warnings);
+      setAnalysisWarningProjectCount(Number(po?.analysisWarningProjectCount ?? 0));
 
       const contractAmount = Number(fin?.contractAmount ?? po?.totalContractAmount ?? 0);
       const targetCost = Number(fin?.targetCost ?? 0);
@@ -2118,6 +2126,18 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
               </span>
             )}
           </h2>
+
+          {analysisWarnings.length > 0 && (
+            <div className="shrink-0 mb-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 flex items-center gap-2 text-[11px] text-amber-300">
+              <AlertTriangle size={13} className="shrink-0" />
+              <span className="truncate">{analysisWarnings[0]}</span>
+              {analysisWarningProjectCount > 1 && (
+                <span className="ml-auto shrink-0 text-amber-400/70">
+                  涉及 {analysisWarningProjectCount} 个项目
+                </span>
+              )}
+            </div>
+          )}
 
           <div className="flex-1 min-h-0 grid grid-cols-2 grid-rows-2 gap-2.5">
             {/* ① 整体资金盘（利润） */}
