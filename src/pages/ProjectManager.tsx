@@ -177,6 +177,19 @@ const BUSINESS_TYPES = ['全过程咨询', '工程咨询', '项目管理', '工�
 const IMPLEMENTATION_STATUSES = ['未开始', '进行中', '已暂停', '已完工', '已终止'];
 const PAGE_SIZE = 15;
 
+// 投标信息（bidding_info）表单初始值
+const EMPTY_BIDDING_FORM = {
+  biddingDepartment: '',
+  projectType: '',
+  servicePeriod: '',
+  biddingControlPrice: '',
+  projectCost: '',
+  targetProfit: '',
+  biddingPrice: '',
+  winningPrice: '',
+  biddingCost: '',
+};
+
 // v18.6: 合同 → 项目表单导入辅助
 // 项目类型推导表（仅当合同的 contract_type 不在 BUSINESS_TYPES 中时使用）
 const BUSINESS_TYPE_BY_SERVICE_CATEGORY: Record<string, string> = {
@@ -254,6 +267,15 @@ function formatDate(dateStr: string | null) {
   return dateStr;
 }
 
+// 本地日期 YYYY-MM-DD：避免 toISOString() 的 UTC 偏移导致默认日期变成昨天
+function getTodayDateString() {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
 function formatMoney(amount: number | null) {
   if (amount === null || amount === undefined) return '-';
   return amount.toLocaleString('zh-CN');
@@ -310,13 +332,14 @@ function ConfirmDialog({
 // ProjectFormModal 子组件（新建/编辑）
 // ============================================================
 function ProjectFormModal({
-  open, project, onClose, onSuccess, pendingContractId
+  open, project, onClose, onSuccess, pendingContractId, autoOpenBidding = false
 }: {
   open: boolean;
   project: Project | null;
   onClose: () => void;
   onSuccess: () => void;
   pendingContractId?: string | null;
+  autoOpenBidding?: boolean;
 }) {
   const [loading, setLoading] = useState(false);
   const [clients, setClients] = useState<{ id: number; client_name: string }[]>([]);
@@ -381,6 +404,10 @@ function ProjectFormModal({
     businessType: '',
     implementationStatus: '',
   });
+
+  const [biddingForm, setBiddingForm] = useState({ ...EMPTY_BIDDING_FORM });
+  const [biddingInfoLoading, setBiddingInfoLoading] = useState(false);
+  const [biddingPanelOpen, setBiddingPanelOpen] = useState(false);
 
   // 计算项目工期（显示为"X个月"或"X天"）
   const calculatedDuration = useMemo(() => {
@@ -720,6 +747,63 @@ function ProjectFormModal({
     }
   }, [project, open]);
 
+  // 编辑项目时加载投标信息；新建项目时清空
+  useEffect(() => {
+    if (!open) return;
+
+    if (!project?.id) {
+      setBiddingForm({ ...EMPTY_BIDDING_FORM });
+      return;
+    }
+
+    const controller = new AbortController();
+    let active = true;
+
+    // 防止从项目 A 切换到项目 B 时残留上一项目的投标数据
+    setBiddingForm({ ...EMPTY_BIDDING_FORM });
+    setBiddingInfoLoading(true);
+
+    (async () => {
+      try {
+        const resp = await fetch(`/api/projects/${project.id}/bidding-info`, {
+          signal: controller.signal,
+        });
+        const result = await resp.json();
+        if (!active || !result.success || !result.data) return;
+
+        const data = result.data;
+        setBiddingForm({
+          biddingDepartment: data.biddingDepartment || '',
+          projectType: data.projectType || '',
+          servicePeriod: data.servicePeriod || '',
+          biddingControlPrice: data.biddingControlPrice?.toString() || '',
+          projectCost: data.projectCost?.toString() || '',
+          targetProfit: data.targetProfit?.toString() || '',
+          biddingPrice: data.biddingPrice?.toString() || '',
+          winningPrice: data.winningPrice?.toString() || '',
+          biddingCost: data.biddingCost?.toString() || '',
+        });
+      } catch (err) {
+        if ((err as Error).name === 'AbortError') return;
+        if (active) console.error('❌ 加载投标信息失败:', err);
+      } finally {
+        if (active) setBiddingInfoLoading(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [open, project?.id]);
+
+  // 从“项目详情 → 去补录”进入时，自动展开投标信息面板
+  useEffect(() => {
+    if (open) {
+      setBiddingPanelOpen(Boolean(autoOpenBidding));
+    }
+  }, [open, autoOpenBidding, project?.id]);
+
   if (!open) return null;
 
   const isEdit = !!project;
@@ -780,7 +864,50 @@ function ProjectFormModal({
         throw new Error(result.error || '操作失败');
       }
 
-      toast.success(isEdit ? '项目更新成功' : '项目创建成功');
+      // 项目保存成功后，再把投标信息挂到 project_id 写入 bidding_info
+      const savedProjectId = isEdit ? project.id : result.data?.id;
+      const hasBiddingData = Object.values(biddingForm).some(value => String(value).trim() !== '');
+      let biddingWarning = '';
+
+      if (savedProjectId && hasBiddingData) {
+        try {
+          const toOptionalNumber = (value: string) =>
+            String(value).trim() === '' ? null : Number(value);
+
+          const biddingResp = await fetch(`/api/projects/${savedProjectId}/bidding-info`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              biddingDepartment: biddingForm.biddingDepartment || null,
+              projectType: biddingForm.projectType || null,
+              servicePeriod: biddingForm.servicePeriod || null,
+              biddingControlPrice: toOptionalNumber(biddingForm.biddingControlPrice),
+              projectCost: toOptionalNumber(biddingForm.projectCost),
+              targetProfit: toOptionalNumber(biddingForm.targetProfit),
+              biddingPrice: toOptionalNumber(biddingForm.biddingPrice),
+              winningPrice: toOptionalNumber(biddingForm.winningPrice),
+              biddingCost: toOptionalNumber(biddingForm.biddingCost),
+            }),
+          });
+          const biddingResult = await biddingResp.json().catch(() => ({}));
+          if (!biddingResp.ok || !biddingResult.success) {
+            biddingWarning = biddingResult.error || '投标信息保存失败';
+          }
+        } catch (biddingErr: any) {
+          biddingWarning = biddingErr.message || '投标信息保存失败';
+        }
+      }
+
+      if (biddingWarning) {
+        toast.error(`项目已保存，但投标信息保存失败：${biddingWarning}`);
+      } else {
+        toast.success(
+          hasBiddingData
+            ? (isEdit ? '项目及投标信息更新成功' : '项目及投标信息创建成功')
+            : (isEdit ? '项目更新成功' : '项目创建成功')
+        );
+      }
+
       onSuccess();
       onClose();
     } catch (err: any) {
@@ -792,6 +919,10 @@ function ProjectFormModal({
 
   const updateField = (field: string, value: string) => {
     setForm(prev => ({ ...prev, [field]: value }));
+  };
+
+  const updateBiddingField = (field: string, value: string) => {
+    setBiddingForm(prev => ({ ...prev, [field]: value }));
   };
 
   const inputClass = "w-full bg-slate-700/50 border border-slate-600 rounded-lg px-3 py-2 text-slate-200 text-sm focus:outline-none focus:border-cyan-500/50 focus:ring-1 focus:ring-cyan-500/30 transition-colors";
@@ -1157,6 +1288,95 @@ function ProjectFormModal({
             </div>
           </div>
 
+          {/* 投标信息（bidding_info）：折叠面板，选填 */}
+          <div className="border-t border-slate-700/50 pt-4">
+            <details
+              className="group"
+              open={biddingPanelOpen}
+              onToggle={e => setBiddingPanelOpen((e.currentTarget as HTMLDetailsElement).open)}
+            >
+              <summary className="list-none cursor-pointer flex items-center justify-between gap-3 select-none">
+                <div>
+                  <h3 className="text-sm text-slate-200 font-semibold">📑 投标信息</h3>
+                  <p className="text-xs text-slate-400 mt-1">
+                    选填；保存后自动关联当前项目（bidding_info.project_id）
+                  </p>
+                </div>
+                <ChevronRight
+                  size={18}
+                  className="text-slate-400 transition-transform duration-200 group-open:rotate-90 shrink-0"
+                />
+              </summary>
+
+              <div className="mt-4 space-y-4">
+                {biddingInfoLoading && (
+                  <p className="text-xs text-cyan-400">加载投标信息中...</p>
+                )}
+
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className={labelClass}>投标部门</label>
+                    <input type="text" className={inputClass} value={biddingForm.biddingDepartment}
+                      onChange={e => updateBiddingField('biddingDepartment', e.target.value)}
+                      placeholder="请输入投标部门" />
+                  </div>
+                  <div>
+                    <label className={labelClass}>投标项目类型</label>
+                    <select className={inputClass} value={biddingForm.projectType}
+                      onChange={e => updateBiddingField('projectType', e.target.value)}>
+                      <option value="">请选择</option>
+                      {BUSINESS_TYPES.map(type => (
+                        <option key={type} value={type}>{type}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={labelClass}>服务周期</label>
+                    <input type="text" className={inputClass} value={biddingForm.servicePeriod}
+                      onChange={e => updateBiddingField('servicePeriod', e.target.value)}
+                      placeholder="如：2026-01 至 2027-12" />
+                  </div>
+                  <div>
+                    <label className={labelClass}>招标控制价（元）</label>
+                    <input type="number" className={inputClass} value={biddingForm.biddingControlPrice}
+                      onChange={e => updateBiddingField('biddingControlPrice', e.target.value)}
+                      placeholder="请输入招标控制价" />
+                  </div>
+                  <div>
+                    <label className={labelClass}>项目成本（元）</label>
+                    <input type="number" className={inputClass} value={biddingForm.projectCost}
+                      onChange={e => updateBiddingField('projectCost', e.target.value)}
+                      placeholder="请输入项目成本" />
+                  </div>
+                  <div>
+                    <label className={labelClass}>目标利润（元）</label>
+                    <input type="number" className={inputClass} value={biddingForm.targetProfit}
+                      onChange={e => updateBiddingField('targetProfit', e.target.value)}
+                      placeholder="请输入目标利润" />
+                  </div>
+                  <div>
+                    <label className={labelClass}>投标报价（元）</label>
+                    <input type="number" className={inputClass} value={biddingForm.biddingPrice}
+                      onChange={e => updateBiddingField('biddingPrice', e.target.value)}
+                      placeholder="请输入投标报价" />
+                  </div>
+                  <div>
+                    <label className={labelClass}>中标价（元）</label>
+                    <input type="number" className={inputClass} value={biddingForm.winningPrice}
+                      onChange={e => updateBiddingField('winningPrice', e.target.value)}
+                      placeholder="请输入中标价" />
+                  </div>
+                  <div>
+                    <label className={labelClass}>投标成本（元）</label>
+                    <input type="number" className={inputClass} value={biddingForm.biddingCost}
+                      onChange={e => updateBiddingField('biddingCost', e.target.value)}
+                      placeholder="文件费/代理费/专家费等合计" />
+                  </div>
+                </div>
+              </div>
+            </details>
+          </div>
+
           <div>
             <label className={labelClass}>备注</label>
             <textarea className={inputClass} rows={3} value={form.remark}
@@ -1265,7 +1485,7 @@ function WeeklyReportModal({
 }) {
   const [loading, setLoading] = useState(false);
   const [form, setForm] = useState({
-    reportDate: new Date().toISOString().split('T')[0],
+    reportDate: getTodayDateString(),
     currentProgress: '',
     weeklySummary: '',
     issuesEncountered: '',
@@ -1276,7 +1496,7 @@ function WeeklyReportModal({
   useEffect(() => {
     if (open) {
       setForm({
-        reportDate: new Date().toISOString().split('T')[0],
+        reportDate: getTodayDateString(),
         currentProgress: '',
         weeklySummary: '',
         issuesEncountered: '',
@@ -1413,12 +1633,13 @@ function WeeklyReportModal({
 // ProjectDetailDrawer 子组件
 // ============================================================
 function ProjectDetailDrawer({
-  open, project, onClose, onEdit, onWeeklyReport, onRefresh
+  open, project, onClose, onEdit, onEditWithBidding, onWeeklyReport, onRefresh
 }: {
   open: boolean;
   project: Project | null;
   onClose: () => void;
   onEdit: () => void;
+  onEditWithBidding: () => void;
   onWeeklyReport: () => void;
   onRefresh: () => void;
 }) {
@@ -1430,75 +1651,123 @@ function ProjectDetailDrawer({
   const [aiAnalysis, setAiAnalysis] = useState<AIAnalysis | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [triggeringAI, setTriggeringAI] = useState(false);
+  const [biddingInfo, setBiddingInfo] = useState<any>(null);
+  const [biddingLoading, setBiddingLoading] = useState(false);
+  const activeProjectIdRef = useRef<number | null>(null);
+  const aiAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    if (open && project) {
-      setActiveTab('info');
-      fetchDetail();
-      fetchWeeklyReports();
-    }
-  }, [open, project?.id]);
+    if (!open || !project) return;
 
-  const fetchDetail = async () => {
-    if (!project) return;
-    setLoading(true);
-    try {
-      const resp = await fetch(`/api/projects/${project.id}`);
-      const result = await resp.json();
-      if (result.success) {
-        setDetail(result.data);
-        // 尝试从项目详情中提取 AI 分析结果
-        tryFetchAIAnalysis();
-      }
-    } catch (err) {
-      console.error('获取项目详情失败:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
+    const projectId = project.id;
+    const controller = new AbortController();
+    let active = true;
 
-  const fetchWeeklyReports = async () => {
-    if (!project) return;
-    setReportsLoading(true);
-    try {
-      const resp = await fetch(`/api/projects/${project.id}/weekly-reports`);
-      const result = await resp.json();
-      if (result.success) {
-        setWeeklyReports(result.data || []);
-      }
-    } catch (err) {
-      console.error('获取周报历史失败:', err);
-    } finally {
-      setReportsLoading(false);
-    }
-  };
+    activeProjectIdRef.current = projectId;
+    aiAbortRef.current?.abort();
 
-  const tryFetchAIAnalysis = async () => {
-    // 尝试从项目详情中获取 AI 分析结果
-    if (!project) return;
-    try {
-      const resp = await fetch(`/api/projects/${project.id}`);
-      const result = await resp.json();
-      if (result.success && result.data) {
-        // 检查项目中是否有 ai_analysis_result 字段
-        if (result.data.aiAnalysisResult) {
-          setAiAnalysis(result.data.aiAnalysisResult);
+    // 切换项目时先清空上一个项目的数据，避免闪现旧数据
+    setActiveTab('info');
+    setDetail(null);
+    setWeeklyReports([]);
+    setBiddingInfo(null);
+    setAiAnalysis(null);
+    setTriggeringAI(false);
+
+    const loadDetail = async () => {
+      setLoading(true);
+      try {
+        const resp = await fetch(`/api/projects/${projectId}`, { signal: controller.signal });
+        const result = await resp.json();
+        if (!active) return;
+
+        if (result.success) {
+          setDetail(result.data);
+          if (result.data?.aiAnalysisResult) {
+            setAiAnalysis(result.data.aiAnalysisResult);
+          }
         }
+      } catch (err) {
+        if ((err as Error).name === 'AbortError') return;
+        if (active) console.error('获取项目详情失败:', err);
+      } finally {
+        if (active) setLoading(false);
       }
-    } catch (err) {
-      // 静默失败
-    }
-  };
+    };
+
+    const loadWeeklyReports = async () => {
+      setReportsLoading(true);
+      try {
+        const resp = await fetch(`/api/projects/${projectId}/weekly-reports`, { signal: controller.signal });
+        const result = await resp.json();
+        if (!active) return;
+        if (result.success) {
+          setWeeklyReports(result.data || []);
+        }
+      } catch (err) {
+        if ((err as Error).name === 'AbortError') return;
+        if (active) console.error('获取周报历史失败:', err);
+      } finally {
+        if (active) setReportsLoading(false);
+      }
+    };
+
+    const loadBiddingInfo = async () => {
+      setBiddingLoading(true);
+      try {
+        const resp = await fetch(`/api/projects/${projectId}/bidding-info`, { signal: controller.signal });
+        const result = await resp.json();
+        if (!active) return;
+        if (result.success) {
+          setBiddingInfo(result.data || null);
+        }
+      } catch (err) {
+        if ((err as Error).name === 'AbortError') return;
+        if (active) {
+          console.error('获取投标信息失败:', err);
+          setBiddingInfo(null);
+        }
+      } finally {
+        if (active) setBiddingLoading(false);
+      }
+    };
+
+    void loadDetail();
+    void loadWeeklyReports();
+    void loadBiddingInfo();
+
+    return () => {
+      active = false;
+      controller.abort();
+      aiAbortRef.current?.abort();
+      if (activeProjectIdRef.current === projectId) {
+        activeProjectIdRef.current = null;
+      }
+    };
+  }, [open, project?.id]);
 
   const triggerAIAnalysis = async () => {
     if (!project) return;
+
+    const targetProjectId = project.id;
+    const controller = new AbortController();
+    aiAbortRef.current?.abort();
+    aiAbortRef.current = controller;
     setTriggeringAI(true);
+
     try {
       // v16.4: 限流排队，避免并发 AI 调用触发 429
       const resp = await rateLimitedAI(() =>
-        fetch(`/api/ai/project-analysis/${project.id}`, { method: 'POST' })
+        fetch(`/api/ai/project-analysis/${targetProjectId}`, {
+          method: 'POST',
+          signal: controller.signal,
+        })
       );
       const result = await resp.json();
+
+      // 请求期间用户已切换项目/关闭抽屉，丢弃旧结果
+      if (activeProjectIdRef.current !== targetProjectId) return;
+
       if (result.success && result.data) {
         setAiAnalysis(result.data);
         toast.success('AI 分析完成');
@@ -1506,9 +1775,13 @@ function ProjectDetailDrawer({
         toast.error(result.error || 'AI 分析失败');
       }
     } catch (err: any) {
+      if ((err as Error).name === 'AbortError') return;
+      if (activeProjectIdRef.current !== targetProjectId) return;
       toast.error(err.message || 'AI 分析触发失败');
     } finally {
-      setTriggeringAI(false);
+      if (activeProjectIdRef.current === targetProjectId) {
+        setTriggeringAI(false);
+      }
     }
   };
 
@@ -1523,6 +1796,22 @@ function ProjectDetailDrawer({
   const fieldClass = "flex justify-between py-2.5 border-b border-slate-700/30";
   const fieldLabelClass = "text-slate-400 text-sm";
   const fieldValueClass = "text-slate-200 text-sm text-right max-w-[55%]";
+
+  const biddingCoreFields = [
+    'biddingDepartment',
+    'biddingControlPrice',
+    'projectCost',
+    'targetProfit',
+    'biddingPrice',
+    'winningPrice',
+    'biddingCost',
+  ];
+  const biddingMissing =
+    !biddingInfo ||
+    biddingCoreFields.some(field => {
+      const value = biddingInfo[field];
+      return value === null || value === undefined || String(value).trim() === '';
+    });
 
   return (
     <>
@@ -1690,6 +1979,82 @@ function ProjectDetailDrawer({
                 <div className="pt-2.5">
                   <span className={fieldLabelClass}>备注</span>
                   <p className="text-slate-300 text-sm mt-1">{detail.remark || '无'}</p>
+                </div>
+
+                {/* 投标信息只读区块 */}
+                <div className="pt-5 mt-2 border-t border-slate-700/50">
+                  <div className="flex items-center justify-between gap-3 mb-3">
+                    <span className="text-sm font-semibold text-slate-200">📑 投标信息</span>
+                    {!biddingLoading && biddingMissing && (
+                      <button
+                        type="button"
+                        onClick={onEditWithBidding}
+                        className="px-3 py-1.5 rounded-lg border border-cyan-500/40 text-cyan-400 text-xs hover:bg-cyan-500/10 transition-colors"
+                      >
+                        去补录
+                      </button>
+                    )}
+                  </div>
+
+                  {biddingLoading ? (
+                    <div className="flex items-center gap-2 text-slate-400 text-sm">
+                      <Loader2 className="size-4 animate-spin" />
+                      加载投标信息中...
+                    </div>
+                  ) : biddingInfo ? (
+                    <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
+                      <div>
+                        <span className="text-slate-500">投标部门：</span>
+                        <span className="text-slate-300">{biddingInfo.biddingDepartment || '-'}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500">项目类型：</span>
+                        <span className="text-slate-300">{biddingInfo.projectType || '-'}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500">服务周期：</span>
+                        <span className="text-slate-300">{biddingInfo.servicePeriod || '-'}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500">招标控制价：</span>
+                        <span className="text-slate-300">
+                          {biddingInfo.biddingControlPrice != null ? `¥${formatMoney(biddingInfo.biddingControlPrice)}` : '-'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500">项目成本：</span>
+                        <span className="text-slate-300">
+                          {biddingInfo.projectCost != null ? `¥${formatMoney(biddingInfo.projectCost)}` : '-'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500">目标利润：</span>
+                        <span className="text-slate-300">
+                          {biddingInfo.targetProfit != null ? `¥${formatMoney(biddingInfo.targetProfit)}` : '-'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500">投标报价：</span>
+                        <span className="text-slate-300">
+                          {biddingInfo.biddingPrice != null ? `¥${formatMoney(biddingInfo.biddingPrice)}` : '-'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500">中标价：</span>
+                        <span className="text-slate-300">
+                          {biddingInfo.winningPrice != null ? `¥${formatMoney(biddingInfo.winningPrice)}` : '-'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500">投标成本：</span>
+                        <span className="text-slate-300">
+                          {biddingInfo.biddingCost != null ? `¥${formatMoney(biddingInfo.biddingCost)}` : '-'}
+                        </span>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-slate-400 text-sm">暂无投标信息，建议补录投标部门、控制价、中标价等核心数据。</p>
+                  )}
                 </div>
               </div>
             ) : (
@@ -1884,7 +2249,7 @@ function WeeklyReportFormModal({
 }) {
   const [loading, setLoading] = useState(false);
   const [form, setForm] = useState({
-    reportDate: new Date().toISOString().split('T')[0],
+    reportDate: getTodayDateString(),
     reportType: 'weekly',
     currentProgress: '',
     weeklySummary: '',
@@ -1966,7 +2331,7 @@ function WeeklyReportFormModal({
         });
       } else {
         setForm({
-          reportDate: new Date().toISOString().split('T')[0],
+          reportDate: getTodayDateString(),
           reportType: 'weekly',
           currentProgress: '',
           weeklySummary: '',
@@ -2543,6 +2908,7 @@ export default function ProjectManager() {
   // 弹窗/抽屉状态
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
   const [formModalOpen, setFormModalOpen] = useState(false);
+  const [autoOpenBidding, setAutoOpenBidding] = useState(false);
   const [editingProject, setEditingProject] = useState<Project | null>(null);
   const [detailDrawerOpen, setDetailDrawerOpen] = useState(false);
   const [weeklyReportModalOpen, setWeeklyReportModalOpen] = useState(false);
@@ -2771,6 +3137,7 @@ export default function ProjectManager() {
   // 打开新建弹窗
   const handleCreate = () => {
     setEditingProject(null);
+    setAutoOpenBidding(false);
     setFormModalOpen(true);
   };
 
@@ -2778,6 +3145,7 @@ export default function ProjectManager() {
   const handleCreateFromContract = (contractId: string | null) => {
     if (contractId) setPendingContractId(contractId);
     setEditingProject(null);
+    setAutoOpenBidding(false);
     setFormModalOpen(true);
     setActivePage('home');
   };
@@ -2785,6 +3153,15 @@ export default function ProjectManager() {
   // 打开编辑弹窗
   const handleEdit = (project: Project) => {
     setEditingProject(project);
+    setAutoOpenBidding(false);
+    setDetailDrawerOpen(false);
+    setFormModalOpen(true);
+  };
+
+  // 项目详情 → 去补录：打开编辑弹窗并自动展开投标信息
+  const handleEditWithBidding = (project: Project) => {
+    setEditingProject(project);
+    setAutoOpenBidding(true);
     setDetailDrawerOpen(false);
     setFormModalOpen(true);
   };
@@ -3301,9 +3678,19 @@ export default function ProjectManager() {
       <ProjectFormModal
         open={formModalOpen}
         project={editingProject}
-        onClose={() => { setFormModalOpen(false); setEditingProject(null); setPendingContractId(null); }}
-        onSuccess={() => { fetchProjects(pagination.page); setPendingContractId(null); }}
+        onClose={() => {
+          setFormModalOpen(false);
+          setEditingProject(null);
+          setPendingContractId(null);
+          setAutoOpenBidding(false);
+        }}
+        onSuccess={() => {
+          fetchProjects(pagination.page);
+          setPendingContractId(null);
+          setAutoOpenBidding(false);
+        }}
         pendingContractId={pendingContractId}
+        autoOpenBidding={autoOpenBidding}
       />
 
       <ProjectDetailDrawer
@@ -3311,6 +3698,7 @@ export default function ProjectManager() {
         project={selectedProject}
         onClose={() => { setDetailDrawerOpen(false); setSelectedProject(null); }}
         onEdit={() => selectedProject && handleEdit(selectedProject)}
+        onEditWithBidding={() => selectedProject && handleEditWithBidding(selectedProject)}
         onWeeklyReport={() => {
           if (selectedProject) {
             setWeeklyReportProject(selectedProject);

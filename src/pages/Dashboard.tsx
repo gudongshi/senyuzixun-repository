@@ -22,10 +22,11 @@ const mockData = {
 
 // ============================================================
 // CEO 驾驶舱指标
-// TODO（后端待补字段）：
-// 1. /api/stats/overview → kpi.profitAmount / profitRate（精确利润，目前用 合同额-目标成本 估算）
-// 2. /api/stats/projects-overview → { weightedProgress, overdueProjects, healthyProjects }（已在本仓库后端补充）
-// 3. /api/stats/overview → kpi.receivableAmount（应收总额；当前用合同总额代替）
+// v19.6：
+// 1. 利润优先取 /api/stats/projects-overview 的 grossProfitAmount / grossProfitRate
+//    （后端由 project_analysis_data.gross_profit_rate 按合同额加权汇总）
+// 2. 无有效分析快照时，才退化为“合同额 - 目标成本”，不再使用 78% 估算
+// 3. receivableAmount 仍用合同总额代替应收总额（待财务台账补充）
 // ============================================================
 interface CeoMetrics {
   profitAmount: number;
@@ -206,69 +207,90 @@ function ProjectDetailDrawerSimple({
   const [aiLoading, setAiLoading] = useState(false);
 
   useEffect(() => {
-    if (open && project) {
-      console.log('[Dashboard] 打开项目详情抽屉, projectId:', project.id);
-      setActiveTab('info');
-      fetchDetail();
-      fetchWeeklyReports();
-      fetchAIAnalysis();
-    }
+    if (!open || !project) return;
+
+    const projectId = project.id;
+    const controller = new AbortController();
+    let active = true;
+
+    console.log('[Dashboard] 打开项目详情抽屉, projectId:', projectId);
+    setActiveTab('info');
+    setDetail(null);
+    setWeeklyReports([]);
+    setAiAnalysis(null);
+
+    const loadDetail = async () => {
+      setLoading(true);
+      try {
+        const resp = await fetch(`/api/projects/${projectId}`, { signal: controller.signal });
+        const result = await resp.json();
+        if (!active) return;
+        if (result.success) {
+          console.log('[Dashboard] 项目详情:', result.data);
+          setDetail(result.data);
+        }
+      } catch (err) {
+        if ((err as Error).name === 'AbortError') return;
+        if (active) console.error('[Dashboard] 获取项目详情失败:', err);
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+
+    const loadWeeklyReports = async () => {
+      setReportsLoading(true);
+      try {
+        console.log(`📋 获取项目周报历史 projectId=${projectId}（统一接口：新表优先 + 旧表补历史）`);
+        const resp = await fetch(`/api/projects/${projectId}/weekly-reports`, {
+          signal: controller.signal,
+        });
+        const result = await resp.json();
+        if (!active) return;
+        if (result.success) {
+          console.log(`✅ 周报历史返回 ${result.data?.length || 0} 条记录`);
+          setWeeklyReports(result.data || []);
+        }
+      } catch (err) {
+        if ((err as Error).name === 'AbortError') return;
+        if (active) console.error('❌ 获取周报历史失败:', err);
+      } finally {
+        if (active) setReportsLoading(false);
+      }
+    };
+
+    const loadAIAnalysis = async () => {
+      setAiLoading(true);
+      try {
+        // v16.4: 限流排队，避免并发 AI 调用触发 429
+        const resp = await rateLimitedAI(() =>
+          fetch(`/api/ai/project-analysis/${projectId}`, {
+            method: 'POST',
+            signal: controller.signal,
+          })
+        );
+        const result = await resp.json();
+        if (!active) return;
+        if (result.success && result.data) {
+          console.log('[Dashboard] AI 分析结果:', result.data);
+          setAiAnalysis(result.data);
+        }
+      } catch (err) {
+        if ((err as Error).name === 'AbortError') return;
+        if (active) console.error('[Dashboard] 获取 AI 分析失败:', err);
+      } finally {
+        if (active) setAiLoading(false);
+      }
+    };
+
+    void loadDetail();
+    void loadWeeklyReports();
+    void loadAIAnalysis();
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
   }, [open, project?.id]);
-
-  const fetchDetail = async () => {
-    if (!project) return;
-    setLoading(true);
-    try {
-      const resp = await fetch(`/api/projects/${project.id}`);
-      const result = await resp.json();
-      if (result.success) {
-        console.log('[Dashboard] 项目详情:', result.data);
-        setDetail(result.data);
-      }
-    } catch (err) {
-      console.error('[Dashboard] 获取项目详情失败:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const fetchWeeklyReports = async () => {
-    if (!project) return;
-    setReportsLoading(true);
-    try {
-      console.log(`📋 获取项目周报历史 projectId=${project.id}（统一接口：新表优先 + 旧表补历史）`);
-      const resp = await fetch(`/api/projects/${project.id}/weekly-reports`);
-      const result = await resp.json();
-      if (result.success) {
-        console.log(`✅ 周报历史返回 ${result.data?.length || 0} 条记录`);
-        setWeeklyReports(result.data || []);
-      }
-    } catch (err) {
-      console.error('❌ 获取周报历史失败:', err);
-    } finally {
-      setReportsLoading(false);
-    }
-  };
-
-  const fetchAIAnalysis = async () => {
-    if (!project) return;
-    setAiLoading(true);
-    try {
-      // v16.4: 限流排队，避免并发 AI 调用触发 429
-      const resp = await rateLimitedAI(() =>
-        fetch(`/api/ai/project-analysis/${project.id}`, { method: 'POST' })
-      );
-      const result = await resp.json();
-      if (result.success && result.data) {
-        console.log('[Dashboard] AI 分析结果:', result.data);
-        setAiAnalysis(result.data);
-      }
-    } catch (err) {
-      console.error('[Dashboard] 获取 AI 分析失败:', err);
-    } finally {
-      setAiLoading(false);
-    }
-  };
 
   if (!open || !project) return null;
 
@@ -886,10 +908,25 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
       const contractAmount = Number(fin?.contractAmount ?? po?.totalContractAmount ?? 0);
       const targetCost = Number(fin?.targetCost ?? 0);
       const costAvailable = targetCost > 0;
-      // 后端暂无精确利润字段 → 无成本时按 78% 成本率估算，并标记为模拟
-      const estimatedCost = costAvailable ? targetCost : contractAmount * 0.78;
-      const profitAmount = contractAmount - estimatedCost;
-      const profitRate = contractAmount > 0 ? (profitAmount / contractAmount) * 100 : 0;
+
+      // v19.6: 优先使用 project_analysis_data 汇总出的真实毛利润率；
+      // 没有分析快照时才退化为“合同额 - 目标成本”，不再使用 78% 估算。
+      const analyzedProjectCount = Number(po?.analyzedProjectCount ?? 0);
+      const hasAnalysis =
+        analyzedProjectCount > 0 &&
+        po?.grossProfitRate !== null &&
+        po?.grossProfitRate !== undefined &&
+        Number.isFinite(Number(po.grossProfitRate));
+
+      const fallbackProfitAmount = costAvailable ? contractAmount - targetCost : 0;
+      const profitAmount = hasAnalysis
+        ? Number(po.grossProfitAmount ?? 0)
+        : fallbackProfitAmount;
+      const profitRate = hasAnalysis
+        ? Number(po.grossProfitRate)
+        : contractAmount > 0
+          ? (fallbackProfitAmount / contractAmount) * 100
+          : 0;
 
       const receivedAmount = Number(fin?.receivedAmount ?? 0);
       const collectionRate = contractAmount > 0
@@ -899,11 +936,12 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
       const total = Number(po?.total ?? 0);
       const delayed = Number(po?.overdueProjects ?? 0);
 
+      // 分析快照里的毛利润率是加权后的真实值；targetCost 仍展示财务目标成本
       setCeoMetrics({
         profitAmount,
         profitRate,
         contractAmount,
-        targetCost: estimatedCost,
+        targetCost: costAvailable ? targetCost : 0,
         avgProgress: Number(po?.weightedProgress ?? po?.avgProgress ?? 0),
         healthyProjects: Number(po?.healthyProjects ?? Math.max(0, total - delayed)),
         delayedProjects: delayed,
@@ -912,7 +950,7 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
         receivableAmount: contractAmount,
         unreceivedAmount: Math.max(0, contractAmount - receivedAmount),
         collectionRate,
-        isMock: !costAvailable || !fin,
+        isMock: !hasAnalysis,
       });
     } catch (err) {
       console.error('[Dashboard] 获取 CEO 指标失败:', err);

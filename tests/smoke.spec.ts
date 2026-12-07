@@ -604,12 +604,9 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByText('资金回笼率 · 现金流')).toBeVisible();
     await expect(page.getByText('核心风险播报')).toBeVisible();
     await expect(page.getByText('任务效能')).toBeVisible();
-    // 等待 CEO 指标接口返回真实数据（mock 徽标消失），保证截图不是演示数据
-    await page.waitForFunction(
-      () => !document.body.innerText.includes('演示数据'),
-      { timeout: 15000 }
-    ).catch(() => {});
-    await expect(page.getByRole('heading', { name: '项目总表' })).toBeVisible();
+    // 不再等待“演示数据”徽标消失：无有效分析快照时保留徽标是正常状态。
+    // 直接验证项目总表渲染，避免 innerText 轮询在超大动画 DOM 上拖垮测试。
+    await expect(page.getByRole('heading', { name: '项目总表' })).toBeVisible({ timeout: 15000 });
 
     // 项目总表：数据必须渲染，且 8 行 > 5 触发自动滚动（DOM 内 8×2 行）
     const projectPanel = page.locator('section').filter({ hasText: '项目总表' });
@@ -832,6 +829,510 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
 
     await page.screenshot({ path: 'test-results/smoke-weekly-report-auto-refresh.png' });
     console.log('✅ 冒烟测试通过：周报提交成功后项目列表自动刷新');
+  });
+
+  test('工作台项目编辑 → 投标信息折叠面板保存到 bidding_info', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    let postedProject: any = null;
+    let postedBidding: any = null;
+
+    const demoProject = {
+      id: 101,
+      projectName: '投标信息测试项目',
+      contractNumber: 'HT-BID-001',
+      serviceCategory: '项目管理',
+      businessType: '项目管理',
+      projectStatus: '进行中',
+      implementationStatus: '未开始',
+      contractAmount: 1000000,
+      projectLeader: '张三',
+      currentProgress: 10,
+      taskCount: 0,
+    };
+
+    await page.route(/\/api\/projects\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [demoProject],
+          pagination: { page: 1, limit: 15, total: 1, totalPages: 1 },
+        }),
+      })
+    );
+
+    await page.route(/\/api\/projects\/101\/bidding-info$/, (route) => {
+      if (route.request().method() === 'POST') {
+        postedBidding = route.request().postDataJSON();
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            success: true,
+            data: { id: 1, projectId: 101, ...postedBidding },
+          }),
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: null }),
+      });
+    });
+
+    await page.route(/\/api\/projects\/101$/, (route) => {
+      if (route.request().method() === 'PUT') {
+        postedProject = route.request().postDataJSON();
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ success: true, data: { id: 101 } }),
+        });
+      }
+      return route.continue();
+    });
+
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+
+    const projectRow = page.locator('tbody tr').filter({ hasText: '投标信息测试项目' }).first();
+    await projectRow.getByTitle('编辑').click();
+
+    const modal = page.locator('div.max-w-2xl').filter({
+      has: page.getByRole('heading', { name: '编辑项目' }),
+    }).last();
+    await expect(modal).toBeVisible({ timeout: 10000 });
+
+    await modal.locator('summary').filter({ hasText: '投标信息' }).click();
+    await modal.getByPlaceholder('请输入投标部门').fill('经营部');
+    await modal.getByPlaceholder('请输入招标控制价').fill('120000');
+    await modal.getByPlaceholder('请输入项目成本').fill('80000');
+    await modal.getByPlaceholder('请输入目标利润', { exact: true }).fill('20000');
+    await modal.getByPlaceholder('请输入投标报价').fill('115000');
+    await modal.getByPlaceholder('请输入中标价').fill('110000');
+    await modal.getByPlaceholder('文件费/代理费/专家费等合计').fill('3000');
+
+    await page.screenshot({ path: 'test-results/smoke-bidding-info.png' });
+    await modal.getByRole('button', { name: '保存修改' }).click();
+
+    await expect.poll(() => postedProject).not.toBeNull();
+    await expect.poll(() => postedBidding).not.toBeNull();
+    expect(postedBidding.biddingDepartment).toBe('经营部');
+    expect(Number(postedBidding.biddingControlPrice)).toBe(120000);
+    expect(Number(postedBidding.winningPrice)).toBe(110000);
+    expect(Number(postedBidding.biddingCost)).toBe(3000);
+
+    console.log('✅ 冒烟测试通过：投标信息折叠面板保存并 POST bidding-info');
+  });
+
+  test('新建项目 → 投标信息随项目创建写入 bidding_info', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    let createdProject: any = null;
+    let postedBidding: any = null;
+
+    await page.route(/\/api\/projects\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [],
+          pagination: { page: 1, limit: 15, total: 0, totalPages: 0 },
+        }),
+      })
+    );
+
+    await page.route(/\/api\/projects$/, (route) => {
+      if (route.request().method() === 'POST') {
+        createdProject = route.request().postDataJSON();
+        return route.fulfill({
+          status: 201,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            success: true,
+            data: { id: 202, projectName: createdProject.projectName },
+          }),
+        });
+      }
+      return route.continue();
+    });
+
+    await page.route(/\/api\/projects\/202\/bidding-info$/, (route) => {
+      postedBidding = route.request().postDataJSON();
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: { id: 2, projectId: 202, ...postedBidding } }),
+      });
+    });
+
+    await page.route('**/api/clients', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: [] }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await page.getByRole('button', { name: '新建项目' }).first().click();
+
+    const modal = page.locator('div.max-w-2xl').filter({
+      has: page.getByRole('heading', { name: '新建项目' }),
+    }).last();
+    await expect(modal).toBeVisible({ timeout: 10000 });
+
+    await modal.getByPlaceholder('请输入合同编号').fill('HT-NEW-001');
+    await modal.getByPlaceholder('请输入项目名称').fill('新建投标测试项目');
+    await modal.locator('select').first().selectOption('项目管理');
+    await modal.getByPlaceholder('请输入合同金额').fill('500000');
+    await modal.getByPlaceholder('请输入项目负责人').fill('李四');
+
+    await modal.locator('summary').filter({ hasText: '投标信息' }).click();
+    await modal.getByPlaceholder('请输入投标部门').fill('经营部');
+    await modal.getByPlaceholder('请输入中标价').fill('480000');
+
+    await modal.getByRole('button', { name: '创建项目' }).click();
+
+    await expect.poll(() => createdProject).not.toBeNull();
+    await expect.poll(() => postedBidding).not.toBeNull();
+    expect(createdProject.projectName).toBe('新建投标测试项目');
+    expect(postedBidding.biddingDepartment).toBe('经营部');
+    expect(Number(postedBidding.winningPrice)).toBe(480000);
+
+    console.log('✅ 冒烟测试通过：新建项目同时写入 bidding_info');
+  });
+
+  test('项目详情 → 投标信息缺失 → 去补录自动展开面板', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    let postedProject: any = null;
+    let postedBidding: any = null;
+
+    const demoProject = {
+      id: 303,
+      projectName: '投标补录测试项目',
+      contractNumber: 'HT-BACKFILL-001',
+      serviceCategory: '项目管理',
+      businessType: '项目管理',
+      projectStatus: '进行中',
+      implementationStatus: '未开始',
+      contractAmount: 800000,
+      projectLeader: '王五',
+      currentProgress: 20,
+      taskCount: 0,
+    };
+
+    await page.route(/\/api\/projects\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [demoProject],
+          pagination: { page: 1, limit: 15, total: 1, totalPages: 1 },
+        }),
+      })
+    );
+
+    await page.route(/\/api\/projects\/303\/bidding-info$/, (route) => {
+      if (route.request().method() === 'POST') {
+        postedBidding = route.request().postDataJSON();
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ success: true, data: { id: 3, projectId: 303, ...postedBidding } }),
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: null }),
+      });
+    });
+
+    await page.route(/\/api\/projects\/303\/weekly-reports$/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: [] }),
+      })
+    );
+
+    await page.route(/\/api\/projects\/303$/, (route) => {
+      if (route.request().method() === 'PUT') {
+        postedProject = route.request().postDataJSON();
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ success: true, data: { id: 303 } }),
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: {
+            ...demoProject,
+            receivedAmount: 0,
+            invoicedAmount: 0,
+            lastWeeklyReportAt: null,
+          },
+        }),
+      });
+    });
+
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+
+    const projectRow = page.locator('tbody tr').filter({ hasText: '投标补录测试项目' }).first();
+    await projectRow.getByTitle('查看详情').click();
+
+    await expect(page.getByText('暂无投标信息，建议补录投标部门、控制价、中标价等核心数据。')).toBeVisible({ timeout: 10000 });
+    await page.getByRole('button', { name: '去补录' }).click();
+
+    const modal = page.locator('div.max-w-2xl').filter({
+      has: page.getByRole('heading', { name: '编辑项目' }),
+    }).last();
+    await expect(modal).toBeVisible({ timeout: 10000 });
+
+    // 不点击 summary，面板应已自动展开
+    await expect(modal.getByPlaceholder('请输入投标部门')).toBeVisible({ timeout: 5000 });
+    await modal.getByPlaceholder('请输入投标部门').fill('经营部');
+    await modal.getByPlaceholder('请输入中标价').fill('760000');
+
+    await page.screenshot({ path: 'test-results/smoke-bidding-backfill.png' });
+    await modal.getByRole('button', { name: '保存修改' }).click();
+
+    await expect.poll(() => postedProject).not.toBeNull();
+    await expect.poll(() => postedBidding).not.toBeNull();
+    expect(postedBidding.biddingDepartment).toBe('经营部');
+    expect(Number(postedBidding.winningPrice)).toBe(760000);
+
+    console.log('✅ 冒烟测试通过：项目详情可去补录并自动展开投标信息');
+  });
+
+  test('项目详情 → 快速切换项目时旧请求不会覆盖新项目', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    const projectA = {
+      id: 401,
+      projectName: '竞态项目A',
+      contractNumber: 'HT-RACE-A',
+      serviceCategory: '项目管理',
+      projectStatus: '进行中',
+      projectLeader: '甲',
+      currentProgress: 10,
+      taskCount: 0,
+    };
+    const projectB = {
+      id: 402,
+      projectName: '竞态项目B',
+      contractNumber: 'HT-RACE-B',
+      serviceCategory: '项目管理',
+      projectStatus: '进行中',
+      projectLeader: '乙',
+      currentProgress: 20,
+      taskCount: 0,
+    };
+
+    await page.route(/\/api\/projects\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [projectA, projectB],
+          pagination: { page: 1, limit: 15, total: 2, totalPages: 1 },
+        }),
+      })
+    );
+
+    // A 的投标信息故意慢返回；B 立即返回
+    await page.route(/\/api\/projects\/401\/bidding-info$/, async (route) => {
+      await new Promise(resolve => setTimeout(resolve, 1200));
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: {
+            projectId: 401,
+            biddingDepartment: 'A部门',
+            biddingControlPrice: 100,
+            projectCost: 50,
+            targetProfit: 10,
+            biddingPrice: 90,
+            winningPrice: 80,
+            biddingCost: 5,
+          },
+        }),
+      }).catch(() => {});
+    });
+
+    await page.route(/\/api\/projects\/402\/bidding-info$/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: {
+            projectId: 402,
+            biddingDepartment: 'B部门',
+            biddingControlPrice: 200,
+            projectCost: 100,
+            targetProfit: 20,
+            biddingPrice: 190,
+            winningPrice: 180,
+            biddingCost: 10,
+          },
+        }),
+      })
+    );
+
+    for (const project of [projectA, projectB]) {
+      await page.route(new RegExp(`/api/projects/${project.id}$`), (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            success: true,
+            data: {
+              ...project,
+              receivedAmount: 0,
+              invoicedAmount: 0,
+              lastWeeklyReportAt: null,
+            },
+          }),
+        })
+      );
+      await page.route(new RegExp(`/api/projects/${project.id}/weekly-reports$`), (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ success: true, data: [] }),
+        })
+      );
+    }
+
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+
+    // 打开 A，确认抽屉已出现后立刻关闭
+    const rowA = page.locator('tbody tr').filter({ hasText: '竞态项目A' }).first();
+    await rowA.getByTitle('查看详情').click();
+    await expect(page.getByRole('heading', { name: '竞态项目A' })).toBeVisible({ timeout: 10000 });
+    await page.waitForTimeout(100);
+    await page.locator('div.fixed.top-0.right-0 button').first().click();
+
+    // 立刻打开 B
+    const rowB = page.locator('tbody tr').filter({ hasText: '竞态项目B' }).first();
+    await rowB.getByTitle('查看详情').click();
+    await expect(page.getByRole('heading', { name: '竞态项目B' })).toBeVisible({ timeout: 10000 });
+
+    // B 的数据应立即出现；等待超过 A 的 1200ms 延迟后，A 也不能覆盖 B
+    await expect(page.getByText('B部门')).toBeVisible({ timeout: 10000 });
+    await page.waitForTimeout(1500);
+    await expect(page.getByText('B部门')).toBeVisible();
+    await expect(page.getByText('A部门')).toHaveCount(0);
+
+    await page.screenshot({ path: 'test-results/smoke-drawer-race.png' });
+    console.log('✅ 冒烟测试通过：快速切换项目时旧请求不会覆盖新项目');
+  });
+
+  test('指挥大屏 CEO 驾驶舱 → 毛利润率来自项目分析快照', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+    await page.setViewportSize({ width: 1920, height: 1080 });
+
+    await page.route('**/api/stats/projects-overview', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: {
+            total: 1,
+            inProgress: 1,
+            completed: 0,
+            paused: 0,
+            planning: 0,
+            totalContractAmount: 1000000,
+            avgProgress: 50,
+            weightedProgress: 50,
+            overdueProjects: 0,
+            healthyProjects: 1,
+            categoryCounts: { 项目管理: 1 },
+            analyzedProjectCount: 1,
+            grossProfitRate: 18.5,
+            grossProfitAmount: 185000,
+          },
+        }),
+      })
+    );
+
+    await page.route('**/api/stats/overview*', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: {
+            kpi: {
+              contractAmount: 1000000,
+              targetCost: 800000,
+              receivedAmount: 500000,
+              paymentRate: 50,
+            },
+          },
+        }),
+      })
+    );
+
+    await page.route(/\/api\/projects\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [{
+            id: 1,
+            projectName: '分析快照测试项目',
+            serviceCategory: '项目管理',
+            projectStatus: '进行中',
+            projectLeader: '张三',
+            currentProgress: 50,
+            taskCount: 0,
+          }],
+          pagination: { page: 1, limit: 20, total: 1, totalPages: 1 },
+        }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/', { waitUntil: 'domcontentloaded' });
+    await expect(
+      page.getByRole('heading', { name: /森宇集团·项目作战管控指挥大屏/ })
+    ).toBeVisible({ timeout: 20000 });
+
+    await expect(page.getByText('18.5%')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText('演示数据')).toHaveCount(0);
+
+    await page.screenshot({ path: 'test-results/smoke-dashboard-analysis-profit.png' });
+    console.log('✅ 冒烟测试通过：CEO 驾驶舱使用 project_analysis_data 毛利润率');
   });
 
   test('指挥大屏项目详情 → 周报历史走统一接口并展示新表记录', async ({ page }) => {

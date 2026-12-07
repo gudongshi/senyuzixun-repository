@@ -2783,6 +2783,204 @@ function mapWeeklyReportDbToResponse(dbRecord) {
   return result;
 }
 
+// ============================================================
+// 项目分析快照计算引擎（project_analysis_data）
+// 只 SUM weekly_reports 的 monthly_* 字段，避免与 cumulative_* 重复计算
+// ============================================================
+const PROJECT_ANALYSIS_TYPE = 'monthly';
+const ANALYSIS_IN_FLIGHT = new Map();
+
+function analysisNumber(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function safePercent(numerator, denominator) {
+  if (!Number.isFinite(numerator) || !Number.isFinite(denominator) || denominator === 0) {
+    return null;
+  }
+  return Math.round((numerator / denominator) * 10000) / 100;
+}
+
+function round2(value) {
+  return Math.round(value * 100) / 100;
+}
+
+// 使用服务器本地日期，避免 toISOString() 的 UTC 时区导致“今天”变成昨天
+function getLocalDateString(date = new Date()) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+// 时间线性计划进度：计划开始 → 计划结束，按今天计算 0-100%
+function calculateLinearScheduleRatio(plannedStart, plannedEnd, todayStr) {
+  if (!plannedStart || !plannedEnd) return 0;
+  const start = new Date(`${String(plannedStart).slice(0, 10)}T00:00:00Z`).getTime();
+  const end = new Date(`${String(plannedEnd).slice(0, 10)}T00:00:00Z`).getTime();
+  const today = new Date(`${todayStr}T00:00:00Z`).getTime();
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return 0;
+  if (today <= start) return 0;
+  if (today >= end) return 100;
+  return round2(((today - start) / (end - start)) * 100);
+}
+
+/**
+ * 计算并写入单个项目的分析快照。
+ * 实际总成本口径：直接成本 + 部门管理成本 + 公司分摊成本 + 外部委托付款 + 税金。
+ */
+async function recalculateProjectAnalysis(projectId, projectOverride = null) {
+  let project = projectOverride;
+
+  if (!project) {
+    const { data, error } = await supabase
+      .from('projects')
+      .select('*')
+      .eq('id', projectId)
+      .single();
+    if (error) throw error;
+    project = data;
+  }
+
+  if (!project || project['项目状态'] === '已删除') {
+    return { success: false, error: '项目不存在或已删除' };
+  }
+
+  const { data: reports, error: reportsError } = await supabase
+    .from('weekly_reports')
+    .select('monthly_completed_value, monthly_direct_cost, monthly_dept_cost, monthly_company_cost, monthly_external_payment, monthly_tax, monthly_received_amount')
+    .eq('project_id', projectId)
+    .eq('report_type', 'monthly');
+
+  if (reportsError) throw reportsError;
+
+  const totals = (reports || []).reduce((acc, report) => {
+    acc.output += analysisNumber(report.monthly_completed_value);
+    // TODO: 实际总成本口径待财务确认（当前包含：直接成本 + 部门管理成本 + 公司分摊成本 + 外部委托付款 + 税金）
+    acc.actualCost +=
+      analysisNumber(report.monthly_direct_cost) +
+      analysisNumber(report.monthly_dept_cost) +
+      analysisNumber(report.monthly_company_cost) +
+      analysisNumber(report.monthly_external_payment) +
+      analysisNumber(report.monthly_tax);
+    acc.received += analysisNumber(report.monthly_received_amount);
+    return acc;
+  }, { output: 0, actualCost: 0, received: 0 });
+
+  const contractAmount = analysisNumber(project['合同金额']);
+  const targetCost = analysisNumber(project['目标成本']);
+  const actualProgress = analysisNumber(project['当前进度']);
+  const todayStr = getLocalDateString();
+  const plannedProgress = calculateLinearScheduleRatio(
+    project['计划开始时间'],
+    project['计划结束日期'],
+    todayStr
+  );
+
+  const valueCompletionRatio = safePercent(totals.output, contractAmount);
+  const costTargetRatio = safePercent(totals.actualCost, targetCost);
+  const costValueRatio = safePercent(totals.actualCost, totals.output);
+  const paymentCostRatio = safePercent(totals.received, totals.actualCost);
+  const grossProfitRate = safePercent(totals.output - totals.actualCost, totals.output);
+
+  const valueVariance =
+    valueCompletionRatio === null ? null : round2(valueCompletionRatio - plannedProgress);
+  const costVariance =
+    costTargetRatio === null || valueCompletionRatio === null
+      ? null
+      : round2(costTargetRatio - valueCompletionRatio);
+  const scheduleVariance = round2(actualProgress - plannedProgress);
+
+  const deviations = [valueVariance, costVariance, scheduleVariance]
+    .filter(v => v !== null && Number.isFinite(v));
+  const maxAbsDeviation = deviations.length
+    ? Math.max(...deviations.map(v => Math.abs(v)))
+    : 0;
+  const status = maxAbsDeviation > 10 ? 'red' : maxAbsDeviation > 5 ? 'yellow' : 'green';
+
+  const payload = {
+    project_id: projectId,
+    analysis_date: todayStr,
+    analysis_type: PROJECT_ANALYSIS_TYPE,
+    value_completion_ratio: valueCompletionRatio,
+    cost_target_ratio: costTargetRatio,
+    cost_value_ratio: costValueRatio,
+    schedule_ratio: plannedProgress,
+    payment_cost_ratio: paymentCostRatio,
+    gross_profit_rate: grossProfitRate,
+    status_indicators: {
+      status,
+      maxAbsDeviation,
+      thresholds: { yellow: 5, red: 10 },
+      valueVariance,
+      costVariance,
+      scheduleVariance,
+      plannedProgress,
+      actualProgress,
+      totals,
+    },
+  };
+
+  const { data: existing, error: findError } = await supabase
+    .from('project_analysis_data')
+    .select('id')
+    .eq('project_id', projectId)
+    .eq('analysis_type', PROJECT_ANALYSIS_TYPE)
+    .eq('analysis_date', todayStr)
+    .order('id', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (findError) throw findError;
+
+  if (existing) {
+    const { error: updateError } = await supabase
+      .from('project_analysis_data')
+      .update(payload)
+      .eq('id', existing.id);
+    if (updateError) throw updateError;
+  } else {
+    const { error: insertError } = await supabase
+      .from('project_analysis_data')
+      .insert(payload);
+    if (insertError) throw insertError;
+  }
+
+  return { success: true, data: payload };
+}
+
+// 同一项目并发去重：避免列表刷新 + 周报提交同时触发重复计算
+function scheduleProjectAnalysis(projectId, projectOverride = null) {
+  if (ANALYSIS_IN_FLIGHT.has(projectId)) {
+    return ANALYSIS_IN_FLIGHT.get(projectId);
+  }
+
+  const task = recalculateProjectAnalysis(projectId, projectOverride)
+    .catch(err => {
+      console.error(`❌ 项目分析快照计算失败 (projectId=${projectId}):`, err.message);
+      return { success: false, error: err.message };
+    })
+    .finally(() => {
+      ANALYSIS_IN_FLIGHT.delete(projectId);
+    });
+
+  ANALYSIS_IN_FLIGHT.set(projectId, task);
+  return task;
+}
+
+async function recalculateAllProjectAnalysis() {
+  const { data: projects, error } = await supabase
+    .from('projects')
+    .select('*')
+    .neq('项目状态', '已删除');
+  if (error) throw error;
+
+  for (const project of projects || []) {
+    await scheduleProjectAnalysis(project.id, project);
+  }
+}
+
 // AI 项目分析函数（完整实现）
 async function triggerProjectAIAnalysis(projectId) {
   console.log(`🤖 开始项目 AI 分析: projectId=${projectId}`);
@@ -3017,6 +3215,12 @@ app.get('/api/projects', authMiddleware, async (req, res) => {
 
     console.log(`✅ 返回 ${projectsWithTaskCount.length} 条项目记录，总数: ${count}`);
 
+    // 只刷新当前页返回的项目，禁止在列表接口里全量遍历；全量回填走 recalculateAllProjectAnalysis
+    const pageProjects = (data || []).slice(0, limit);
+    pageProjects.forEach(project => {
+      void scheduleProjectAnalysis(project.id, project);
+    });
+
     res.json({
       success: true,
       data: projectsWithTaskCount,
@@ -3139,6 +3343,188 @@ app.get('/api/projects/:id', authMiddleware, async (req, res) => {
     res.json({ success: true, data: result });
   } catch (err) {
     console.error('❌ 获取项目详情失败:', err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// ============================================================
+// 投标信息接口（bidding_info）
+// ============================================================
+const BIDDING_FIELD_MAP_TO_DB = {
+  contractId: 'contract_id',
+  biddingDepartment: 'bidding_department',
+  projectName: 'project_name',
+  projectType: 'project_type',
+  servicePeriod: 'service_period',
+  biddingControlPrice: 'bidding_control_price',
+  projectCost: 'project_cost',
+  targetProfit: 'target_profit',
+  biddingPrice: 'bidding_price',
+  winningPrice: 'winning_price',
+  biddingCost: 'bidding_cost',
+  biddingCostDetail: 'bidding_cost_detail',
+};
+
+const BIDDING_NUMERIC_FIELDS = new Set([
+  'biddingControlPrice',
+  'projectCost',
+  'targetProfit',
+  'biddingPrice',
+  'winningPrice',
+  'biddingCost',
+]);
+
+const BIDDING_FIELD_MAP_FROM_DB = {
+  contract_id: 'contractId',
+  bidding_department: 'biddingDepartment',
+  project_name: 'projectName',
+  project_type: 'projectType',
+  service_period: 'servicePeriod',
+  bidding_control_price: 'biddingControlPrice',
+  project_cost: 'projectCost',
+  target_profit: 'targetProfit',
+  bidding_price: 'biddingPrice',
+  winning_price: 'winningPrice',
+  bidding_cost: 'biddingCost',
+  bidding_cost_detail: 'biddingCostDetail',
+};
+
+function mapBiddingDbToResponse(record) {
+  if (!record) return null;
+  const result = {
+    id: record.id,
+    projectId: record.project_id,
+  };
+  for (const [dbKey, enKey] of Object.entries(BIDDING_FIELD_MAP_FROM_DB)) {
+    result[enKey] = record[dbKey] !== undefined ? record[dbKey] : null;
+  }
+  result.createdAt = record.created_at;
+  result.updatedAt = record.updated_at;
+  return result;
+}
+
+// GET /api/projects/:id/bidding-info - 读取项目投标信息
+app.get('/api/projects/:id/bidding-info', authMiddleware, async (req, res) => {
+  try {
+    const { id } = req.params;
+    console.log(`📋 GET /api/projects/${id}/bidding-info`);
+
+    const { data, error } = await supabase
+      .from('bidding_info')
+      .select('*')
+      .eq('project_id', id)
+      .order('id', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (error) throw error;
+
+    res.json({ success: true, data: data ? mapBiddingDbToResponse(data) : null });
+  } catch (err) {
+    console.error('❌ 获取投标信息失败:', err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// POST /api/projects/:id/bidding-info - 保存项目投标信息（有则更新，无则新增）
+app.post('/api/projects/:id/bidding-info', authMiddleware, async (req, res) => {
+  try {
+    const { id } = req.params;
+    console.log(`📋 POST /api/projects/${id}/bidding-info`);
+
+    const providedKeys = Object.keys(BIDDING_FIELD_MAP_TO_DB)
+      .filter(key => req.body[key] !== undefined);
+    if (providedKeys.length === 0) {
+      return res.status(400).json({ success: false, error: '没有需要保存的投标信息字段' });
+    }
+
+    const { data: project, error: projectError } = await supabase
+      .from('projects')
+      .select('id, 项目名称, 业务类型, contract_id, 项目状态')
+      .eq('id', id)
+      .single();
+
+    if (projectError) {
+      if (projectError.code === 'PGRST116') {
+        return res.status(404).json({ success: false, error: '项目不存在' });
+      }
+      throw projectError;
+    }
+
+    if (project['项目状态'] === '已删除') {
+      return res.status(400).json({ success: false, error: '项目已删除，无法保存投标信息' });
+    }
+
+    const record = {};
+    for (const [enKey, dbKey] of Object.entries(BIDDING_FIELD_MAP_TO_DB)) {
+      if (req.body[enKey] === undefined) continue;
+
+      let value = req.body[enKey];
+      if (BIDDING_NUMERIC_FIELDS.has(enKey)) {
+        if (value === '' || value === null) {
+          value = null;
+        } else {
+          value = Number(value);
+          if (!Number.isFinite(value)) {
+            return res.status(400).json({ success: false, error: `${enKey} 必须为数字` });
+          }
+        }
+      }
+
+      if (enKey === 'biddingCostDetail' && typeof value === 'string') {
+        if (!value.trim()) {
+          value = null;
+        } else {
+          try {
+            value = JSON.parse(value);
+          } catch {
+            return res.status(400).json({ success: false, error: 'biddingCostDetail 必须为合法 JSON' });
+          }
+        }
+      }
+
+      record[dbKey] = value;
+    }
+
+    record.project_id = project.id;
+    if (record.project_name === undefined) record.project_name = project['项目名称'] || null;
+    if (record.project_type === undefined) record.project_type = project['业务类型'] || null;
+    if (record.contract_id === undefined) record.contract_id = project.contract_id ?? null;
+
+    const { data: existing, error: findError } = await supabase
+      .from('bidding_info')
+      .select('id')
+      .eq('project_id', project.id)
+      .order('id', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (findError) throw findError;
+
+    let saved;
+    if (existing) {
+      const { data, error } = await supabase
+        .from('bidding_info')
+        .update(record)
+        .eq('id', existing.id)
+        .select()
+        .single();
+      if (error) throw error;
+      saved = data;
+    } else {
+      const { data, error } = await supabase
+        .from('bidding_info')
+        .insert(record)
+        .select()
+        .single();
+      if (error) throw error;
+      saved = data;
+    }
+
+    console.log(`✅ 投标信息已保存: projectId=${project.id}, biddingId=${saved.id}`);
+    res.json({ success: true, data: mapBiddingDbToResponse(saved) });
+  } catch (err) {
+    console.error('❌ 保存投标信息失败:', err);
     res.status(500).json({ success: false, error: err.message });
   }
 });
@@ -3379,6 +3765,9 @@ app.post('/api/projects', authMiddleware, async (req, res) => {
 
     console.log('✅ 项目创建成功:', data['合同编号']);
 
+    // 新项目立即生成分析快照
+    void scheduleProjectAnalysis(data.id, data);
+
     // 异步同步到钉钉AI表格（不阻塞响应）
     syncProjectToDingTalk(data).then(result => {
       console.log('📤 钉钉同步结果:', result.message);
@@ -3438,6 +3827,9 @@ app.put('/api/projects/:id', authMiddleware, async (req, res) => {
     }
 
     console.log('✅ 项目更新成功:', data['合同编号']);
+
+    // 合同额/目标成本/计划日期变化后重算分析快照
+    void scheduleProjectAnalysis(data.id, data);
 
     // 异步同步到钉钉AI表格（不阻塞响应）
     syncProjectToDingTalk(data).then(result => {
@@ -3854,7 +4246,7 @@ app.post('/api/weekly-reports', authMiddleware, async (req, res) => {
     // 严格绑定：周报/月报必须挂到存在且未删除的项目
     const { data: project, error: projectError } = await supabase
       .from('projects')
-      .select('id, 项目状态, 最近周报日期')
+      .select('*')
       .eq('id', projectId)
       .single();
 
@@ -3928,6 +4320,9 @@ app.post('/api/weekly-reports', authMiddleware, async (req, res) => {
         `最近周报日期=${projectUpdate['最近周报日期'] ?? '未变更'}`
       );
     }
+
+    // 周报新增后重算项目分析快照（读取最新的项目当前进度）
+    void scheduleProjectAnalysis(projectId);
 
     console.log('✅ 周报创建成功:', data.id, '项目ID:', projectId);
     res.status(201).json({ success: true, data: mapWeeklyReportFromDb(data) });
@@ -4061,6 +4456,10 @@ app.put('/api/weekly-reports/:id', authMiddleware, async (req, res) => {
     }
 
     console.log('✅ 周报更新成功:', data.id);
+
+    // 周报内容变化后重算项目分析快照
+    void scheduleProjectAnalysis(data.project_id);
+
     res.json({ success: true, data: mapWeeklyReportFromDb(data) });
   } catch (err) {
     console.error('❌ 更新周报异常:', err);
@@ -4107,6 +4506,10 @@ app.delete('/api/weekly-reports/:id', authMiddleware, async (req, res) => {
     }
 
     console.log('✅ 周报已删除:', id);
+
+    // 删除周报后重算项目分析快照
+    void scheduleProjectAnalysis(existing.project_id);
+
     res.json({ success: true, message: '周报已删除' });
   } catch (err) {
     console.error('❌ 删除周报异常:', err);
@@ -4203,6 +4606,7 @@ app.put('/api/weekly-reports/financial/batch', authMiddleware, async (req, res) 
     let successCount = 0;
     let failCount = 0;
     const errors = [];
+    const successfulIds = [];
 
     for (const record of records) {
       try {
@@ -4238,11 +4642,23 @@ app.put('/api/weekly-reports/financial/batch', authMiddleware, async (req, res) 
           errors.push({ id, error: error.message });
         } else {
           successCount++;
+          successfulIds.push(id);
         }
       } catch (err) {
         failCount++;
         errors.push({ id: record.id, error: err.message });
       }
+    }
+
+    if (successfulIds.length > 0) {
+      const { data: updatedReports } = await supabase
+        .from('weekly_reports')
+        .select('project_id')
+        .in('id', successfulIds);
+      const projectIds = [...new Set((updatedReports || []).map(r => r.project_id).filter(Boolean))];
+      projectIds.forEach(projectId => {
+        void scheduleProjectAnalysis(projectId);
+      });
     }
 
     console.log(`✅ 财务批量更新完成: 成功=${successCount}, 失败=${failCount}`);
@@ -4284,7 +4700,7 @@ app.get('/api/stats/projects-overview', async (req, res) => {
     let weightedProgressSum = 0;
     let contractWeightSum = 0;
     let overdueProjects = 0;
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getLocalDateString();
     const categoryCounts = {};
 
     list.forEach(project => {
@@ -4323,6 +4739,52 @@ app.get('/api/stats/projects-overview', async (req, res) => {
       categoryCounts[cat] = (categoryCounts[cat] || 0) + 1;
     });
 
+    // 读取项目分析快照，按合同金额加权汇总真实毛利润率
+    // 不按“今天”过滤：永远取每个项目历史最新的一条快照。
+    // 同一天若有多条，用 id 倒序取最后写入的一条。
+    const { data: analysisRows, error: analysisError } = await supabase
+      .from('project_analysis_data')
+      .select('id, project_id, analysis_date, analysis_type, gross_profit_rate')
+      .eq('analysis_type', PROJECT_ANALYSIS_TYPE)
+      .order('analysis_date', { ascending: false })
+      .order('id', { ascending: false });
+
+    if (analysisError) {
+      console.warn('⚠️ 读取项目分析快照失败:', analysisError.message);
+    }
+
+    const latestAnalysisMap = new Map();
+    for (const row of (analysisRows || [])) {
+      if (!latestAnalysisMap.has(row.project_id)) {
+        latestAnalysisMap.set(row.project_id, row);
+      }
+    }
+
+    let analyzedProjectCount = 0;
+    let profitWeightedSum = 0;
+    let profitWeightSum = 0;
+    for (const project of list) {
+      const analysis = latestAnalysisMap.get(project.id);
+      const rawRate = analysis?.gross_profit_rate;
+      // null/undefined 表示该项目还没有可计算的产值，不能按 0% 利润参与汇总
+      if (rawRate === null || rawRate === undefined) continue;
+
+      const rate = Number(rawRate);
+      const contractAmount = parseFloat(project['合同金额']);
+      if (Number.isFinite(rate) && Number.isFinite(contractAmount) && contractAmount > 0) {
+        analyzedProjectCount++;
+        profitWeightedSum += rate * contractAmount;
+        profitWeightSum += contractAmount;
+      }
+    }
+
+    const grossProfitRate = profitWeightSum > 0
+      ? Math.round((profitWeightedSum / profitWeightSum) * 100) / 100
+      : null;
+    const grossProfitAmount = profitWeightSum > 0
+      ? Math.round((profitWeightedSum / 100) * 100) / 100
+      : 0;
+
     const avgProgress = progressCount > 0
       ? Math.round((progressSum / progressCount) * 10) / 10
       : 0;
@@ -4343,9 +4805,12 @@ app.get('/api/stats/projects-overview', async (req, res) => {
       overdueProjects,
       healthyProjects: Math.max(0, total - overdueProjects),
       categoryCounts,
+      analyzedProjectCount,
+      grossProfitRate,
+      grossProfitAmount,
     };
 
-    console.log(`✅ 项目总览KPI: 总数=${total}, 进行中=${inProgress}, 已结项=${completed}, 暂停=${paused}, 规划中=${planning}, 合同总金额=${totalContractAmount}, 平均进度=${avgProgress}%`);
+    console.log(`✅ 项目总览KPI: 总数=${total}, 进行中=${inProgress}, 已结项=${completed}, 暂停=${paused}, 规划中=${planning}, 合同总金额=${totalContractAmount}, 平均进度=${avgProgress}%, 分析项目=${analyzedProjectCount}, 毛利润率=${grossProfitRate ?? '-'}%`);
 
     res.json({ success: true, data: result });
   } catch (err) {
@@ -4780,6 +5245,9 @@ app.post('/api/projects/:id/weekly-report', authMiddleware, async (req, res) => 
     } else {
       console.log(`✅ 项目进度已更新: ${projectName}, 当前进度=${currentProgress}%, 最近周报日期=${reportDate}`);
     }
+
+    // 项目进度变化后重算分析快照
+    void scheduleProjectAnalysis(id);
 
     // 异步触发 AI 项目分析（不阻塞响应）
     triggerProjectAIAnalysis(id).then(result => {
