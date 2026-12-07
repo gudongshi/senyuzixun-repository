@@ -366,7 +366,7 @@ export default function TaskList({
         <div className="flex-1 min-w-0">
           <div className="truncate text-sm font-medium text-slate-200">{task['任务名称']}</div>
           <div className="truncate text-[11px] text-slate-500">
-            {task['所属项目'] || '未关联项目'} · {task['责任人'] || '未分配'}
+            {task['所属项目'] || '独立任务'} · {task['责任人'] || '未分配'}
           </div>
           <div className="mt-1 flex items-center gap-1.5">
             <div className="h-1 flex-1 min-w-0 rounded-full bg-slate-700/70">

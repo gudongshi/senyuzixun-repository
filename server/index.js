@@ -2953,7 +2953,11 @@ app.get('/api/projects', authMiddleware, async (req, res) => {
 
     console.log(`📋 GET /api/projects - page=${page}, limit=${limit}, status=${status || '-'}, category=${category || '-'}, leader=${leader || '-'}, search=${search || '-'}`);
 
-    let query = supabase.from('projects').select('*', { count: 'exact' });
+    // 软删除过滤：所有项目列表统一排除“已删除”，避免删除后仍出现在工作台/大屏
+    let query = supabase
+      .from('projects')
+      .select('*', { count: 'exact' })
+      .neq('项目状态', '已删除');
 
     // 数据隔离：超级管理员 / 大屏角色看全量，普通员工仅查询自己负责的项目
     const isExecutive = req.user?.roles?.dashboard === true || req.user?.role === 'super_admin';
@@ -3847,6 +3851,34 @@ app.post('/api/weekly-reports', authMiddleware, async (req, res) => {
       }
     }
 
+    // 严格绑定：周报/月报必须挂到存在且未删除的项目
+    const { data: project, error: projectError } = await supabase
+      .from('projects')
+      .select('id, 项目状态, 最近周报日期')
+      .eq('id', projectId)
+      .single();
+
+    if (projectError) {
+      if (projectError.code === 'PGRST116') {
+        return res.status(404).json({ success: false, error: '项目不存在，无法提交周报' });
+      }
+      throw projectError;
+    }
+
+    if (project['项目状态'] === '已删除') {
+      return res.status(400).json({ success: false, error: '项目已删除，无法提交周报' });
+    }
+
+    // 当前进度（可选）：只接受 0-100 的合法数字
+    const hasProgress =
+      req.body.currentProgress !== undefined &&
+      req.body.currentProgress !== null &&
+      req.body.currentProgress !== '';
+    const parsedProgress = hasProgress ? Number(req.body.currentProgress) : null;
+    if (hasProgress && (!Number.isFinite(parsedProgress) || parsedProgress < 0 || parsedProgress > 100)) {
+      return res.status(400).json({ success: false, error: 'currentProgress 必须为 0-100 的数字' });
+    }
+
     const record = mapWeeklyReportToDb(req.body);
 
     const { data, error } = await supabase
@@ -3858,6 +3890,43 @@ app.post('/api/weekly-reports', authMiddleware, async (req, res) => {
     if (error) {
       console.error('❌ 创建周报失败:', error);
       return res.status(500).json({ success: false, error: error.message });
+    }
+
+    // 回写项目主表：进度取本次填报值；最近报告日期只前进、不回退
+    const projectUpdate = {};
+    if (hasProgress) {
+      projectUpdate['当前进度'] = parsedProgress;
+    }
+
+    const existingLastDate = project['最近周报日期']
+      ? String(project['最近周报日期']).slice(0, 10)
+      : '';
+    const nextReportDate = String(reportDate).slice(0, 10);
+    if (!existingLastDate || nextReportDate >= existingLastDate) {
+      projectUpdate['最近周报日期'] = nextReportDate;
+    }
+
+    if (Object.keys(projectUpdate).length > 0) {
+      const { error: projectUpdateError } = await supabase
+        .from('projects')
+        .update(projectUpdate)
+        .eq('id', projectId)
+        .neq('项目状态', '已删除');
+
+      if (projectUpdateError) {
+        console.error(`❌ 周报已创建，但同步项目主表失败 (projectId=${projectId}):`, projectUpdateError);
+        return res.status(201).json({
+          success: true,
+          data: mapWeeklyReportFromDb(data),
+          warning: '周报已保存，但项目进度同步失败，请联系管理员',
+        });
+      }
+
+      console.log(
+        `✅ 项目主表已同步: projectId=${projectId}, ` +
+        `进度=${projectUpdate['当前进度'] ?? '未变更'}, ` +
+        `最近周报日期=${projectUpdate['最近周报日期'] ?? '未变更'}`
+      );
     }
 
     console.log('✅ 周报创建成功:', data.id, '项目ID:', projectId);
@@ -4733,19 +4802,57 @@ app.post('/api/projects/:id/weekly-report', authMiddleware, async (req, res) => 
 app.get('/api/projects/:id/weekly-reports', authMiddleware, async (req, res) => {
   try {
     const { id } = req.params;
-    console.log(`📋 GET /api/projects/${id}/weekly-reports`);
+    console.log(`📋 GET /api/projects/${id}/weekly-reports (优先新表 + 旧表补历史)`);
 
-    const { data, error } = await supabase
-      .from('project_weekly_reports')
-      .select('*')
-      .eq('project_id', id)
-      .order('report_date', { ascending: false });
+    const [newRes, legacyRes] = await Promise.all([
+      supabase
+        .from('weekly_reports')
+        .select('*')
+        .eq('project_id', id)
+        .order('report_date', { ascending: false }),
+      supabase
+        .from('project_weekly_reports')
+        .select('*')
+        .eq('project_id', id)
+        .order('report_date', { ascending: false }),
+    ]);
 
-    if (error) throw error;
+    // 任一张表可读就返回；两张都失败才报错
+    if (newRes.error && legacyRes.error) throw newRes.error;
+    if (newRes.error) console.warn('⚠️ 读取新周报表失败，仅返回旧表:', newRes.error.message);
+    if (legacyRes.error) console.warn('⚠️ 读取旧周报表失败，仅返回新表:', legacyRes.error.message);
 
-    const result = (data || []).map(record => mapWeeklyReportDbToResponse(record));
+    // 同一日期、同一报告类型：新表优先；旧表只补新表没有的历史记录
+    const mergedMap = new Map();
+    const makeKey = (report) =>
+      `${String(report.reportDate || '').slice(0, 10)}|${report.reportType || 'weekly'}`;
 
-    console.log(`✅ 周报历史: project=${id}, 共 ${result.length} 条记录`);
+    for (const record of (newRes.data || [])) {
+      const mapped = mapWeeklyReportFromDb(record);
+      mergedMap.set(makeKey(mapped), { ...mapped, dataSource: 'weekly_reports' });
+    }
+
+    for (const record of (legacyRes.data || [])) {
+      const mapped = mapWeeklyReportDbToResponse(record);
+      const key = makeKey(mapped);
+      if (!mergedMap.has(key)) {
+        mergedMap.set(key, { ...mapped, dataSource: 'project_weekly_reports' });
+      }
+    }
+
+    const result = Array.from(mergedMap.values()).sort((a, b) => {
+      const dateDiff = String(b.reportDate || '').localeCompare(String(a.reportDate || ''));
+      if (dateDiff !== 0) return dateDiff;
+      const sourceDiff =
+        (b.dataSource === 'weekly_reports' ? 1 : 0) -
+        (a.dataSource === 'weekly_reports' ? 1 : 0);
+      return sourceDiff || ((b.id || 0) - (a.id || 0));
+    });
+
+    console.log(
+      `✅ 周报历史(合并): project=${id}, 新表 ${newRes.data?.length || 0} 条, ` +
+      `旧表 ${legacyRes.data?.length || 0} 条, 合并后 ${result.length} 条`
+    );
 
     res.json({ success: true, data: result });
   } catch (err) {

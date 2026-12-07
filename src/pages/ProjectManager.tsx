@@ -1715,7 +1715,7 @@ function ProjectDetailDrawer({
                     <div className="flex justify-between items-center mb-3">
                       <span className="text-slate-200 font-semibold text-sm">{report.reportDate}</span>
                       <div className="flex items-center gap-3">
-                        <span className="text-slate-400 text-xs">进度: {report.currentProgress}%</span>
+                        <span className="text-slate-400 text-xs">进度: {report.currentProgress ?? 0}%</span>
                         {report.riskSelfAssessment && (
                           <span className={`px-2 py-0.5 rounded text-xs border ${
                             report.riskSelfAssessment === '高' ? 'border-red-500/30 text-red-400 bg-red-900/20' :
@@ -1729,7 +1729,7 @@ function ProjectDetailDrawer({
                     </div>
                     <div className="w-full bg-slate-600/50 rounded-full h-2 mb-3">
                       <div className="bg-slate-900 h-2 rounded-full transition-all"
-                        style={{ width: `${report.currentProgress}%` }} />
+                        style={{ width: `${report.currentProgress ?? 0}%` }} />
                     </div>
                     <div className="space-y-2 text-sm">
                       <div>
@@ -3061,7 +3061,7 @@ export default function ProjectManager() {
               </div>
               <h3 className="text-sm font-semibold text-slate-900">我的项目</h3>
             </div>
-            <p className="text-3xl font-bold text-blue-600 leading-none">{projects.length}</p>
+            <p className="text-3xl font-bold text-blue-600 leading-none">{pagination.total}</p>
             <p className="text-xs text-slate-600 mt-1.5">查看我负责的所有项目</p>
           </div>
 

@@ -236,8 +236,8 @@ function ProjectDetailDrawerSimple({
     if (!project) return;
     setReportsLoading(true);
     try {
-      console.log(`📋 获取项目周报历史 projectId=${project.id}`);
-      const resp = await fetch(`/api/weekly-reports?projectId=${project.id}&limit=50`);
+      console.log(`📋 获取项目周报历史 projectId=${project.id}（统一接口：新表优先 + 旧表补历史）`);
+      const resp = await fetch(`/api/projects/${project.id}/weekly-reports`);
       const result = await resp.json();
       if (result.success) {
         console.log(`✅ 周报历史返回 ${result.data?.length || 0} 条记录`);

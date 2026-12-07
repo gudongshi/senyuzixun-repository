@@ -705,6 +705,179 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     console.log('✅ 冒烟测试通过：员工工作台首页对比度/品牌蓝/悬浮动效正常');
   });
 
+  test('员工工作台首页 → “我的项目”卡片显示分页总数', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    // 当前页只返回 1 条，但总数 42：卡片必须显示 42，而不是 projects.length=1
+    await page.route(/\/api\/projects\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [{
+            id: 101,
+            projectName: '分页总数测试项目',
+            serviceCategory: '项目管理',
+            projectStatus: '进行中',
+            projectLeader: '张三',
+            currentProgress: 30,
+            taskCount: 0,
+          }],
+          pagination: { page: 1, limit: 15, total: 42, totalPages: 3 },
+        }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+
+    const myProjectsCard = page.locator('.saas-card').first();
+    await expect(myProjectsCard.getByRole('heading', { name: '我的项目' })).toBeVisible({ timeout: 10000 });
+    await expect(myProjectsCard.locator('p').first()).toHaveText('42');
+
+    await page.screenshot({ path: 'test-results/smoke-my-projects-total.png' });
+    console.log('✅ 冒烟测试通过：我的项目卡片使用 pagination.total');
+  });
+
+  test('指挥大屏项目详情 → 周报历史走统一接口并展示新表记录', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+    await page.setViewportSize({ width: 1920, height: 1080 });
+
+    const demoProject = {
+      id: 1,
+      projectName: '统一周报读取测试项目',
+      contractNumber: 'HT-TEST-001',
+      serviceCategory: '项目管理',
+      projectStatus: '进行中',
+      projectLeader: '张三',
+      currentProgress: 66,
+      taskCount: 0,
+    };
+
+    await page.route(/\/api\/projects\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [demoProject],
+          pagination: { page: 1, limit: 20, total: 1, totalPages: 1 },
+        }),
+      })
+    );
+
+    // 统一接口：新表记录
+    await page.route('**/api/projects/1/weekly-reports', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [{
+            id: 9001,
+            projectId: 1,
+            reportDate: '2026-12-01',
+            reportType: 'weekly',
+            currentProgress: 66,
+            weeklySummary: '新表周报-统一读取',
+            issuesEncountered: '',
+            nextWeekPlan: '',
+            riskSelfAssessment: '低',
+            dataSource: 'weekly_reports',
+          }],
+        }),
+      })
+    );
+
+    await page.route('**/api/projects/1', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: demoProject }),
+      })
+    );
+
+    // 避免打开抽屉时真实调用 AI 分析
+    await page.route('**/api/ai/project-analysis/1', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: {
+            riskScore: 10,
+            riskLevel: '低风险',
+            riskAlerts: [],
+            suggestions: [],
+            analysisSummary: '测试分析',
+            analyzedAt: new Date().toISOString(),
+          },
+        }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/', { waitUntil: 'domcontentloaded' });
+    await expect(
+      page.getByRole('heading', { name: /森宇集团·项目作战管控指挥大屏/ })
+    ).toBeVisible({ timeout: 20000 });
+
+    await page.getByText('统一周报读取测试项目').first().click();
+    await page.getByRole('button', { name: '周报历史' }).click();
+    await expect(page.getByText('新表周报-统一读取')).toBeVisible({ timeout: 10000 });
+
+    await page.screenshot({ path: 'test-results/smoke-dashboard-unified-reports.png' });
+    console.log('✅ 冒烟测试通过：大屏项目详情从统一接口读取新表周报');
+  });
+
+  test('指挥大屏任务总表 → 无项目任务显示“独立任务”', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+    await page.setViewportSize({ width: 1920, height: 1080 });
+
+    await page.route(/\/api\/tasks\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [{
+            id: 'independent-task-1',
+            '任务名称': '独立任务展示测试',
+            '当前进度(%)': 30,
+            '状态': '进行中',
+            '风险等级': '中风险',
+            '责任人': '',
+            '任务分类': '行政',
+            '所属项目': '',
+            project_id: null,
+            created_at: new Date().toISOString(),
+          }],
+          pagination: { page: 1, total: 1, totalPages: 1 },
+        }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/', { waitUntil: 'domcontentloaded' });
+    await expect(
+      page.getByRole('heading', { name: /森宇集团·项目作战管控指挥大屏/ })
+    ).toBeVisible({ timeout: 20000 });
+
+    const taskPanel = page.locator('section').filter({ hasText: '任务总表' }).last();
+    await taskPanel.getByRole('button', { name: '高级筛选' }).click();
+    await page.getByPlaceholder('🔍 任务名称...').fill('独立任务展示测试');
+    await page.getByRole('button', { name: '完成' }).click();
+
+    await expect(taskPanel.getByText('独立任务 · 未分配')).toBeVisible({ timeout: 10000 });
+    await page.screenshot({ path: 'test-results/smoke-task-independent.png' });
+    console.log('✅ 冒烟测试通过：无项目任务显示为独立任务');
+  });
+
   test('系统设置 → 基础数据配置（在职人数）', async ({ page }) => {
     await page.context().addCookies([
       { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
