@@ -2237,11 +2237,12 @@ function WeeklyReportFormModal({
 // WeeklyReportManager 子组件（周报管理区块）
 // ============================================================
 function WeeklyReportManager({
-  projects, user, onModalOpenChange
+  projects, user, onModalOpenChange, onProjectUpdated
 }: {
   projects: Project[];
   user: UserInfo | null;
   onModalOpenChange?: (open: boolean) => void;
+  onProjectUpdated?: () => void;
 }) {
   const [selectedProjectId, setSelectedProjectId] = useState<string>('');
   const [reports, setReports] = useState<WeeklyReportFull[]>([]);
@@ -2476,7 +2477,11 @@ function WeeklyReportManager({
         projectId={parseInt(selectedProjectId) || 0}
         projectBusinessType={projectBusinessType}
         onClose={() => { setReportModalOpen(false); setEditingReport(null); }}
-        onSuccess={() => fetchReports(reportsPage)}
+        onSuccess={() => {
+          fetchReports(reportsPage);
+          // 新周报/月报已回写 projects.当前进度 / 最近周报日期，通知父级立即刷新项目列表
+          onProjectUpdated?.();
+        }}
         />
       </ErrorBoundary>
 
@@ -2746,6 +2751,12 @@ export default function ProjectManager() {
       setLoading(false);
     }
   }, [search, filterStatus, filterCategory]);
+
+  // 周报/月报提交成功：立即刷新工作台项目列表，进度条和“最近周报”无需 F5
+  const handleReportSubmitted = useCallback(() => {
+    console.log('📋 周报提交成功，立即刷新项目列表');
+    fetchProjects(pagination.page);
+  }, [fetchProjects, pagination.page]);
 
   useEffect(() => {
     fetchProjects(1);
@@ -3141,7 +3152,12 @@ export default function ProjectManager() {
       {/* ============================================================ */}
       <div id="weekly-report-manager">
       <ErrorBoundary fallbackLabel="周报管理">
-        <WeeklyReportManager projects={projects} user={user} onModalOpenChange={setReportManagerModalOpen} />
+        <WeeklyReportManager
+          projects={projects}
+          user={user}
+          onModalOpenChange={setReportManagerModalOpen}
+          onProjectUpdated={handleReportSubmitted}
+        />
       </ErrorBoundary>
       </div>
 
@@ -3309,7 +3325,7 @@ export default function ProjectManager() {
         projectId={weeklyReportProject?.id || 0}
         projectName={weeklyReportProject?.projectName || ''}
         onClose={() => { setWeeklyReportModalOpen(false); setWeeklyReportProject(null); }}
-        onSuccess={() => fetchProjects(pagination.page)}
+        onSuccess={handleReportSubmitted}
       />
 
       <ConfirmDialog

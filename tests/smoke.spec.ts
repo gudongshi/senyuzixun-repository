@@ -742,6 +742,98 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     console.log('✅ 冒烟测试通过：我的项目卡片使用 pagination.total');
   });
 
+  test('工作台周报管理 → 提交成功后自动刷新项目列表', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    let projectProgress = 10;
+    let lastWeeklyReportAt: string | null = null;
+    let projectFetchCount = 0;
+    let reportPostCount = 0;
+
+    await page.route(/\/api\/projects\?/, (route) => {
+      projectFetchCount++;
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [{
+            id: 101,
+            projectName: '自动刷新测试项目',
+            contractNumber: 'HT-AUTO-001',
+            serviceCategory: '项目管理',
+            businessType: '项目管理',
+            projectStatus: '进行中',
+            projectLeader: '张三',
+            currentProgress: projectProgress,
+            lastWeeklyReportAt,
+            taskCount: 0,
+          }],
+          pagination: { page: 1, limit: 15, total: 1, totalPages: 1 },
+        }),
+      });
+    });
+
+    await page.route(/\/api\/weekly-reports(?:\?.*)?$/, (route) => {
+      if (route.request().method() === 'POST') {
+        reportPostCount++;
+        projectProgress = 55;
+        lastWeeklyReportAt = '2026-12-07';
+        return route.fulfill({
+          status: 201,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            success: true,
+            data: {
+              id: 8001,
+              projectId: 101,
+              reportDate: '2026-12-07',
+              reportType: 'weekly',
+              currentProgress: 55,
+              weeklySummary: '自动刷新测试周报',
+            },
+          }),
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [],
+          pagination: { page: 1, limit: 20, total: 0, totalPages: 0 },
+        }),
+      });
+    });
+
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+
+    const projectRow = page.locator('tbody tr').filter({ hasText: '自动刷新测试项目' }).first();
+    await expect(projectRow).toBeVisible({ timeout: 10000 });
+    await expect(projectRow.getByText('10%')).toBeVisible();
+
+    // 打开周报管理 → 选中项目 → 新建周报
+    await page.locator('#weekly-report-manager button[data-expand-toggle]').click();
+    await page.locator('#weekly-report-manager select').first().selectOption('101');
+    await page.getByRole('button', { name: '新建周报' }).click();
+
+    await page.getByPlaceholder('请描述本周完成的主要工作').fill('自动刷新测试周报');
+    await page.getByPlaceholder('0-100').fill('55');
+    await page.locator('button[type="submit"]').filter({ hasText: '提交周报' }).click();
+
+    // 提交成功后必须再拉一次 /api/projects，且列表立即显示新进度/日期
+    await expect.poll(() => projectFetchCount, { timeout: 10000 }).toBeGreaterThan(1);
+    await expect.poll(() => reportPostCount, { timeout: 5000 }).toBe(1);
+    await expect(projectRow.getByText('55%')).toBeVisible({ timeout: 10000 });
+    await expect(projectRow.getByText('2026-12-07')).toBeVisible({ timeout: 10000 });
+
+    await page.screenshot({ path: 'test-results/smoke-weekly-report-auto-refresh.png' });
+    console.log('✅ 冒烟测试通过：周报提交成功后项目列表自动刷新');
+  });
+
   test('指挥大屏项目详情 → 周报历史走统一接口并展示新表记录', async ({ page }) => {
     await page.context().addCookies([
       { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
