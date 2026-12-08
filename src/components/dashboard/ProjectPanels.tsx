@@ -307,7 +307,9 @@ export function ProjectFundsPanel({
         <div className="flex min-w-0 items-center gap-1.5">
           <span className="h-3.5 w-1 shrink-0 rounded-sm bg-gradient-to-b from-emerald-400 to-cyan-300 shadow-[0_0_8px_rgba(52,211,153,0.6)]" />
           <h2 className="truncate text-sm font-semibold text-cyan-300">CEO 驾驶舱</h2>
-          <span className="truncate text-[9px] text-emerald-300/70">整体资金盘 · 预估利润</span>
+          <span className="hidden truncate text-[9px] text-emerald-300/70 2xl:inline">
+            整体资金盘 · 预估利润
+          </span>
           {ceoMetrics.isMock && (
             <span className="shrink-0 rounded-full border border-amber-500/20 bg-amber-500/10 px-1.5 py-0.5 text-[8px] text-amber-300">
               演示
@@ -319,7 +321,7 @@ export function ProjectFundsPanel({
 
       <div className="mt-2 flex shrink-0 items-end justify-between gap-2">
         <div className="min-w-0">
-          <div className="truncate text-4xl font-extrabold leading-none text-emerald-300 glow-emerald">
+          <div className="truncate text-2xl font-extrabold leading-none text-emerald-300 glow-emerald 2xl:text-4xl">
             ¥{formatWan(ceoMetrics.profitAmount)}
           </div>
           <div className="mt-1 text-[10px] text-slate-400">
@@ -331,7 +333,7 @@ export function ProjectFundsPanel({
         </div>
         <div className="shrink-0 text-right">
           <div className="text-[9px] text-slate-500">资金回笼率 · 现金流</div>
-          <div className="text-2xl font-extrabold text-amber-300">
+          <div className="text-xl font-extrabold text-amber-300 2xl:text-2xl">
             {ceoMetrics.collectionRate.toFixed(1)}%
           </div>
         </div>

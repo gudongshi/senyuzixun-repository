@@ -1,3 +1,4 @@
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import {
   GitBranch,
   LayoutDashboard,
@@ -5,6 +6,7 @@ import {
   Map,
   Maximize2,
   Minimize2,
+  MoreHorizontal,
 } from 'lucide-react';
 
 export type DashboardCenterMode = 'project' | 'task';
@@ -46,7 +48,7 @@ export default function DashboardHeader({
       <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-cyan-400/60 to-transparent" />
 
       {/* 左：Logo + 标题 */}
-      <div className="relative z-10 flex min-w-0 flex-1 items-center gap-2.5">
+      <div className="relative z-10 flex min-w-0 flex-1 items-center gap-2.5 lg:max-w-[28%] 2xl:max-w-none">
         <img
           src={LOGO_URL}
           alt="森宇集团 Logo"
@@ -100,7 +102,7 @@ export default function DashboardHeader({
       {/* 右：时间 / 人数 / 操作 */}
       <div className="relative z-10 flex shrink-0 items-center gap-1.5 md:gap-2.5">
         {!isKioskMode && userName && (
-          <span className="hidden text-sm font-medium text-cyan-300 lg:inline">
+          <span className="hidden text-sm font-medium text-cyan-300 2xl:inline">
             👤 {userName}
           </span>
         )}
@@ -161,6 +163,61 @@ export default function DashboardHeader({
                 退出登录
               </button>
             )}
+
+            {/* 窄屏收纳：经营总看板 / 员工工作台 / 退出登录 */}
+            <DropdownMenu.Root>
+              <DropdownMenu.Trigger asChild>
+                <button
+                  type="button"
+                  aria-label="更多功能"
+                  className="flex items-center gap-1.5 rounded-lg border border-cyan-500/30 px-2.5 py-1.5 text-xs text-cyan-300 transition-colors hover:bg-cyan-500/10 2xl:hidden"
+                >
+                  <MoreHorizontal size={14} />
+                  更多
+                </button>
+              </DropdownMenu.Trigger>
+
+              <DropdownMenu.Portal>
+                <DropdownMenu.Content
+                  align="end"
+                  sideOffset={8}
+                  className="z-[200] min-w-[190px] rounded-xl border border-cyan-500/25 bg-slate-950/95 p-1.5 shadow-2xl shadow-cyan-950/50 backdrop-blur-xl"
+                >
+                  <DropdownMenu.Item asChild>
+                    <button
+                      type="button"
+                      onClick={onOpenOverview}
+                      className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-amber-300 outline-none transition-colors hover:bg-amber-500/10 focus:bg-amber-500/10"
+                    >
+                      📊 经营总看板
+                    </button>
+                  </DropdownMenu.Item>
+
+                  <DropdownMenu.Item asChild>
+                    <a
+                      href="/project-manager"
+                      className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-blue-300 outline-none transition-colors hover:bg-blue-500/10 focus:bg-blue-500/10"
+                    >
+                      <LayoutDashboard size={14} />
+                      员工工作台
+                    </a>
+                  </DropdownMenu.Item>
+
+                  {userName && (
+                    <DropdownMenu.Item asChild>
+                      <button
+                        type="button"
+                        onClick={onLogout}
+                        className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-red-300 outline-none transition-colors hover:bg-red-500/10 focus:bg-red-500/10"
+                      >
+                        <LogOut size={14} />
+                        退出登录
+                      </button>
+                    </DropdownMenu.Item>
+                  )}
+                </DropdownMenu.Content>
+              </DropdownMenu.Portal>
+            </DropdownMenu.Root>
           </>
         )}
       </div>

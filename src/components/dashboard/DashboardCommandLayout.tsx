@@ -164,9 +164,7 @@ export default function DashboardCommandLayout({
 
           <section className="order-1 h-[480px] min-h-0 min-w-0 lg:order-2 lg:col-span-6 lg:h-auto">
             {mode === 'project' ? (
-              <div className="map-tilt-wrap h-full w-full">
-                <CenterMapChart />
-              </div>
+              <CenterMapChart />
             ) : (
               <CenterTaskChart
                 stats={taskSnapshot.stats}

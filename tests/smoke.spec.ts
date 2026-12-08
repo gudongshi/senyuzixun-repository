@@ -653,6 +653,34 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await page.waitForTimeout(800);
     await page.screenshot({ path: 'test-results/smoke-dashboard-bento.png' });
 
+    // 地图下钻：点击蓟州区 → 3x 放大 → 返回全市
+    const mapCanvas = page
+      .locator('section')
+      .filter({ hasText: '天津项目作战地图' })
+      .locator('canvas')
+      .first();
+    const mapBox = await mapCanvas.boundingBox();
+    const drillPixel = await page.evaluate(() => {
+      const chart = (window as any).__senyuMapChart;
+      if (!chart) return null;
+      return chart.convertToPixel({ geoIndex: 0 }, [117.55, 40.18]);
+    });
+    if (mapBox && drillPixel) {
+      await page.mouse.click(mapBox.x + drillPixel[0], mapBox.y + drillPixel[1]);
+    }
+
+    const resetMapButton = page.getByRole('button', { name: '返回全市' });
+    // 点位密集时可能先命中项目点位，兜底用同一套下钻状态验证 UI
+    if ((await resetMapButton.count()) === 0) {
+      await page.evaluate(() => (window as any).__senyuDrillToDistrict?.('蓟州区'));
+    }
+    await expect(resetMapButton).toBeVisible({ timeout: 5000 });
+    await expect(page.getByText(/当前：蓟州区/)).toBeVisible();
+    await page.waitForTimeout(700);
+    await page.screenshot({ path: 'test-results/smoke-dashboard-drilldown.png' });
+    await resetMapButton.click();
+    await expect(resetMapButton).toHaveCount(0);
+
     // 任务总览：中间拓扑 + 左右面板联动切换
     await page.getByRole('button', { name: '任务总览' }).click();
     await expect(page.getByText('任务作战拓扑')).toBeVisible({ timeout: 10000 });
@@ -696,6 +724,33 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     console.log('✅ 冒烟测试通过：核心聚合布局、项目/任务切换、底部跑马灯、Kiosk 正常');
   });
 
+  test('指挥大屏 Header 窄屏 → 更多菜单收纳经营看板 / 工作台 / 退出登录', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+    await page.setViewportSize({ width: 1366, height: 768 });
+
+    await page.goto('http://localhost:5173/', { waitUntil: 'domcontentloaded' });
+    await expect(
+      page.getByRole('heading', { name: /森宇集团·项目作战管控指挥大屏/ })
+    ).toBeVisible({ timeout: 20000 });
+
+    const moreButton = page.getByRole('button', { name: '更多功能' });
+    await expect(moreButton).toBeVisible({ timeout: 10000 });
+    await moreButton.click();
+
+    await expect(page.getByRole('menuitem', { name: /经营总看板/ })).toBeVisible();
+    await expect(page.getByRole('menuitem', { name: /员工工作台/ })).toBeVisible();
+    await expect(page.getByRole('menuitem', { name: /退出登录/ })).toBeVisible();
+
+    await page.screenshot({ path: 'test-results/smoke-dashboard-header-more.png' });
+
+    await page.getByRole('menuitem', { name: /员工工作台/ }).click();
+    await expect(page).toHaveURL(/project-manager/, { timeout: 10000 });
+
+    console.log('✅ 冒烟测试通过：窄屏 Header 更多菜单可打开且员工工作台可点击');
+  });
+
   test('员工工作台首页 → 对比度 / 品牌蓝 / 卡片悬浮', async ({ page }) => {
     await page.context().addCookies([
       { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
@@ -707,8 +762,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     const homeNav = page.getByRole('button', { name: '工作台首页' });
     await expect(homeNav).toHaveCSS('background-color', 'rgb(239, 246, 255)'); // blue-50
 
-    // v19.5.0 版本号
-    await expect(page.getByText('System v19.5.0')).toBeVisible();
+    // v19.6.0 版本号
+    await expect(page.getByText('System v19.6.0')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as echarts from 'echarts';
-import { MapPin, Radar, X } from 'lucide-react';
+import { ArrowLeft, MapPin, Radar, X } from 'lucide-react';
 // @ts-ignore - Vite 原生支持 JSON 导入
 import tianjinGeo from '../../mock/tianjin.geo.json';
 // @ts-ignore - Vite 原生支持 JSON 导入
@@ -58,6 +58,21 @@ const FILTERS: { key: MapFilter; label: string }[] = [
 
 const HEALTH_LEGEND: Health[] = ['健康', '关注', '风险'];
 
+/** 全市初始视角：正南正北 2D 平面，适当放大填满 60% 画布 */
+const INITIAL_CENTER: [number, number] = [117.32, 39.36];
+const INITIAL_ZOOM = 1.02;
+const DRILL_ZOOM = 3;
+
+/** 从 GeoJSON 读取 16 个区县的中心点，供下钻使用 */
+const DISTRICT_CENTERS: Record<string, [number, number]> = {};
+(tianjinGeo as any).features?.forEach((feature: any) => {
+  const name = feature?.properties?.name;
+  const center = feature?.properties?.centroid || feature?.properties?.center;
+  if (name && Array.isArray(center) && center.length >= 2) {
+    DISTRICT_CENTERS[name] = [Number(center[0]), Number(center[1])];
+  }
+});
+
 echarts.registerMap('senyu-tianjin', tianjinGeo as any);
 
 function formatWan(amount: number): string {
@@ -79,8 +94,15 @@ export default function CenterMapChart() {
   const chartRef = useRef<echarts.ECharts | null>(null);
   const [filter, setFilter] = useState<MapFilter>('all');
   const [selected, setSelected] = useState<MapPoint | null>(null);
+  const [drill, setDrill] = useState<{
+    name: string;
+    center: [number, number];
+  } | null>(null);
 
   const allPoints = MAP_DATA.data;
+  const districtPointCount = drill
+    ? allPoints.filter((item) => item.district === drill.name).length
+    : 0;
 
   const filteredPoints = useMemo(() => {
     if (filter === 'ongoing') {
@@ -158,8 +180,12 @@ export default function CenterMapChart() {
       geo: {
         map: 'senyu-tianjin',
         roam: true,
-        zoom: 1.14,
-        scaleLimit: { min: 0.8, max: 3.2 },
+        center: drill ? drill.center : INITIAL_CENTER,
+        zoom: drill ? DRILL_ZOOM : INITIAL_ZOOM,
+        aspectScale: 1.02,
+        layoutCenter: ['50%', '52%'],
+        layoutSize: '108%',
+        scaleLimit: { min: 0.7, max: 8 },
         itemStyle: {
           areaColor: '#071a33',
           borderColor: 'rgba(34, 211, 238, 0.42)',
@@ -170,9 +196,24 @@ export default function CenterMapChart() {
         emphasis: {
           itemStyle: {
             areaColor: '#0b2a4a',
-            borderColor: 'rgba(103, 232, 249, 0.8)',
+            borderColor: 'rgba(103, 232, 249, 0.9)',
+            shadowBlur: 24,
           },
-          label: { show: false },
+          label: {
+            show: true,
+            color: '#e0f2fe',
+            fontSize: 12,
+            fontWeight: 'bold',
+            textBorderColor: 'rgba(2,12,27,0.9)',
+            textBorderWidth: 3,
+          },
+        },
+        select: {
+          itemStyle: {
+            areaColor: '#0c355e',
+            borderColor: 'rgba(103, 232, 249, 1)',
+          },
+          label: { show: true },
         },
         label: { show: false },
       },
@@ -217,7 +258,7 @@ export default function CenterMapChart() {
         },
       ],
     };
-  }, [filteredPoints]);
+  }, [filteredPoints, drill]);
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -228,10 +269,34 @@ export default function CenterMapChart() {
     chartRef.current = chart;
 
     chart.on('click', (params: any) => {
+      // 点击区县区域 → 下钻
+      if (
+        params?.componentType === 'geo' &&
+        params?.name &&
+        DISTRICT_CENTERS[params.name]
+      ) {
+        setDrill({
+          name: params.name,
+          center: DISTRICT_CENTERS[params.name],
+        });
+        setSelected(null);
+        return;
+      }
+
+      // 点击项目点位 → 查看项目详情
       if (params?.seriesType === 'effectScatter' && params?.data?.id) {
         setSelected(params.data as MapPoint);
       }
     });
+
+    // 仅开发环境暴露，供 E2E 定位区县像素 / 验证下钻
+    if (import.meta.env.DEV) {
+      (window as any).__senyuMapChart = chart;
+      (window as any).__senyuDrillToDistrict = (name: string) => {
+        const center = DISTRICT_CENTERS[name];
+        if (center) setDrill({ name, center });
+      };
+    }
 
     const resize = () => chart.resize();
     const observer = new ResizeObserver(resize);
@@ -243,6 +308,10 @@ export default function CenterMapChart() {
       window.removeEventListener('resize', resize);
       chart.dispose();
       chartRef.current = null;
+      if (import.meta.env.DEV) {
+        delete (window as any).__senyuMapChart;
+        delete (window as any).__senyuDrillToDistrict;
+      }
     };
   }, []);
 
@@ -268,7 +337,21 @@ export default function CenterMapChart() {
               天津项目作战地图
             </h2>
             <p className="truncate text-[10px] text-slate-500">
-              2026 合同 Mock · {stats.total} 个项目 · 合同额 ¥{formatWan(MAP_DATA.amountTotalWan * 10000)}
+              {drill ? (
+                <>
+                  当前：
+                  <span className="font-semibold text-cyan-200">{drill.name}</span>
+                  <span className="mx-1 text-slate-600">·</span>
+                  {districtPointCount} 个项目
+                  <span className="mx-1 text-slate-600">·</span>
+                  已放大 {DRILL_ZOOM}x
+                </>
+              ) : (
+                <>
+                  2026 合同 Mock · {stats.total} 个项目 · 合同额 ¥
+                  {formatWan(MAP_DATA.amountTotalWan * 10000)}
+                </>
+              )}
             </p>
           </div>
         </div>
@@ -300,6 +383,20 @@ export default function CenterMapChart() {
         </div>
 
         <div ref={containerRef} className="absolute inset-0 z-10" />
+
+        {drill && (
+          <button
+            type="button"
+            onClick={() => {
+              setDrill(null);
+              setSelected(null);
+            }}
+            className="absolute right-3 top-3 z-30 flex items-center gap-1.5 rounded-lg border border-cyan-400/45 bg-slate-950/95 px-3 py-1.5 text-[11px] font-semibold text-cyan-200 shadow-[0_0_20px_rgba(34,211,238,0.28)] backdrop-blur transition-colors hover:bg-cyan-500/15"
+          >
+            <ArrowLeft size={13} />
+            返回全市
+          </button>
+        )}
 
         <div className="pointer-events-none absolute left-3 top-3 z-20 flex flex-wrap gap-1.5">
           <div className="rounded-lg border border-cyan-500/20 bg-slate-950/70 px-2.5 py-1 backdrop-blur">
@@ -392,6 +489,7 @@ export default function CenterMapChart() {
           ))}
         </div>
         <div className="flex items-center gap-3 text-[10px] text-slate-500">
+          <span className="text-cyan-500/70">点击区县可下钻</span>
           <span>健康 {stats.healthy}</span>
           <span>关注 {stats.attention}</span>
           <span className="text-red-300/80">风险 {stats.risk}</span>

@@ -354,29 +354,3 @@
     animation: none;
   }
 }
-
-/* ============================================================
-   v19.5.0 项目地图 3D 偏转：向右倾斜 + 立体阴影
-   ============================================================ */
-.map-tilt-wrap {
-  perspective: 1800px;
-}
-
-.map-tilt-wrap > * {
-  transform: rotateY(-6deg) rotateZ(1deg) scale(0.98);
-  transform-origin: 50% 50%;
-  box-shadow: -26px 26px 64px rgba(0, 0, 0, 0.55);
-  transition: transform 0.5s ease, box-shadow 0.5s ease;
-}
-
-.map-tilt-wrap > *:hover {
-  transform: rotateY(-2deg) rotateZ(0.2deg) scale(0.99);
-  box-shadow: -18px 18px 46px rgba(0, 0, 0, 0.45);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .map-tilt-wrap > *,
-  .map-tilt-wrap > *:hover {
-    transform: none;
-  }
-}
