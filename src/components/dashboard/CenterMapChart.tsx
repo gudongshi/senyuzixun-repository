@@ -58,20 +58,99 @@ const FILTERS: { key: MapFilter; label: string }[] = [
 
 const HEALTH_LEGEND: Health[] = ['健康', '关注', '风险'];
 
-/** 全市初始视角：正南正北 2D 平面，适当放大填满 60% 画布 */
+/** 全市初始视角：正南正北 2D 平面；留出上下边距，避免全貌被裁切 */
 const INITIAL_CENTER: [number, number] = [117.32, 39.36];
 const INITIAL_ZOOM = 1.02;
-const DRILL_ZOOM = 3;
 
-/** 从 GeoJSON 读取 16 个区县的中心点，供下钻使用 */
-const DISTRICT_CENTERS: Record<string, [number, number]> = {};
+/** 区县下钻缩放：小面积区放大更多，大面积区放大更少 */
+const DISTRICT_ZOOM: Record<string, number> = {
+  和平区: 6.5,
+  红桥区: 6.2,
+  南开区: 6.0,
+  河北区: 5.8,
+  河西区: 5.8,
+  河东区: 5.5,
+  东丽区: 4.2,
+  西青区: 3.8,
+  津南区: 3.8,
+  北辰区: 3.6,
+  宁河区: 3.2,
+  静海区: 3.0,
+  武清区: 2.5,
+  宝坻区: 2.5,
+  蓟州区: 2.5,
+  滨海新区: 2.2,
+};
+
+interface DistrictMeta {
+  center: [number, number];
+  /** 区县 GeoJSON 包围盒的长边（经纬度跨度） */
+  span: number;
+}
+
+function walkLngLat(
+  coords: any,
+  visitor: (lng: number, lat: number) => void,
+): void {
+  if (
+    Array.isArray(coords) &&
+    typeof coords[0] === 'number' &&
+    typeof coords[1] === 'number'
+  ) {
+    visitor(Number(coords[0]), Number(coords[1]));
+    return;
+  }
+  if (Array.isArray(coords)) {
+    coords.forEach((child) => walkLngLat(child, visitor));
+  }
+}
+
+/** 从 GeoJSON 读取 16 个区县的中心点 + 包围盒 */
+const DISTRICT_META: Record<string, DistrictMeta> = {};
+
 (tianjinGeo as any).features?.forEach((feature: any) => {
   const name = feature?.properties?.name;
   const center = feature?.properties?.centroid || feature?.properties?.center;
-  if (name && Array.isArray(center) && center.length >= 2) {
-    DISTRICT_CENTERS[name] = [Number(center[0]), Number(center[1])];
-  }
+  if (!name || !Array.isArray(center) || center.length < 2) return;
+
+  let minLng = Number.POSITIVE_INFINITY;
+  let maxLng = Number.NEGATIVE_INFINITY;
+  let minLat = Number.POSITIVE_INFINITY;
+  let maxLat = Number.NEGATIVE_INFINITY;
+
+  walkLngLat(feature?.geometry?.coordinates, (lng, lat) => {
+    minLng = Math.min(minLng, lng);
+    maxLng = Math.max(maxLng, lng);
+    minLat = Math.min(minLat, lat);
+    maxLat = Math.max(maxLat, lat);
+  });
+
+  const span = Number.isFinite(minLng)
+    ? Math.max(maxLng - minLng, maxLat - minLat)
+    : 0.2;
+
+  DISTRICT_META[name] = {
+    center: [Number(center[0]), Number(center[1])],
+    span,
+  };
 });
+
+const DISTRICT_CENTERS: Record<string, [number, number]> = {};
+Object.entries(DISTRICT_META).forEach(([name, meta]) => {
+  DISTRICT_CENTERS[name] = meta.center;
+});
+
+/** 字典优先；缺失时按包围盒动态估算（面积越小，zoom 越大） */
+function getDistrictZoom(name: string): number {
+  const fixed = DISTRICT_ZOOM[name];
+  if (fixed) return fixed;
+
+  const span = DISTRICT_META[name]?.span ?? 0.2;
+  return Math.max(
+    2.2,
+    Math.min(7, Number((1.5 / Math.max(span, 0.04)).toFixed(1))),
+  );
+}
 
 echarts.registerMap('senyu-tianjin', tianjinGeo as any);
 
@@ -97,6 +176,7 @@ export default function CenterMapChart() {
   const [drill, setDrill] = useState<{
     name: string;
     center: [number, number];
+    zoom: number;
   } | null>(null);
 
   const allPoints = MAP_DATA.data;
@@ -181,11 +261,11 @@ export default function CenterMapChart() {
         map: 'senyu-tianjin',
         roam: true,
         center: drill ? drill.center : INITIAL_CENTER,
-        zoom: drill ? DRILL_ZOOM : INITIAL_ZOOM,
+        zoom: drill ? drill.zoom : INITIAL_ZOOM,
         aspectScale: 1.02,
         layoutCenter: ['50%', '52%'],
-        layoutSize: '108%',
-        scaleLimit: { min: 0.7, max: 8 },
+        layoutSize: '95%',
+        scaleLimit: { min: 0.7, max: 10 },
         itemStyle: {
           areaColor: '#071a33',
           borderColor: 'rgba(34, 211, 238, 0.42)',
@@ -278,6 +358,7 @@ export default function CenterMapChart() {
         setDrill({
           name: params.name,
           center: DISTRICT_CENTERS[params.name],
+          zoom: getDistrictZoom(params.name),
         });
         setSelected(null);
         return;
@@ -294,7 +375,9 @@ export default function CenterMapChart() {
       (window as any).__senyuMapChart = chart;
       (window as any).__senyuDrillToDistrict = (name: string) => {
         const center = DISTRICT_CENTERS[name];
-        if (center) setDrill({ name, center });
+        if (center) {
+          setDrill({ name, center, zoom: getDistrictZoom(name) });
+        }
       };
     }
 
@@ -344,7 +427,7 @@ export default function CenterMapChart() {
                   <span className="mx-1 text-slate-600">·</span>
                   {districtPointCount} 个项目
                   <span className="mx-1 text-slate-600">·</span>
-                  已放大 {DRILL_ZOOM}x
+                  已放大 {drill.zoom}x
                 </>
               ) : (
                 <>

@@ -194,9 +194,13 @@ export function TaskTablePanel({
 
   const autoScroll = sorted.length > 6;
   const rows = autoScroll ? [...sorted, ...sorted] : sorted;
+  const independentCount = sorted.filter(
+    (task) => !task['所属项目'] && !task.project_id,
+  ).length;
 
   return (
     <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-cyan-500/15 bg-slate-900/35 p-2.5 backdrop-blur-sm">
+      {/* 固定表头 */}
       <div className="mb-1.5 flex shrink-0 items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
           <span className="h-3.5 w-1 shrink-0 rounded-sm bg-gradient-to-b from-violet-500 to-cyan-300 shadow-[0_0_8px_rgba(167,139,250,0.6)]" />
@@ -219,60 +223,72 @@ export function TaskTablePanel({
           暂无任务数据
         </div>
       ) : (
-        <>
-          <div className={`min-h-0 flex-1 ${autoScroll ? 'overflow-hidden' : 'overflow-auto'}`}>
-            <table className="w-full table-fixed text-[10px]">
-              <thead className="sticky top-0 z-10 bg-slate-950/90 backdrop-blur">
-                <tr className="border-b border-cyan-500/10 text-[9px] text-slate-400">
-                  <th className="w-[56%] py-1 pr-1 text-left font-medium">任务 / 责任人</th>
-                  <th className="w-[22%] px-1 py-1 text-left font-medium">状态</th>
-                  <th className="w-[22%] py-1 pl-1 text-left font-medium">风险</th>
-                </tr>
-              </thead>
-              <tbody
-                className={autoScroll ? 'auto-scroll-rows' : ''}
-                style={autoScroll ? { animationDuration: `${sorted.length * 2.4}s` } : undefined}
-              >
-                {rows.map((task, index) => {
-                  const risk = riskMeta(task);
-                  return (
-                    <tr
-                      key={`${task.id}-${index}`}
-                      onClick={() => onTaskClick(task)}
-                      className="cursor-pointer border-b border-slate-700/15 transition-colors hover:bg-cyan-500/5"
-                    >
-                      <td className="py-1 pr-1">
-                        <span className="block truncate text-slate-200" title={task['任务名称'] || ''}>
-                          {task['任务名称'] || '未命名任务'}
-                        </span>
-                        <span className="block truncate text-[8px] text-slate-500">
-                          {task['责任人'] || '未分配'} · {task['所属项目'] || '独立任务'}
-                        </span>
-                      </td>
-                      <td className="px-1 py-1">
-                        <span className="truncate text-slate-400">
-                          {task['状态'] || '未开始'}
-                        </span>
-                      </td>
-                      <td className="py-1 pl-1">
-                        <span className={`inline-flex rounded border px-1 py-0.5 text-[8px] ${risk.className}`}>
-                          {risk.label}
-                        </span>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          {/* 固定列头 */}
+          <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_58px_42px] border-b border-cyan-500/10 bg-slate-950/90 px-1 py-1 text-[9px] text-slate-400 backdrop-blur">
+            <span>任务 / 责任人</span>
+            <span className="text-center">状态</span>
+            <span className="text-right">风险</span>
           </div>
 
+          {/* 仅中间列表滚动：表头/表尾固定 */}
+          <div
+            className={`min-h-0 flex-1 ${
+              autoScroll ? 'overflow-hidden' : 'overflow-y-auto'
+            }`}
+          >
+            <div
+              className={autoScroll ? 'auto-scroll-rows' : ''}
+              style={
+                autoScroll
+                  ? { animationDuration: `${sorted.length * 2.4}s` }
+                  : undefined
+              }
+            >
+              {rows.map((task, index) => {
+                const risk = riskMeta(task);
+                return (
+                  <button
+                    key={`${task.id}-${index}`}
+                    type="button"
+                    onClick={() => onTaskClick(task)}
+                    className="grid w-full grid-cols-[minmax(0,1fr)_58px_42px] items-center border-b border-slate-700/15 px-1 py-1 text-left transition-colors hover:bg-cyan-500/5"
+                  >
+                    <span className="min-w-0 pr-1">
+                      <span
+                        className="block truncate text-[10px] text-slate-200"
+                        title={task['任务名称'] || ''}
+                      >
+                        {task['任务名称'] || '未命名任务'}
+                      </span>
+                      <span className="block truncate text-[8px] text-slate-500">
+                        {task['责任人'] || '未分配'} · {task['所属项目'] || '独立任务'}
+                      </span>
+                    </span>
+                    <span className="truncate text-center text-[9px] text-slate-400">
+                      {task['状态'] || '未开始'}
+                    </span>
+                    <span className="flex justify-end">
+                      <span
+                        className={`inline-flex rounded border px-1 py-0.5 text-[8px] ${risk.className}`}
+                      >
+                        {risk.label}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 固定表尾 */}
           <div className="mt-1.5 flex shrink-0 items-center justify-between border-t border-slate-700/20 pt-1.5 text-[9px] text-slate-500">
             <span>共 {sorted.length} 个任务</span>
             <span>
-              独立 <b className="text-violet-300">{sorted.filter((task) => !task['所属项目'] && !task.project_id).length}</b>
+              独立 <b className="text-violet-300">{independentCount}</b>
             </span>
           </div>
-        </>
+        </div>
       )}
     </section>
   );

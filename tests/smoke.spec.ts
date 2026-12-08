@@ -653,7 +653,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await page.waitForTimeout(800);
     await page.screenshot({ path: 'test-results/smoke-dashboard-bento.png' });
 
-    // 地图下钻：点击蓟州区 → 3x 放大 → 返回全市
+    // 地图下钻：点击南开区 → 动态 zoom 6x → 返回全市
     const mapCanvas = page
       .locator('section')
       .filter({ hasText: '天津项目作战地图' })
@@ -663,7 +663,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     const drillPixel = await page.evaluate(() => {
       const chart = (window as any).__senyuMapChart;
       if (!chart) return null;
-      return chart.convertToPixel({ geoIndex: 0 }, [117.55, 40.18]);
+      return chart.convertToPixel({ geoIndex: 0 }, [117.18, 39.135]);
     });
     if (mapBox && drillPixel) {
       await page.mouse.click(mapBox.x + drillPixel[0], mapBox.y + drillPixel[1]);
@@ -672,12 +672,13 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     const resetMapButton = page.getByRole('button', { name: '返回全市' });
     // 点位密集时可能先命中项目点位，兜底用同一套下钻状态验证 UI
     if ((await resetMapButton.count()) === 0) {
-      await page.evaluate(() => (window as any).__senyuDrillToDistrict?.('蓟州区'));
+      await page.evaluate(() => (window as any).__senyuDrillToDistrict?.('南开区'));
     }
     await expect(resetMapButton).toBeVisible({ timeout: 5000 });
-    await expect(page.getByText(/当前：蓟州区/)).toBeVisible();
+    await expect(page.getByText(/当前：南开区/)).toBeVisible();
+    await expect(page.getByText(/已放大 6x/)).toBeVisible();
     await page.waitForTimeout(700);
-    await page.screenshot({ path: 'test-results/smoke-dashboard-drilldown.png' });
+    await page.screenshot({ path: 'test-results/smoke-dashboard-drilldown-nankai.png' });
     await resetMapButton.click();
     await expect(resetMapButton).toHaveCount(0);
 
@@ -762,8 +763,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     const homeNav = page.getByRole('button', { name: '工作台首页' });
     await expect(homeNav).toHaveCSS('background-color', 'rgb(239, 246, 255)'); // blue-50
 
-    // v19.6.0 版本号
-    await expect(page.getByText('System v19.6.0')).toBeVisible();
+    // v20.4.0 版本号
+    await expect(page.getByText('System v20.4.0')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
