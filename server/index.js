@@ -1983,6 +1983,17 @@ app.post('/api/ai-table-webhook', (req, res, next) => {
 // ============================================================
 app.use(express.json({ limit: '50mb' })); // v16.7: 放宽至 50MB 支持 Base64 发票
 
+// ============================================================
+// WBS 路由（树形节点 CRUD + 进度汇总由数据库触发器负责）
+// 挂载后提供：
+//   GET    /api/projects/:projectId/wbs
+//   POST   /api/projects/:projectId/wbs
+//   PUT    /api/wbs/:id
+//   DELETE /api/wbs/:id
+// ============================================================
+const { createWbsRouter } = require('./wbs');
+app.use('/api', createWbsRouter({ supabase, supabaseAdmin, authMiddleware }));
+
 // 手动触发风险分析
 app.post('/api/risk-analysis', async (req, res) => {
   const { taskId } = req.body;
@@ -4196,6 +4207,41 @@ function mapWeeklyReportFromDb(dbRecord) {
 }
 
 // ============================================================
+// WBS 进度冲突保护：
+// 项目一旦配置了 WBS 节点，项目主表「当前进度」只能由数据库触发器汇总，
+// 周报接口不得再用前端传入的进度直接覆盖。
+// ============================================================
+async function projectHasWbsNodes(projectId) {
+  try {
+    const db = supabaseAdmin || supabase;
+    const { count, error } = await db
+      .from('project_wbs_nodes')
+      .select('id', { count: 'exact', head: true })
+      .eq('project_id', projectId);
+
+    if (error) {
+      // WBS 表尚未初始化时保持旧逻辑，不能阻断正常周报提交
+      if (
+        error.code === '42P01' ||
+        error.code === 'PGRST205' ||
+        /does not exist|Could not find the table|schema cache/i.test(error.message || '')
+      ) {
+        console.warn('⚠️ project_wbs_nodes 尚未初始化，周报按旧逻辑写入项目进度');
+        return false;
+      }
+
+      console.warn('⚠️ 检查项目 WBS 节点失败，按无 WBS 处理:', error.message);
+      return false;
+    }
+
+    return (count || 0) > 0;
+  } catch (err) {
+    console.warn('⚠️ 检查项目 WBS 节点异常，按无 WBS 处理:', err.message);
+    return false;
+  }
+}
+
+// ============================================================
 // 接口 1：POST /api/weekly-reports - 提交周报/月报
 // ============================================================
 app.post('/api/weekly-reports', authMiddleware, async (req, res) => {
@@ -4295,10 +4341,21 @@ app.post('/api/weekly-reports', authMiddleware, async (req, res) => {
       return res.status(500).json({ success: false, error: error.message });
     }
 
-    // 回写项目主表：进度取本次填报值；最近报告日期只前进、不回退
+    // 回写项目主表：最近报告日期只前进、不回退
+    // 若项目已配置 WBS，则忽略前端进度，以 WBS 触发器汇总值为准
+    const projectHasWbs = await projectHasWbsNodes(projectId);
     const projectUpdate = {};
+    let wbsProgressIgnored = false;
+
     if (hasProgress) {
-      projectUpdate['当前进度'] = parsedProgress;
+      if (projectHasWbs) {
+        wbsProgressIgnored = true;
+        console.log(
+          `🛡️ 项目 ${projectId} 已配置 WBS，忽略周报进度 ${parsedProgress}%，以 WBS 汇总为准`
+        );
+      } else {
+        projectUpdate['当前进度'] = parsedProgress;
+      }
     }
 
     const existingLastDate = project['最近周报日期']
@@ -4321,13 +4378,15 @@ app.post('/api/weekly-reports', authMiddleware, async (req, res) => {
         return res.status(201).json({
           success: true,
           data: mapWeeklyReportFromDb(data),
-          warning: '周报已保存，但项目进度同步失败，请联系管理员',
+          warning: wbsProgressIgnored
+            ? '周报已保存；项目已启用 WBS，进度不会覆盖项目主表；但最近周报日期同步失败，请联系管理员'
+            : '周报已保存，但项目进度同步失败，请联系管理员',
         });
       }
 
       console.log(
         `✅ 项目主表已同步: projectId=${projectId}, ` +
-        `进度=${projectUpdate['当前进度'] ?? '未变更'}, ` +
+        `进度=${projectUpdate['当前进度'] ?? (wbsProgressIgnored ? 'WBS 汇总托管' : '未变更')}, ` +
         `最近周报日期=${projectUpdate['最近周报日期'] ?? '未变更'}`
       );
     }
@@ -4336,7 +4395,16 @@ app.post('/api/weekly-reports', authMiddleware, async (req, res) => {
     void scheduleProjectAnalysis(projectId);
 
     console.log('✅ 周报创建成功:', data.id, '项目ID:', projectId);
-    res.status(201).json({ success: true, data: mapWeeklyReportFromDb(data) });
+    res.status(201).json({
+      success: true,
+      data: mapWeeklyReportFromDb(data),
+      ...(wbsProgressIgnored
+        ? {
+            warning:
+              '该项目已启用 WBS，周报进度已保存到周报记录，但不会覆盖项目主表进度；项目进度以 WBS 自动汇总为准',
+          }
+        : {}),
+    });
   } catch (err) {
     console.error('❌ 创建周报异常:', err);
     res.status(500).json({ success: false, error: err.message });
@@ -5263,9 +5331,19 @@ app.post('/api/projects/:id/weekly-report', authMiddleware, async (req, res) => 
 
     console.log(`✅ 周报已插入: project=${projectName}, reportDate=${reportDate}`);
 
-    // 更新 projects 表的当前进度和最近周报日期
+    // 更新 projects 表的最近周报日期；
+    // 若项目已配置 WBS，则忽略前端进度，以 WBS 触发器汇总值为准
+    const projectHasWbs = await projectHasWbsNodes(id);
+    const wbsProgressIgnored = projectHasWbs;
     const projectUpdate = {};
-    projectUpdate[FIELD_MAP_TO_DB.currentProgress] = currentProgress;
+
+    if (projectHasWbs) {
+      console.log(
+        `🛡️ 项目 ${id} 已配置 WBS，忽略周报进度 ${currentProgress}%，以 WBS 汇总为准`
+      );
+    } else {
+      projectUpdate[FIELD_MAP_TO_DB.currentProgress] = currentProgress;
+    }
     projectUpdate[FIELD_MAP_TO_DB.lastWeeklyReportAt] = reportDate;
 
     const { error: updateError } = await supabase
@@ -5274,9 +5352,13 @@ app.post('/api/projects/:id/weekly-report', authMiddleware, async (req, res) => 
       .eq('id', id);
 
     if (updateError) {
-      console.error('⚠️ 更新项目进度失败:', updateError);
+      console.error('⚠️ 更新项目进度/最近周报日期失败:', updateError);
     } else {
-      console.log(`✅ 项目进度已更新: ${projectName}, 当前进度=${currentProgress}%, 最近周报日期=${reportDate}`);
+      console.log(
+        `✅ 项目主表已更新: ${projectName}, ` +
+        `进度=${wbsProgressIgnored ? 'WBS 汇总托管' : `${currentProgress}%`}, ` +
+        `最近周报日期=${reportDate}`
+      );
     }
 
     // 项目进度变化后重算分析快照
@@ -5289,8 +5371,22 @@ app.post('/api/projects/:id/weekly-report', authMiddleware, async (req, res) => 
       console.error(`❌ AI 分析触发异常 (project ${id}):`, err.message);
     });
 
+    const warningParts = [];
+    if (wbsProgressIgnored) {
+      warningParts.push(
+        '该项目已启用 WBS，周报进度不会覆盖项目主表进度；项目进度以 WBS 自动汇总为准'
+      );
+    }
+    if (updateError) {
+      warningParts.push('项目主表最近周报日期同步失败，请联系管理员');
+    }
+
     const responseData = mapWeeklyReportDbToResponse(inserted);
-    res.status(201).json({ success: true, data: responseData });
+    res.status(201).json({
+      success: true,
+      data: responseData,
+      ...(warningParts.length > 0 ? { warning: warningParts.join('；') } : {}),
+    });
   } catch (err) {
     console.error('❌ 提交周报异常:', err);
     res.status(500).json({ success: false, error: err.message });
