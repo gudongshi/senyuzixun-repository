@@ -1,0 +1,609 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react';
+import { toast } from 'sonner';
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronRight,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  buildTree,
+  countTreeNodes,
+  type WbsNode,
+  type WbsTreeNode,
+} from '../../utils/wbsTree';
+
+interface ProjectWbsTreeProps {
+  projectId: number;
+  onHasWbsChange?: (hasWbs: boolean) => void;
+  onProgressChanged?: () => void;
+}
+
+interface AddTarget {
+  parentId: number | null;
+  parentName: string;
+}
+
+function formatWeight(value: number): string {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return '0';
+  return Number.isInteger(num)
+    ? String(num)
+    : num.toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
+}
+
+function statusClass(status: string): string {
+  switch (status) {
+    case '进行中':
+      return 'border-cyan-500/30 bg-cyan-500/10 text-cyan-300';
+    case '已完成':
+      return 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300';
+    case '已暂停':
+      return 'border-amber-500/30 bg-amber-500/10 text-amber-300';
+    case '已取消':
+      return 'border-red-500/30 bg-red-500/10 text-red-300';
+    default:
+      return 'border-slate-600/40 bg-slate-700/30 text-slate-400';
+  }
+}
+
+async function readJson(resp: Response): Promise<any> {
+  return resp.json().catch(() => ({}));
+}
+
+function EditableProgress({
+  node,
+  onSave,
+}: {
+  node: WbsNode;
+  onSave: (id: number, progress: number) => Promise<void>;
+}) {
+  const [value, setValue] = useState(String(node.actual_progress ?? 0));
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setValue(String(node.actual_progress ?? 0));
+  }, [node.actual_progress]);
+
+  const commit = async () => {
+    if (saving) return;
+
+    const oldValue = Number(node.actual_progress ?? 0);
+    const text = String(value).trim();
+    if (text === '') {
+      setValue(String(oldValue));
+      return;
+    }
+
+    const next = Number(text);
+    if (!Number.isFinite(next) || next < 0 || next > 100) {
+      toast.error('进度必须在 0 ~ 100 之间');
+      setValue(String(oldValue));
+      return;
+    }
+
+    if (next === oldValue) return;
+
+    setSaving(true);
+    try {
+      await onSave(node.id, next);
+    } catch (err: any) {
+      toast.error(err?.message || '进度保存失败');
+      setValue(String(oldValue));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="flex w-20 items-center justify-center gap-1">
+      <input
+        type="number"
+        min={0}
+        max={100}
+        step={0.1}
+        value={value}
+        disabled={saving}
+        onChange={(event) => setValue(event.target.value)}
+        onBlur={() => void commit()}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') event.currentTarget.blur();
+        }}
+        title="仅叶子节点可编辑实际进度"
+        className="w-14 rounded border border-slate-600/60 bg-slate-950/60 px-1 py-0.5 text-center text-[10px] text-cyan-300 focus:border-cyan-400 focus:outline-none disabled:opacity-50"
+      />
+      <span className="text-[9px] text-slate-500">%</span>
+      {saving && <Loader2 size={10} className="animate-spin text-cyan-400" />}
+    </div>
+  );
+}
+
+/**
+ * 项目 WBS 树形拆解组件
+ *
+ * - GET /api/projects/:projectId/wbs 拉取扁平数组
+ * - 前端 buildTree 组装树
+ * - 叶子节点可内联编辑进度
+ * - 父节点进度只读，由数据库触发器汇总
+ */
+export default function ProjectWbsTree({
+  projectId,
+  onHasWbsChange,
+  onProgressChanged,
+}: ProjectWbsTreeProps) {
+  const [nodes, setNodes] = useState<WbsNode[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<Set<number>>(new Set());
+  const [addTarget, setAddTarget] = useState<AddTarget | null>(null);
+  const [addForm, setAddForm] = useState({
+    name: '',
+    weight: '1',
+    progress: '0',
+  });
+  const [savingAdd, setSavingAdd] = useState(false);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
+  const loadedOnceRef = useRef(false);
+  const onHasWbsChangeRef = useRef(onHasWbsChange);
+
+  useEffect(() => {
+    onHasWbsChangeRef.current = onHasWbsChange;
+  }, [onHasWbsChange]);
+
+  const loadNodes = useCallback(
+    async (options?: { silent?: boolean }) => {
+      if (!options?.silent) setLoading(true);
+      setError(null);
+
+      try {
+        const resp = await fetch(`/api/projects/${projectId}/wbs`);
+        const result = await readJson(resp);
+
+        if (!resp.ok || !result.success) {
+          throw new Error(result.error || '加载 WBS 失败');
+        }
+
+        const list: WbsNode[] = Array.isArray(result.data) ? result.data : [];
+        setNodes(list);
+        onHasWbsChangeRef.current?.(list.length > 0);
+
+        // 首次加载默认展开所有父节点
+        if (!loadedOnceRef.current) {
+          const ids = new Set(list.map((node) => node.id));
+          const parentIds = new Set<number>();
+          list.forEach((node) => {
+            if (node.parent_id !== null && ids.has(node.parent_id)) {
+              parentIds.add(node.parent_id);
+            }
+          });
+          setExpanded(parentIds);
+          loadedOnceRef.current = true;
+        }
+      } catch (err: any) {
+        if (options?.silent) {
+          toast.error(err?.message || '刷新 WBS 失败');
+        } else {
+          setError(err?.message || '加载 WBS 失败');
+        }
+      } finally {
+        if (!options?.silent) setLoading(false);
+      }
+    },
+    [projectId],
+  );
+
+  useEffect(() => {
+    loadedOnceRef.current = false;
+    setExpanded(new Set());
+    setNodes([]);
+    setAddTarget(null);
+    void loadNodes();
+  }, [loadNodes]);
+
+  const tree = useMemo(() => buildTree(nodes), [nodes]);
+  const totalNodes = useMemo(() => countTreeNodes(tree), [tree]);
+
+  const toggleNode = (id: number) => {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const openAddForm = (parentId: number | null, parentName: string) => {
+    setAddTarget({ parentId, parentName });
+    setAddForm({ name: '', weight: '1', progress: '0' });
+  };
+
+  const handleCreate = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!addTarget || savingAdd) return;
+
+    const name = addForm.name.trim();
+    const weight = Number(addForm.weight);
+    const progress = Number(addForm.progress);
+
+    if (!name) {
+      toast.error('请输入节点名称');
+      return;
+    }
+    if (!Number.isFinite(weight) || weight < 0) {
+      toast.error('计划权重必须 >= 0');
+      return;
+    }
+    if (!Number.isFinite(progress) || progress < 0 || progress > 100) {
+      toast.error('初始进度必须在 0 ~ 100 之间');
+      return;
+    }
+
+    const status =
+      progress >= 100 ? '已完成' : progress > 0 ? '进行中' : '未开始';
+
+    setSavingAdd(true);
+    try {
+      const resp = await fetch(`/api/projects/${projectId}/wbs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          parent_id: addTarget.parentId,
+          node_name: name,
+          planned_weight: weight,
+          actual_progress: progress,
+          status,
+        }),
+      });
+      const result = await readJson(resp);
+
+      if (!resp.ok || !result.success) {
+        throw new Error(result.error || '创建 WBS 节点失败');
+      }
+
+      toast.success('WBS 节点已创建');
+      if (addTarget.parentId !== null) {
+        setExpanded((prev) => new Set(prev).add(addTarget.parentId as number));
+      }
+      setAddTarget(null);
+      setAddForm({ name: '', weight: '1', progress: '0' });
+      await loadNodes({ silent: true });
+      onProgressChanged?.();
+    } catch (err: any) {
+      toast.error(err?.message || '创建 WBS 节点失败');
+    } finally {
+      setSavingAdd(false);
+    }
+  };
+
+  const saveLeafProgress = async (id: number, progress: number) => {
+    const resp = await fetch(`/api/wbs/${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ actual_progress: progress }),
+    });
+    const result = await readJson(resp);
+
+    if (!resp.ok || !result.success) {
+      throw new Error(result.error || '进度保存失败');
+    }
+
+    toast.success('进度已更新，父节点已自动汇总');
+    await loadNodes({ silent: true });
+    onProgressChanged?.();
+  };
+
+  const handleDelete = async (node: WbsTreeNode) => {
+    if (deletingId !== null) return;
+    if (!window.confirm(`确定删除节点「${node.node_name}」吗？`)) return;
+
+    setDeletingId(node.id);
+    try {
+      const firstResp = await fetch(`/api/wbs/${node.id}`, {
+        method: 'DELETE',
+      });
+      const firstResult = await readJson(firstResp);
+
+      if (firstResp.status === 409) {
+        const childCount = firstResult.child_count ?? '多个';
+        const confirmed = window.confirm(
+          `该节点包含 ${childCount} 个子节点，删除将级联删除整个子树。\n\n确定继续删除吗？`,
+        );
+        if (!confirmed) return;
+
+        const cascadeResp = await fetch(
+          `/api/wbs/${node.id}?cascade=true`,
+          { method: 'DELETE' },
+        );
+        const cascadeResult = await readJson(cascadeResp);
+
+        if (!cascadeResp.ok || !cascadeResult.success) {
+          throw new Error(cascadeResult.error || '级联删除失败');
+        }
+
+        toast.success('节点及整个子树已删除');
+      } else if (!firstResp.ok || !firstResult.success) {
+        throw new Error(firstResult.error || '删除失败');
+      } else {
+        toast.success('节点已删除');
+      }
+
+      await loadNodes({ silent: true });
+      onProgressChanged?.();
+    } catch (err: any) {
+      toast.error(err?.message || '删除失败');
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const renderNode = (node: WbsTreeNode, depth: number) => {
+    const isLeaf = node.children.length === 0;
+    const isExpanded = expanded.has(node.id);
+
+    return (
+      <div key={node.id}>
+        <div
+          className="group flex items-center gap-1.5 rounded-lg py-1.5 pr-1.5 transition-colors hover:bg-slate-800/60"
+          style={{ paddingLeft: 8 + depth * 18 }}
+        >
+          <span className="flex size-4 shrink-0 items-center justify-center">
+            {isLeaf ? (
+              <span className="size-1.5 rounded-full bg-cyan-400/70" />
+            ) : (
+              <button
+                type="button"
+                onClick={() => toggleNode(node.id)}
+                aria-label={isExpanded ? '收起节点' : '展开节点'}
+                className="flex size-4 items-center justify-center rounded text-slate-400 transition-colors hover:bg-slate-700 hover:text-cyan-300"
+              >
+                {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+              </button>
+            )}
+          </span>
+
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[13px] text-slate-200" title={node.node_name}>
+              {node.node_name}
+            </span>
+            {node.node_code && (
+              <span className="block truncate text-[9px] text-slate-500">
+                {node.node_code}
+              </span>
+            )}
+          </span>
+
+          <span className="w-14 shrink-0 text-right text-[10px] text-slate-400">
+            {formatWeight(node.planned_weight)}
+          </span>
+
+          <span className="flex w-20 shrink-0 justify-center">
+            {isLeaf ? (
+              <EditableProgress node={node} onSave={saveLeafProgress} />
+            ) : (
+              <span
+                className="inline-flex items-center gap-1 text-[10px] text-slate-500"
+                title="由子节点汇总"
+              >
+                {Number(node.actual_progress ?? 0).toFixed(0)}%
+              </span>
+            )}
+          </span>
+
+          <span className="flex w-14 shrink-0 justify-center">
+            <span
+              className={`inline-flex rounded border px-1 py-0.5 text-[9px] ${statusClass(node.status)}`}
+            >
+              {node.status || '未开始'}
+            </span>
+          </span>
+
+          <span className="flex w-14 shrink-0 items-center justify-end gap-0.5">
+            <button
+              type="button"
+              onClick={() => openAddForm(node.id, node.node_name)}
+              title="添加子节点"
+              className="rounded p-1 text-slate-500 transition-colors hover:bg-cyan-500/10 hover:text-cyan-300"
+            >
+              <Plus size={13} />
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleDelete(node)}
+              disabled={deletingId === node.id}
+              title="删除节点"
+              className="rounded p-1 text-slate-500 transition-colors hover:bg-red-500/10 hover:text-red-300 disabled:opacity-40"
+            >
+              {deletingId === node.id ? (
+                <Loader2 size={13} className="animate-spin" />
+              ) : (
+                <Trash2 size={13} />
+              )}
+            </button>
+          </span>
+        </div>
+
+        {!isLeaf && isExpanded && (
+          <div>{node.children.map((child) => renderNode(child, depth + 1))}</div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div className="space-y-2">
+      {/* 工具栏 */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <h3 className="truncate text-sm font-semibold text-cyan-300">
+            WBS 工作分解结构
+          </h3>
+          <span className="shrink-0 rounded-full border border-cyan-500/20 bg-cyan-500/10 px-1.5 py-0.5 text-[9px] text-cyan-300">
+            {totalNodes} 个节点
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => openAddForm(null, '')}
+            className="flex items-center gap-1 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-2 py-1 text-[10px] font-medium text-cyan-300 transition-colors hover:bg-cyan-500/15"
+          >
+            <Plus size={12} />
+            添加根节点
+          </button>
+          <button
+            type="button"
+            onClick={() => void loadNodes()}
+            disabled={loading}
+            className="rounded-lg border border-slate-600/50 p-1.5 text-slate-400 transition-colors hover:border-cyan-500/40 hover:text-cyan-300 disabled:opacity-40"
+            title="刷新 WBS"
+          >
+            <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
+          </button>
+        </div>
+      </div>
+
+      <p className="text-[10px] text-slate-500">
+        叶子节点可直接编辑实际进度；父节点进度由子节点自动汇总，只读。
+      </p>
+
+      {/* 新增节点表单 */}
+      {addTarget && (
+        <form
+          onSubmit={handleCreate}
+          className="space-y-2 rounded-xl border border-cyan-500/30 bg-slate-900/70 p-3"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate text-xs text-cyan-300">
+              {addTarget.parentId !== null
+                ? `添加到：${addTarget.parentName}`
+                : '添加 WBS 根节点'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setAddTarget(null)}
+              className="rounded p-0.5 text-slate-500 hover:bg-slate-800 hover:text-slate-200"
+              aria-label="关闭新增表单"
+            >
+              <X size={14} />
+            </button>
+          </div>
+
+          <input
+            autoFocus
+            value={addForm.name}
+            onChange={(event) =>
+              setAddForm((prev) => ({ ...prev, name: event.target.value }))
+            }
+            placeholder="节点名称，如：需求调研"
+            className="w-full rounded-lg border border-slate-600/60 bg-slate-950/60 px-2.5 py-1.5 text-xs text-slate-200 focus:border-cyan-400 focus:outline-none"
+          />
+
+          <div className="grid grid-cols-2 gap-2">
+            <label className="text-[10px] text-slate-400">
+              计划权重
+              <input
+                type="number"
+                min={0}
+                step={0.01}
+                value={addForm.weight}
+                onChange={(event) =>
+                  setAddForm((prev) => ({ ...prev, weight: event.target.value }))
+                }
+                className="mt-1 w-full rounded-lg border border-slate-600/60 bg-slate-950/60 px-2 py-1 text-xs text-slate-200 focus:border-cyan-400 focus:outline-none"
+              />
+            </label>
+            <label className="text-[10px] text-slate-400">
+              初始进度(%)
+              <input
+                type="number"
+                min={0}
+                max={100}
+                step={0.1}
+                value={addForm.progress}
+                onChange={(event) =>
+                  setAddForm((prev) => ({ ...prev, progress: event.target.value }))
+                }
+                className="mt-1 w-full rounded-lg border border-slate-600/60 bg-slate-950/60 px-2 py-1 text-xs text-slate-200 focus:border-cyan-400 focus:outline-none"
+              />
+            </label>
+          </div>
+
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setAddTarget(null)}
+              className="rounded-lg border border-slate-600/50 px-2.5 py-1 text-[10px] text-slate-400 hover:bg-slate-800"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              disabled={savingAdd}
+              className="rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 text-[10px] font-medium text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-50"
+            >
+              {savingAdd ? '保存中...' : '保存'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* 树主体 */}
+      {loading && nodes.length === 0 ? (
+        <div className="flex items-center justify-center rounded-xl border border-slate-700/40 py-12 text-xs text-slate-400">
+          <Loader2 size={16} className="mr-2 animate-spin" />
+          正在加载 WBS...
+        </div>
+      ) : error ? (
+        <div className="rounded-xl border border-red-500/30 bg-red-500/5 px-4 py-6 text-center">
+          <AlertTriangle size={20} className="mx-auto mb-2 text-red-400" />
+          <p className="text-xs text-red-300">{error}</p>
+          <button
+            type="button"
+            onClick={() => void loadNodes()}
+            className="mt-3 rounded-lg border border-red-500/30 px-2.5 py-1 text-[10px] text-red-300 hover:bg-red-500/10"
+          >
+            重新加载
+          </button>
+        </div>
+      ) : tree.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-slate-600/50 px-4 py-10 text-center">
+          <AlertTriangle size={22} className="mx-auto mb-2 text-slate-500" />
+          <p className="text-xs text-slate-500">暂无 WBS 节点</p>
+          <button
+            type="button"
+            onClick={() => openAddForm(null, '')}
+            className="mt-3 inline-flex items-center gap-1 rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-3 py-1.5 text-[10px] text-cyan-300 hover:bg-cyan-500/15"
+          >
+            <Plus size={12} />
+            添加第一个根节点
+          </button>
+        </div>
+      ) : (
+        <div className="max-h-[calc(100vh-320px)] overflow-y-auto rounded-xl border border-slate-700/40 p-1">
+          {/* 列头 */}
+          <div className="flex items-center gap-1.5 px-1.5 pb-1 text-[9px] text-slate-500">
+            <span className="size-4 shrink-0" />
+            <span className="min-w-0 flex-1">节点名称</span>
+            <span className="w-14 shrink-0 text-right">计划权重</span>
+            <span className="w-20 shrink-0 text-center">实际进度</span>
+            <span className="w-14 shrink-0 text-center">状态</span>
+            <span className="w-14 shrink-0 text-right">操作</span>
+          </div>
+
+          {tree.map((node) => renderNode(node, 0))}
+        </div>
+      )}
+    </div>
+  );
+}

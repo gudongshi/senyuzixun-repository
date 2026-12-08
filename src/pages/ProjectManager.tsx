@@ -5,7 +5,7 @@ import {
   Plus, Search, RefreshCw, Eye, Edit, Trash2, X, FileText, Lock,
   LogOut, LayoutDashboard, Building2, ChevronLeft, ChevronRight,
   Loader2, AlertTriangle, TrendingUp, Bot, Users, DollarSign,
-  Send, ShieldCheck, Globe, Settings, Printer
+  Send, ShieldCheck, Globe, Settings, Printer, GitBranch
 } from 'lucide-react';
 import Sidebar, { type PageKey } from '../components/layout/Sidebar';
 import SiteHubManager from '../components/site/SiteHubManager';
@@ -23,6 +23,8 @@ import SiteContentManager from '../components/SiteContentManager';
 import SiteCMSManager from '../components/site/SiteCMSManager';
 import UserPermissions from './UserPermissions';
 import CompanySettings from '../components/CompanySettings';
+import ProjectWbsTree from '../components/wbs/ProjectWbsTree';
+import { useProjectWbsStatus } from '../hooks/useProjectWbsStatus';
 
 // ============================================================
 // 类型定义
@@ -1643,7 +1645,10 @@ function ProjectDetailDrawer({
   onWeeklyReport: () => void;
   onRefresh: () => void;
 }) {
-  const [activeTab, setActiveTab] = useState<'info' | 'reports' | 'ai'>('info');
+  const [activeTab, setActiveTab] = useState<'info' | 'wbs' | 'reports' | 'ai'>('info');
+  const { wbsEnabled, setWbsEnabled } = useProjectWbsStatus(
+    open ? project?.id ?? null : null,
+  );
   const [detail, setDetail] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [weeklyReports, setWeeklyReports] = useState<WeeklyReport[]>([]);
@@ -1789,6 +1794,7 @@ function ProjectDetailDrawer({
 
   const tabs = [
     { key: 'info' as const, label: '基本信息', icon: Building2 },
+    { key: 'wbs' as const, label: 'WBS 拆解', icon: GitBranch },
     { key: 'reports' as const, label: '周报历史', icon: FileText },
     { key: 'ai' as const, label: 'AI 分析', icon: Bot },
   ];
@@ -1859,7 +1865,16 @@ function ProjectDetailDrawer({
                 <Loader2 className="size-8 text-slate-200 animate-spin" />
               </div>
             ) : detail ? (
-              <div className="space-y-1 bg-slate-800/40 border border-blue-900/30 rounded-xl p-5">
+              <>
+                {wbsEnabled && (
+                  <div className="mb-3 flex items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+                    <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+                    <span>
+                      该项目已启用 WBS 进度汇总，周报中的进度将被忽略，项目进度以 WBS 自动汇总为准。
+                    </span>
+                  </div>
+                )}
+                <div className="space-y-1 bg-slate-800/40 border border-blue-900/30 rounded-xl p-5">
                 <div className={fieldClass}>
                   <span className={fieldLabelClass}>项目名称</span>
                   <span className={fieldValueClass}>{detail.projectName || '-'}</span>
@@ -2056,10 +2071,20 @@ function ProjectDetailDrawer({
                     <p className="text-slate-400 text-sm">暂无投标信息，建议补录投标部门、控制价、中标价等核心数据。</p>
                   )}
                 </div>
-              </div>
+                </div>
+              </>
             ) : (
               <div className="text-center py-20 text-slate-400">加载失败</div>
             )
+          )}
+
+          {/* WBS 拆解 Tab */}
+          {activeTab === 'wbs' && (
+            <ProjectWbsTree
+              projectId={project.id}
+              onHasWbsChange={setWbsEnabled}
+              onProgressChanged={onRefresh}
+            />
           )}
 
           {/* 周报历史 Tab */}
@@ -2284,6 +2309,7 @@ function WeeklyReportFormModal({
     cumulativeTax: '',
   });
 
+  const { wbsEnabled } = useProjectWbsStatus(open ? projectId : null);
   const isView = mode === 'view';
   const isEdit = mode === 'edit';
   const isMonthly = form.reportType === 'monthly';
@@ -2468,6 +2494,14 @@ function WeeklyReportFormModal({
 
         <form onSubmit={isView ? (e) => e.preventDefault() : handleSubmit} className="flex flex-col h-full min-h-0">
           <div className="flex-1 overflow-y-auto p-6 space-y-4">
+          {wbsEnabled && (
+            <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-300">
+              <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+              <span>
+                该项目已启用 WBS 进度汇总，周报中的进度将被忽略，项目进度以 WBS 自动汇总为准。
+              </span>
+            </div>
+          )}
           {/* 基础字段 */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>

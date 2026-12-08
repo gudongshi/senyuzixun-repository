@@ -770,8 +770,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     const homeNav = page.getByRole('button', { name: '工作台首页' });
     await expect(homeNav).toHaveCSS('background-color', 'rgb(239, 246, 255)'); // blue-50
 
-    // v20.4.1 版本号
-    await expect(page.getByText('System v20.4.1')).toBeVisible();
+    // v20.6.0 版本号
+    await expect(page.getByText('System v20.6.0')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
@@ -833,6 +833,147 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
 
     await page.screenshot({ path: 'test-results/smoke-my-projects-total.png' });
     console.log('✅ 冒烟测试通过：我的项目卡片使用 pagination.total');
+  });
+
+  test('工作人员工作台 → 项目详情 WBS 树形拆解渲染', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+    await page.setViewportSize({ width: 1920, height: 1080 });
+
+    const demoProject = {
+      id: 1,
+      projectName: 'WBS 测试项目',
+      contractNumber: 'HT-WBS-001',
+      serviceCategory: '项目管理',
+      projectStatus: '进行中',
+      projectLeader: '张三',
+      currentProgress: 50,
+      taskCount: 0,
+    };
+
+    await page.route(/\/api\/projects\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [demoProject],
+          pagination: { page: 1, limit: 20, total: 1, totalPages: 1 },
+        }),
+      })
+    );
+
+    await page.route('**/api/projects/1', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: demoProject }),
+      })
+    );
+
+    await page.route('**/api/projects/1/weekly-reports', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: [] }),
+      })
+    );
+
+    await page.route('**/api/projects/1/bidding-info', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: null }),
+      })
+    );
+
+    await page.route('**/api/projects/1/wbs', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [
+            {
+              id: 1,
+              project_id: 1,
+              parent_id: null,
+              level: 1,
+              node_name: 'WBS 测试根节点',
+              sort_order: 0,
+              planned_weight: 1,
+              actual_progress: 50,
+              status: '进行中',
+              is_leaf: false,
+            },
+            {
+              id: 2,
+              project_id: 1,
+              parent_id: 1,
+              level: 2,
+              node_name: '需求分析',
+              sort_order: 0,
+              planned_weight: 1,
+              actual_progress: 40,
+              status: '进行中',
+              is_leaf: true,
+            },
+            {
+              id: 3,
+              project_id: 1,
+              parent_id: 1,
+              level: 2,
+              node_name: '方案设计',
+              sort_order: 1,
+              planned_weight: 1,
+              actual_progress: 60,
+              status: '进行中',
+              is_leaf: true,
+            },
+          ],
+        }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/project-manager', {
+      waitUntil: 'domcontentloaded',
+    });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+
+    const projectRow = page.locator('tr').filter({ hasText: 'WBS 测试项目' }).first();
+    await projectRow.waitFor({ state: 'visible', timeout: 15000 });
+    await projectRow.getByTitle('查看详情').click();
+
+    await page.getByRole('button', { name: 'WBS 拆解' }).waitFor({
+      state: 'visible',
+      timeout: 15000,
+    });
+    await expect(
+      page.getByText(/该项目已启用 WBS 进度汇总/)
+    ).toBeVisible({ timeout: 10000 });
+
+    await page.getByRole('button', { name: 'WBS 拆解' }).click();
+    await expect(page.getByText('WBS 测试根节点')).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText('需求分析')).toBeVisible();
+    await expect(page.getByText('方案设计')).toBeVisible();
+
+    // 父节点进度只读，带“由子节点汇总”提示
+    await expect(page.getByTitle('由子节点汇总').first()).toBeVisible();
+
+    // 叶子节点有内联进度输入
+    const leafRow = page.locator('div.group').filter({ hasText: '需求分析' }).first();
+    await expect(leafRow.locator('input[type="number"]')).toBeVisible();
+
+    // 任意节点可打开添加子节点表单
+    const rootRow = page.locator('div.group').filter({ hasText: 'WBS 测试根节点' }).first();
+    await rootRow.getByTitle('添加子节点').click();
+    await expect(page.getByText('添加到：WBS 测试根节点')).toBeVisible();
+    await expect(page.getByPlaceholder('节点名称，如：需求调研')).toBeVisible();
+    await page.getByRole('button', { name: '取消' }).click();
+
+    await page.screenshot({ path: 'test-results/smoke-wbs-tree.png' });
+    console.log('✅ 冒烟测试通过：WBS 树形拆解、父节点只读、叶子可编辑、添加子节点表单正常');
   });
 
   test('工作台周报管理 → 提交成功后自动刷新项目列表', async ({ page }) => {
