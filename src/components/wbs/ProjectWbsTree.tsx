@@ -46,15 +46,15 @@ function formatWeight(value: number): string {
 function statusClass(status: string): string {
   switch (status) {
     case '进行中':
-      return 'border-cyan-500/30 bg-cyan-500/10 text-cyan-300';
+      return 'border-blue-200 bg-blue-50 text-blue-700';
     case '已完成':
-      return 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300';
+      return 'border-emerald-200 bg-emerald-50 text-emerald-700';
     case '已暂停':
-      return 'border-amber-500/30 bg-amber-500/10 text-amber-300';
+      return 'border-amber-200 bg-amber-50 text-amber-700';
     case '已取消':
-      return 'border-red-500/30 bg-red-500/10 text-red-300';
+      return 'border-red-200 bg-red-50 text-red-600';
     default:
-      return 'border-slate-600/40 bg-slate-700/30 text-slate-400';
+      return 'border-slate-200 bg-slate-50 text-slate-500';
   }
 }
 
@@ -121,16 +121,16 @@ function EditableProgress({
           if (event.key === 'Enter') event.currentTarget.blur();
         }}
         title="仅叶子节点可编辑实际进度"
-        className="w-14 rounded border border-slate-600/60 bg-slate-950/60 px-1 py-0.5 text-center text-[10px] text-cyan-300 focus:border-cyan-400 focus:outline-none disabled:opacity-50"
+        className="w-14 rounded border border-slate-300 bg-white px-1 py-0.5 text-center text-[10px] text-blue-700 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-100 disabled:opacity-50"
       />
-      <span className="text-[9px] text-slate-500">%</span>
-      {saving && <Loader2 size={10} className="animate-spin text-cyan-400" />}
+      <span className="text-[9px] text-slate-400">%</span>
+      {saving && <Loader2 size={10} className="animate-spin text-blue-600" />}
     </div>
   );
 }
 
 /**
- * 项目 WBS 树形拆解组件
+ * 项目 WBS 树形拆解组件（亮色主题）
  *
  * - GET /api/projects/:projectId/wbs 拉取扁平数组
  * - 前端 buildTree 组装树
@@ -354,18 +354,18 @@ export default function ProjectWbsTree({
     return (
       <div key={node.id}>
         <div
-          className="group flex items-center gap-1.5 rounded-lg py-1.5 pr-1.5 transition-colors hover:bg-slate-800/60"
+          className="group flex items-center gap-1.5 rounded-lg py-1.5 pr-1.5 transition-colors hover:bg-slate-50"
           style={{ paddingLeft: 8 + depth * 18 }}
         >
           <span className="flex size-4 shrink-0 items-center justify-center">
             {isLeaf ? (
-              <span className="size-1.5 rounded-full bg-cyan-400/70" />
+              <span className="size-1.5 rounded-full bg-blue-400" />
             ) : (
               <button
                 type="button"
                 onClick={() => toggleNode(node.id)}
                 aria-label={isExpanded ? '收起节点' : '展开节点'}
-                className="flex size-4 items-center justify-center rounded text-slate-400 transition-colors hover:bg-slate-700 hover:text-cyan-300"
+                className="flex size-4 items-center justify-center rounded text-slate-400 transition-colors hover:bg-slate-200 hover:text-blue-600"
               >
                 {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
               </button>
@@ -373,17 +373,33 @@ export default function ProjectWbsTree({
           </span>
 
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-[13px] text-slate-200" title={node.node_name}>
-              {node.node_name}
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span
+                className="truncate text-[13px] text-slate-800"
+                title={node.node_name}
+              >
+                {node.node_name}
+              </span>
+
+              {/* 添加子节点：紧贴节点名称，悬浮时显现 */}
+              <button
+                type="button"
+                onClick={() => openAddForm(node.id, node.node_name)}
+                title="添加子节点"
+                className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[9px] font-medium text-blue-600 opacity-0 transition-all hover:bg-blue-100 focus-visible:opacity-100 group-hover:opacity-100"
+              >
+                <Plus size={10} />
+                子节点
+              </button>
             </span>
             {node.node_code && (
-              <span className="block truncate text-[9px] text-slate-500">
+              <span className="block truncate text-[9px] text-slate-400">
                 {node.node_code}
               </span>
             )}
           </span>
 
-          <span className="w-14 shrink-0 text-right text-[10px] text-slate-400">
+          <span className="w-14 shrink-0 text-right text-[10px] text-slate-500">
             {formatWeight(node.planned_weight)}
           </span>
 
@@ -392,7 +408,7 @@ export default function ProjectWbsTree({
               <EditableProgress node={node} onSave={saveLeafProgress} />
             ) : (
               <span
-                className="inline-flex items-center gap-1 text-[10px] text-slate-500"
+                className="inline-flex items-center gap-1 text-[10px] text-slate-400"
                 title="由子节点汇总"
               >
                 {Number(node.actual_progress ?? 0).toFixed(0)}%
@@ -408,21 +424,13 @@ export default function ProjectWbsTree({
             </span>
           </span>
 
-          <span className="flex w-14 shrink-0 items-center justify-end gap-0.5">
-            <button
-              type="button"
-              onClick={() => openAddForm(node.id, node.node_name)}
-              title="添加子节点"
-              className="rounded p-1 text-slate-500 transition-colors hover:bg-cyan-500/10 hover:text-cyan-300"
-            >
-              <Plus size={13} />
-            </button>
+          <span className="flex w-10 shrink-0 items-center justify-end">
             <button
               type="button"
               onClick={() => void handleDelete(node)}
               disabled={deletingId === node.id}
               title="删除节点"
-              className="rounded p-1 text-slate-500 transition-colors hover:bg-red-500/10 hover:text-red-300 disabled:opacity-40"
+              className="rounded p-1 text-slate-400 transition-colors hover:bg-red-50 hover:text-red-500 disabled:opacity-40"
             >
               {deletingId === node.id ? (
                 <Loader2 size={13} className="animate-spin" />
@@ -445,10 +453,10 @@ export default function ProjectWbsTree({
       {/* 工具栏 */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
-          <h3 className="truncate text-sm font-semibold text-cyan-300">
+          <h3 className="truncate text-sm font-semibold text-slate-900">
             WBS 工作分解结构
           </h3>
-          <span className="shrink-0 rounded-full border border-cyan-500/20 bg-cyan-500/10 px-1.5 py-0.5 text-[9px] text-cyan-300">
+          <span className="shrink-0 rounded-full border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[9px] text-blue-700">
             {totalNodes} 个节点
           </span>
         </div>
@@ -456,7 +464,7 @@ export default function ProjectWbsTree({
           <button
             type="button"
             onClick={() => openAddForm(null, '')}
-            className="flex items-center gap-1 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-2 py-1 text-[10px] font-medium text-cyan-300 transition-colors hover:bg-cyan-500/15"
+            className="flex items-center gap-1 rounded-lg border border-blue-600 bg-blue-600 px-2.5 py-1.5 text-[10px] font-medium text-white shadow-sm transition-colors hover:bg-blue-700"
           >
             <Plus size={12} />
             添加根节点
@@ -465,7 +473,7 @@ export default function ProjectWbsTree({
             type="button"
             onClick={() => void loadNodes()}
             disabled={loading}
-            className="rounded-lg border border-slate-600/50 p-1.5 text-slate-400 transition-colors hover:border-cyan-500/40 hover:text-cyan-300 disabled:opacity-40"
+            className="rounded-lg border border-slate-300 p-1.5 text-slate-500 transition-colors hover:border-blue-400 hover:text-blue-600 disabled:opacity-40"
             title="刷新 WBS"
           >
             <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
@@ -481,10 +489,10 @@ export default function ProjectWbsTree({
       {addTarget && (
         <form
           onSubmit={handleCreate}
-          className="space-y-2 rounded-xl border border-cyan-500/30 bg-slate-900/70 p-3"
+          className="space-y-2 rounded-xl border border-blue-200 bg-slate-50 p-3"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="truncate text-xs text-cyan-300">
+            <span className="truncate text-xs text-blue-700">
               {addTarget.parentId !== null
                 ? `添加到：${addTarget.parentName}`
                 : '添加 WBS 根节点'}
@@ -492,7 +500,7 @@ export default function ProjectWbsTree({
             <button
               type="button"
               onClick={() => setAddTarget(null)}
-              className="rounded p-0.5 text-slate-500 hover:bg-slate-800 hover:text-slate-200"
+              className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
               aria-label="关闭新增表单"
             >
               <X size={14} />
@@ -506,11 +514,11 @@ export default function ProjectWbsTree({
               setAddForm((prev) => ({ ...prev, name: event.target.value }))
             }
             placeholder="节点名称，如：需求调研"
-            className="w-full rounded-lg border border-slate-600/60 bg-slate-950/60 px-2.5 py-1.5 text-xs text-slate-200 focus:border-cyan-400 focus:outline-none"
+            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-100"
           />
 
           <div className="grid grid-cols-2 gap-2">
-            <label className="text-[10px] text-slate-400">
+            <label className="text-[10px] text-slate-600">
               计划权重
               <input
                 type="number"
@@ -520,10 +528,10 @@ export default function ProjectWbsTree({
                 onChange={(event) =>
                   setAddForm((prev) => ({ ...prev, weight: event.target.value }))
                 }
-                className="mt-1 w-full rounded-lg border border-slate-600/60 bg-slate-950/60 px-2 py-1 text-xs text-slate-200 focus:border-cyan-400 focus:outline-none"
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-100"
               />
             </label>
-            <label className="text-[10px] text-slate-400">
+            <label className="text-[10px] text-slate-600">
               初始进度(%)
               <input
                 type="number"
@@ -534,7 +542,7 @@ export default function ProjectWbsTree({
                 onChange={(event) =>
                   setAddForm((prev) => ({ ...prev, progress: event.target.value }))
                 }
-                className="mt-1 w-full rounded-lg border border-slate-600/60 bg-slate-950/60 px-2 py-1 text-xs text-slate-200 focus:border-cyan-400 focus:outline-none"
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-100"
               />
             </label>
           </div>
@@ -543,14 +551,14 @@ export default function ProjectWbsTree({
             <button
               type="button"
               onClick={() => setAddTarget(null)}
-              className="rounded-lg border border-slate-600/50 px-2.5 py-1 text-[10px] text-slate-400 hover:bg-slate-800"
+              className="rounded-lg border border-slate-300 px-2.5 py-1 text-[10px] text-slate-600 hover:bg-slate-100"
             >
               取消
             </button>
             <button
               type="submit"
               disabled={savingAdd}
-              className="rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 text-[10px] font-medium text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-50"
+              className="rounded-lg border border-blue-600 bg-blue-600 px-2.5 py-1 text-[10px] font-medium text-white hover:bg-blue-700 disabled:opacity-50"
             >
               {savingAdd ? '保存中...' : '保存'}
             </button>
@@ -560,45 +568,45 @@ export default function ProjectWbsTree({
 
       {/* 树主体 */}
       {loading && nodes.length === 0 ? (
-        <div className="flex items-center justify-center rounded-xl border border-slate-700/40 py-12 text-xs text-slate-400">
+        <div className="flex items-center justify-center rounded-xl border border-slate-200 bg-slate-50 py-12 text-xs text-slate-500">
           <Loader2 size={16} className="mr-2 animate-spin" />
           正在加载 WBS...
         </div>
       ) : error ? (
-        <div className="rounded-xl border border-red-500/30 bg-red-500/5 px-4 py-6 text-center">
-          <AlertTriangle size={20} className="mx-auto mb-2 text-red-400" />
-          <p className="text-xs text-red-300">{error}</p>
+        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-6 text-center">
+          <AlertTriangle size={20} className="mx-auto mb-2 text-red-500" />
+          <p className="text-xs text-red-600">{error}</p>
           <button
             type="button"
             onClick={() => void loadNodes()}
-            className="mt-3 rounded-lg border border-red-500/30 px-2.5 py-1 text-[10px] text-red-300 hover:bg-red-500/10"
+            className="mt-3 rounded-lg border border-red-200 px-2.5 py-1 text-[10px] text-red-600 hover:bg-red-100"
           >
             重新加载
           </button>
         </div>
       ) : tree.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-slate-600/50 px-4 py-10 text-center">
-          <AlertTriangle size={22} className="mx-auto mb-2 text-slate-500" />
+        <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-10 text-center">
+          <AlertTriangle size={22} className="mx-auto mb-2 text-slate-400" />
           <p className="text-xs text-slate-500">暂无 WBS 节点</p>
           <button
             type="button"
             onClick={() => openAddForm(null, '')}
-            className="mt-3 inline-flex items-center gap-1 rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-3 py-1.5 text-[10px] text-cyan-300 hover:bg-cyan-500/15"
+            className="mt-3 inline-flex items-center gap-1 rounded-lg border border-blue-600 bg-blue-600 px-3 py-1.5 text-[10px] font-medium text-white hover:bg-blue-700"
           >
             <Plus size={12} />
             添加第一个根节点
           </button>
         </div>
       ) : (
-        <div className="max-h-[calc(100vh-320px)] overflow-y-auto rounded-xl border border-slate-700/40 p-1">
+        <div className="max-h-[calc(100vh-320px)] overflow-y-auto rounded-xl border border-slate-200 bg-white p-1">
           {/* 列头 */}
-          <div className="flex items-center gap-1.5 px-1.5 pb-1 text-[9px] text-slate-500">
+          <div className="flex items-center gap-1.5 rounded-t-lg bg-slate-50 px-1.5 py-1 text-[9px] text-slate-500">
             <span className="size-4 shrink-0" />
             <span className="min-w-0 flex-1">节点名称</span>
             <span className="w-14 shrink-0 text-right">计划权重</span>
             <span className="w-20 shrink-0 text-center">实际进度</span>
             <span className="w-14 shrink-0 text-center">状态</span>
-            <span className="w-14 shrink-0 text-right">操作</span>
+            <span className="w-10 shrink-0 text-right">操作</span>
           </div>
 
           {tree.map((node) => renderNode(node, 0))}

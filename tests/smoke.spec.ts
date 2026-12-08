@@ -770,8 +770,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     const homeNav = page.getByRole('button', { name: '工作台首页' });
     await expect(homeNav).toHaveCSS('background-color', 'rgb(239, 246, 255)'); // blue-50
 
-    // v20.6.0 版本号
-    await expect(page.getByText('System v20.6.0')).toBeVisible();
+    // v20.6.1 版本号
+    await expect(page.getByText('System v20.6.1')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();

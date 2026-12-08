@@ -264,6 +264,20 @@ function getRiskColor(level: string) {
   }
 }
 
+function getRiskColorLight(level: string) {
+  switch (level) {
+    case '极高风险':
+    case '高风险':
+      return 'text-red-700 bg-red-50 border-red-200';
+    case '中风险':
+      return 'text-amber-700 bg-amber-50 border-amber-200';
+    case '低风险':
+      return 'text-emerald-700 bg-emerald-50 border-emerald-200';
+    default:
+      return 'text-slate-600 bg-slate-50 border-slate-200';
+  }
+}
+
 function formatDate(dateStr: string | null) {
   if (!dateStr) return '-';
   return dateStr;
@@ -927,8 +941,8 @@ function ProjectFormModal({
     setBiddingForm(prev => ({ ...prev, [field]: value }));
   };
 
-  const inputClass = "w-full bg-slate-700/50 border border-slate-600 rounded-lg px-3 py-2 text-slate-200 text-sm focus:outline-none focus:border-cyan-500/50 focus:ring-1 focus:ring-cyan-500/30 transition-colors";
-  const labelClass = "block text-sm text-slate-400 mb-1";
+  const inputClass = "w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-slate-900 text-sm focus:outline-none focus:border-cyan-500/50 focus:ring-1 focus:ring-cyan-500/30 transition-colors";
+  const labelClass = "block text-sm text-slate-500 mb-1";
 
   // ── 合同远程搜索 Combobox（顶部导入 & 编辑模式底部关联共用）──
   // fillForm=true：选中后拉取详情并填充表单（新建项目导入）
@@ -965,7 +979,7 @@ function ProjectFormModal({
           />
           {(contractSearchLoading || contractImportLoading) && (
             <div className="absolute right-3 top-1/2 -translate-y-1/2">
-              <Loader2 className="size-4 animate-spin text-slate-400" />
+              <Loader2 className="size-4 animate-spin text-slate-500" />
             </div>
           )}
         </div>
@@ -973,7 +987,7 @@ function ProjectFormModal({
           <button
             type="button"
             onClick={resetContractSelection}
-            className="p-2 rounded-lg text-slate-400 hover:text-red-400 hover:bg-red-500/10 transition-colors"
+            className="p-2 rounded-lg text-slate-500 hover:text-red-400 hover:bg-red-500/10 transition-colors"
             title="清除选择"
           >
             <X size={16} />
@@ -983,11 +997,11 @@ function ProjectFormModal({
 
       {/* 下拉结果列表 */}
       {contractSearchOpen && !selectedContractId && (
-        <div className="absolute z-20 mt-1 w-full bg-slate-800 border border-slate-600 rounded-lg shadow-xl max-h-60 overflow-y-auto">
+        <div className="absolute z-20 mt-1 w-full bg-white border border-slate-300 rounded-lg shadow-xl max-h-60 overflow-y-auto">
           {contractSearchError ? (
             <p className="px-4 py-3 text-sm text-red-400">{contractSearchError}</p>
           ) : contractSearchResults.length === 0 ? (
-            <p className="px-4 py-3 text-sm text-slate-400">
+            <p className="px-4 py-3 text-sm text-slate-500">
               {contractSearchKeyword.trim() ? '未找到匹配合同' : '输入关键词搜索'}
             </p>
           ) : (
@@ -1009,11 +1023,11 @@ function ProjectFormModal({
                     );
                   }
                 }}
-                className="w-full text-left px-4 py-2.5 hover:bg-slate-700 transition-colors border-b border-slate-700/30 last:border-0"
+                className="w-full text-left px-4 py-2.5 hover:bg-slate-100 transition-colors border-b border-slate-200 last:border-0"
               >
                 <div className="flex items-center justify-between">
-                  <span className="text-slate-200 text-sm font-medium truncate flex-1">{c.contract_name}</span>
-                  <span className="text-slate-400 text-xs ml-2 shrink-0">{c.contract_code || '-'}</span>
+                  <span className="text-slate-900 text-sm font-medium truncate flex-1">{c.contract_name}</span>
+                  <span className="text-slate-500 text-xs ml-2 shrink-0">{c.contract_code || '-'}</span>
                 </div>
                 {c.client_name && (
                   <p className="text-slate-500 text-xs mt-0.5 truncate">{c.client_name}</p>
@@ -1035,10 +1049,10 @@ function ProjectFormModal({
 
   return (
     <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-[100] flex items-start justify-center pt-10 overflow-y-auto">
-      <div className="bg-slate-800 border border-blue-900/30 rounded-2xl w-full max-w-2xl mx-4 shadow-2xl my-10">
-        <div className="flex justify-between items-center p-6 border-b border-blue-900/30">
-          <h2 className="text-xl font-bold text-slate-200">{title}</h2>
-          <button onClick={onClose} className="text-slate-400 hover:text-slate-200 transition-colors">
+      <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-2xl mx-4 shadow-2xl my-10">
+        <div className="flex justify-between items-center p-6 border-b border-slate-200">
+          <h2 className="text-xl font-bold text-slate-900">{title}</h2>
+          <button onClick={onClose} className="text-slate-500 hover:text-slate-900 transition-colors">
             <X size={22} />
           </button>
         </div>
@@ -1046,29 +1060,29 @@ function ProjectFormModal({
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
           {/* v18.6: 从已有合同导入数据（仅新建项目） */}
           {!isEdit && (
-            <div className="rounded-xl border border-cyan-500/30 bg-cyan-500/5 p-4 space-y-2">
+            <div className="rounded-xl border border-blue-300 bg-cyan-500/5 p-4 space-y-2">
               <div className="flex items-center gap-2">
-                <FileText className="size-4 text-cyan-400" />
-                <h3 className="text-sm font-semibold text-slate-200">
+                <FileText className="size-4 text-blue-600" />
+                <h3 className="text-sm font-semibold text-slate-900">
                   从已有合同导入数据
                 </h3>
               </div>
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-slate-500">
                 选择合同后自动填充项目信息，并锁定关联合同。
               </p>
 
               {selectedContractId ? (
-                <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-600 bg-slate-700/30 px-3 py-2">
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <Lock className="size-4 text-emerald-400 shrink-0" />
-                    <span className="text-sm text-slate-200 truncate">
+                    <span className="text-sm text-slate-900 truncate">
                       {selectedContractLabel || '已选择合同'}
                     </span>
                   </div>
                   <button
                     type="button"
                     onClick={resetContractSelection}
-                    className="text-xs text-slate-400 hover:text-slate-200 shrink-0 transition-colors"
+                    className="text-xs text-slate-500 hover:text-slate-900 shrink-0 transition-colors"
                   >
                     重新选择
                   </button>
@@ -1078,7 +1092,7 @@ function ProjectFormModal({
               )}
 
               {contractImportLoading && (
-                <p className="text-xs text-cyan-400 flex items-center gap-1.5">
+                <p className="text-xs text-blue-600 flex items-center gap-1.5">
                   <Loader2 className="size-3.5 animate-spin" />
                   正在导入合同数据…
                 </p>
@@ -1135,8 +1149,8 @@ function ProjectFormModal({
           </div>
 
           {/* 第一组：基础信息 */}
-          <div className="border-t border-slate-700/50 pt-4">
-            <h3 className="text-sm text-slate-200 font-semibold mb-3">📋 基础信息</h3>
+          <div className="border-t border-slate-200 pt-4">
+            <h3 className="text-sm text-slate-900 font-semibold mb-3">📋 基础信息</h3>
             <div className="space-y-3">
               <div>
                 <label className={labelClass}>服务范围</label>
@@ -1157,8 +1171,8 @@ function ProjectFormModal({
           </div>
 
           {/* 第二组：时间与成本 */}
-          <div className="border-t border-slate-700/50 pt-4">
-            <h3 className="text-sm text-slate-200 font-semibold mb-3">💰 时间与成本</h3>
+          <div className="border-t border-slate-200 pt-4">
+            <h3 className="text-sm text-slate-900 font-semibold mb-3">💰 时间与成本</h3>
             <div className="grid grid-cols-2 gap-4">
               <div>
                 <label className={labelClass}>计划开始时间</label>
@@ -1183,15 +1197,15 @@ function ProjectFormModal({
             </div>
             <div className="mt-4">
               <label className={labelClass}>项目工期</label>
-              <input type="text" className={`${inputClassV2} bg-slate-700/30 text-slate-400 cursor-not-allowed`}
+              <input type="text" className={`${inputClassV2} bg-slate-50 text-slate-500 cursor-not-allowed`}
                 value={calculatedDuration} readOnly disabled
                 placeholder="由计划时间自动计算" />
             </div>
           </div>
 
           {/* 第三组：人员与地址 */}
-          <div className="border-t border-slate-700/50 pt-4">
-            <h3 className="text-sm text-slate-200 font-semibold mb-3">👥 人员与地址</h3>
+          <div className="border-t border-slate-200 pt-4">
+            <h3 className="text-sm text-slate-900 font-semibold mb-3">👥 人员与地址</h3>
             <div className="grid grid-cols-2 gap-4">
               <div>
                 <label className={labelClass}>实际项目负责人</label>
@@ -1214,30 +1228,30 @@ function ProjectFormModal({
           </div>
 
           {/* 关联合同：新建项目锁定为只读；编辑模式保留可更换 */}
-          <div className="border-t border-slate-700/50 pt-4">
-            <h3 className="text-sm text-slate-200 font-semibold mb-3">
+          <div className="border-t border-slate-200 pt-4">
+            <h3 className="text-sm text-slate-900 font-semibold mb-3">
               📑 关联合同{isEdit ? '（选填）' : ''}
             </h3>
             {isEdit ? (
               renderContractPicker(false)
             ) : selectedContractId ? (
-              <div className="flex items-center gap-2 rounded-lg border border-slate-600 bg-slate-700/30 px-3 py-2">
+              <div className="flex items-center gap-2 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2">
                 <Lock className="size-4 text-emerald-400 shrink-0" />
-                <span className="text-sm text-slate-200 truncate">
+                <span className="text-sm text-slate-900 truncate">
                   {selectedContractLabel || '已关联合同'}
                 </span>
                 <span className="ml-auto text-xs text-emerald-400 shrink-0">已锁定</span>
               </div>
             ) : (
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-slate-500">
                 尚未关联合同。可在页面顶部「从已有合同导入数据」搜索并导入。
               </p>
             )}
           </div>
 
           {/* 第四组：分类与客户 */}
-          <div className="border-t border-slate-700/50 pt-4">
-            <h3 className="text-sm text-slate-200 font-semibold mb-3">🏢 分类与客户</h3>
+          <div className="border-t border-slate-200 pt-4">
+            <h3 className="text-sm text-slate-900 font-semibold mb-3">🏢 分类与客户</h3>
             <div className="grid grid-cols-2 gap-4">
               <div>
                 <label className={labelClass}>项目类型 <span className="text-red-400">*</span></label>
@@ -1277,21 +1291,21 @@ function ProjectFormModal({
                       console.log('📋 打开快速新增客户弹窗');
                       setQuickClientOpen(true);
                     }}
-                    className="px-3 py-2 rounded-lg border border-cyan-500/30 text-slate-200 hover:bg-cyan-500/10 transition-colors shrink-0"
+                    className="px-3 py-2 rounded-lg border border-blue-300 text-slate-900 hover:bg-blue-50 transition-colors shrink-0"
                     title="新增客户"
                   >
                     <Plus size={18} />
                   </button>
                 </div>
                 {clientsLoading && (
-                  <p className="text-xs text-slate-400 mt-1">加载客户列表中...</p>
+                  <p className="text-xs text-slate-500 mt-1">加载客户列表中...</p>
                 )}
               </div>
             </div>
           </div>
 
           {/* 投标信息（bidding_info）：折叠面板，选填 */}
-          <div className="border-t border-slate-700/50 pt-4">
+          <div className="border-t border-slate-200 pt-4">
             <details
               className="group"
               open={biddingPanelOpen}
@@ -1299,20 +1313,20 @@ function ProjectFormModal({
             >
               <summary className="list-none cursor-pointer flex items-center justify-between gap-3 select-none">
                 <div>
-                  <h3 className="text-sm text-slate-200 font-semibold">📑 投标信息</h3>
-                  <p className="text-xs text-slate-400 mt-1">
+                  <h3 className="text-sm text-slate-900 font-semibold">📑 投标信息</h3>
+                  <p className="text-xs text-slate-500 mt-1">
                     选填；保存后自动关联当前项目（bidding_info.project_id）
                   </p>
                 </div>
                 <ChevronRight
                   size={18}
-                  className="text-slate-400 transition-transform duration-200 group-open:rotate-90 shrink-0"
+                  className="text-slate-500 transition-transform duration-200 group-open:rotate-90 shrink-0"
                 />
               </summary>
 
               <div className="mt-4 space-y-4">
                 {biddingInfoLoading && (
-                  <p className="text-xs text-cyan-400">加载投标信息中...</p>
+                  <p className="text-xs text-blue-600">加载投标信息中...</p>
                 )}
 
                 <div className="grid grid-cols-2 gap-4">
@@ -1385,13 +1399,13 @@ function ProjectFormModal({
               onChange={e => updateField('remark', e.target.value)} placeholder="请输入备注" />
           </div>
 
-          <div className="flex justify-end gap-3 pt-4 border-t border-slate-700/50">
+          <div className="flex justify-end gap-3 pt-4 border-t border-slate-200">
             <button type="button" onClick={onClose}
-              className="px-5 py-2 rounded-lg border border-slate-600 text-slate-300 hover:bg-slate-700 transition-colors">
+              className="px-5 py-2 rounded-lg border border-slate-300 text-slate-600 hover:bg-slate-100 transition-colors">
               取消
             </button>
             <button type="submit" disabled={loading}
-              className="px-5 py-2 rounded-lg bg-slate-900 text-white hover:bg-slate-700 transition-all disabled:opacity-50 flex items-center gap-2">
+              className="px-5 py-2 rounded-lg bg-blue-600 text-white hover:bg-slate-100 transition-all disabled:opacity-50 flex items-center gap-2">
               {loading && <Loader2 className="size-4 animate-spin" />}
               {isEdit ? '保存修改' : '创建项目'}
             </button>
@@ -1402,15 +1416,15 @@ function ProjectFormModal({
       {/* 快速新增客户弹窗 */}
       {quickClientOpen && (
         <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-[60] flex items-center justify-center">
-          <div className="bg-slate-800 border border-cyan-500/30 rounded-2xl w-full max-w-md mx-4 shadow-2xl">
-            <div className="flex justify-between items-center p-5 border-b border-blue-900/30">
-              <h3 className="text-lg font-bold text-slate-200">新增客户</h3>
+          <div className="bg-white border border-blue-300 rounded-2xl w-full max-w-md mx-4 shadow-2xl">
+            <div className="flex justify-between items-center p-5 border-b border-slate-200">
+              <h3 className="text-lg font-bold text-slate-900">新增客户</h3>
               <button
                 onClick={() => {
                   setQuickClientOpen(false);
                   setQuickClientForm({ client_name: '', contact_person: '', contact_phone: '', responsible_person: '' });
                 }}
-                className="text-slate-400 hover:text-slate-200 transition-colors"
+                className="text-slate-500 hover:text-slate-900 transition-colors"
               >
                 <X size={20} />
               </button>
@@ -1453,14 +1467,14 @@ function ProjectFormModal({
                   setQuickClientOpen(false);
                   setQuickClientForm({ client_name: '', contact_person: '', contact_phone: '', responsible_person: '' });
                 }}
-                className="px-4 py-2 rounded-lg border border-slate-600 text-slate-300 hover:bg-slate-700 transition-colors text-sm"
+                className="px-4 py-2 rounded-lg border border-slate-300 text-slate-600 hover:bg-slate-100 transition-colors text-sm"
               >
                 取消
               </button>
               <button
                 onClick={handleQuickClientSubmit}
                 disabled={quickClientLoading}
-                className="px-4 py-2 rounded-lg bg-slate-900 text-white hover:bg-slate-700 transition-all disabled:opacity-50 flex items-center gap-2 text-sm"
+                className="px-4 py-2 rounded-lg bg-blue-600 text-white hover:bg-slate-100 transition-all disabled:opacity-50 flex items-center gap-2 text-sm"
               >
                 {quickClientLoading && <Loader2 className="size-4 animate-spin" />}
                 创建
@@ -1799,9 +1813,9 @@ function ProjectDetailDrawer({
     { key: 'ai' as const, label: 'AI 分析', icon: Bot },
   ];
 
-  const fieldClass = "flex justify-between py-2.5 border-b border-slate-700/30";
-  const fieldLabelClass = "text-slate-400 text-sm";
-  const fieldValueClass = "text-slate-200 text-sm text-right max-w-[55%]";
+  const fieldClass = "flex justify-between py-2.5 border-b border-slate-100";
+  const fieldLabelClass = "text-slate-500 text-sm";
+  const fieldValueClass = "text-slate-900 text-sm text-right max-w-[55%]";
 
   const biddingCoreFields = [
     'biddingDepartment',
@@ -1825,30 +1839,30 @@ function ProjectDetailDrawer({
       <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-40" onClick={onClose} />
 
       {/* Drawer */}
-      <div className="fixed top-0 right-0 w-[600px] max-w-[90vw] h-full bg-gradient-to-b from-slate-900 via-slate-800 to-slate-900 border-l-2 border-cyan-400 z-50 shadow-2xl shadow-blue-900/50 overflow-y-auto">
+      <div className="fixed top-0 right-0 w-[600px] max-w-[90vw] h-full bg-white border-l border-slate-200 z-50 shadow-2xl shadow-slate-900/10 overflow-y-auto text-slate-700">
         {/* Header */}
-        <div className="flex justify-between items-center p-6 border-b border-cyan-500/30 bg-slate-800/50 sticky top-0 backdrop-blur-md z-10">
+        <div className="flex justify-between items-center p-6 border-b border-slate-200 bg-white/95 sticky top-0 backdrop-blur-md z-10">
           <div className="flex-1 min-w-0">
-            <h2 className="text-xl font-bold text-slate-200 truncate">
+            <h2 className="text-xl font-bold text-slate-900 truncate">
               {project.projectName || '项目详情'}
             </h2>
-            <p className="text-xs text-slate-400 mt-0.5">合同编号: {project.contractNumber || '-'}</p>
+            <p className="text-xs text-slate-500 mt-0.5">合同编号: {project.contractNumber || '-'}</p>
           </div>
           <button onClick={onClose}
-            className="w-10 h-10 rounded-full border-2 border-cyan-400/50 text-slate-200 hover:bg-cyan-500/20 hover:border-slate-300 transition-all duration-300 hover:rotate-90 flex items-center justify-center shrink-0 ml-4">
+            className="w-10 h-10 rounded-full border-2 border-slate-200 text-slate-900 hover:bg-slate-100 hover:border-slate-300 transition-all duration-300 hover:rotate-90 flex items-center justify-center shrink-0 ml-4">
             <X size={22} />
           </button>
         </div>
 
         {/* Tabs */}
-        <div className="flex border-b border-slate-700/50">
+        <div className="flex border-b border-slate-200">
           {tabs.map(tab => (
             <button key={tab.key}
               onClick={() => setActiveTab(tab.key)}
               className={`flex items-center gap-2 px-5 py-3 text-sm font-medium transition-colors border-b-2 -mb-px ${
                 activeTab === tab.key
-                  ? 'border-cyan-400 text-slate-200'
-                  : 'border-transparent text-slate-400 hover:text-slate-300'
+                  ? 'border-blue-600 text-slate-900'
+                  : 'border-transparent text-slate-500 hover:text-slate-600'
               }`}>
               <tab.icon size={16} />
               {tab.label}
@@ -1862,7 +1876,7 @@ function ProjectDetailDrawer({
           {activeTab === 'info' && (
             loading ? (
               <div className="flex items-center justify-center py-20">
-                <Loader2 className="size-8 text-slate-200 animate-spin" />
+                <Loader2 className="size-8 text-slate-900 animate-spin" />
               </div>
             ) : detail ? (
               <>
@@ -1874,7 +1888,7 @@ function ProjectDetailDrawer({
                     </span>
                   </div>
                 )}
-                <div className="space-y-1 bg-slate-800/40 border border-blue-900/30 rounded-xl p-5">
+                <div className="space-y-1 bg-white border border-slate-200 rounded-xl p-5">
                 <div className={fieldClass}>
                   <span className={fieldLabelClass}>项目名称</span>
                   <span className={fieldValueClass}>{detail.projectName || '-'}</span>
@@ -1889,7 +1903,7 @@ function ProjectDetailDrawer({
                 </div>
                 <div className={fieldClass}>
                   <span className={fieldLabelClass}>项目状态</span>
-                  <span className={`px-2 py-0.5 rounded text-xs border ${getStatusColor(detail.projectStatus || '')}`}>
+                  <span className={`px-2 py-0.5 rounded text-xs border ${getStatusColorLight(detail.projectStatus || '')}`}>
                     {detail.projectStatus || '-'}
                   </span>
                 </div>
@@ -1993,18 +2007,18 @@ function ProjectDetailDrawer({
                 </div>
                 <div className="pt-2.5">
                   <span className={fieldLabelClass}>备注</span>
-                  <p className="text-slate-300 text-sm mt-1">{detail.remark || '无'}</p>
+                  <p className="text-slate-600 text-sm mt-1">{detail.remark || '无'}</p>
                 </div>
 
                 {/* 投标信息只读区块 */}
-                <div className="pt-5 mt-2 border-t border-slate-700/50">
+                <div className="pt-5 mt-2 border-t border-slate-200">
                   <div className="flex items-center justify-between gap-3 mb-3">
-                    <span className="text-sm font-semibold text-slate-200">📑 投标信息</span>
+                    <span className="text-sm font-semibold text-slate-900">📑 投标信息</span>
                     {!biddingLoading && biddingMissing && (
                       <button
                         type="button"
                         onClick={onEditWithBidding}
-                        className="px-3 py-1.5 rounded-lg border border-cyan-500/40 text-cyan-400 text-xs hover:bg-cyan-500/10 transition-colors"
+                        className="px-3 py-1.5 rounded-lg border border-blue-300 text-blue-600 text-xs hover:bg-blue-50 transition-colors"
                       >
                         去补录
                       </button>
@@ -2012,7 +2026,7 @@ function ProjectDetailDrawer({
                   </div>
 
                   {biddingLoading ? (
-                    <div className="flex items-center gap-2 text-slate-400 text-sm">
+                    <div className="flex items-center gap-2 text-slate-500 text-sm">
                       <Loader2 className="size-4 animate-spin" />
                       加载投标信息中...
                     </div>
@@ -2020,61 +2034,61 @@ function ProjectDetailDrawer({
                     <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
                       <div>
                         <span className="text-slate-500">投标部门：</span>
-                        <span className="text-slate-300">{biddingInfo.biddingDepartment || '-'}</span>
+                        <span className="text-slate-600">{biddingInfo.biddingDepartment || '-'}</span>
                       </div>
                       <div>
                         <span className="text-slate-500">项目类型：</span>
-                        <span className="text-slate-300">{biddingInfo.projectType || '-'}</span>
+                        <span className="text-slate-600">{biddingInfo.projectType || '-'}</span>
                       </div>
                       <div>
                         <span className="text-slate-500">服务周期：</span>
-                        <span className="text-slate-300">{biddingInfo.servicePeriod || '-'}</span>
+                        <span className="text-slate-600">{biddingInfo.servicePeriod || '-'}</span>
                       </div>
                       <div>
                         <span className="text-slate-500">招标控制价：</span>
-                        <span className="text-slate-300">
+                        <span className="text-slate-600">
                           {biddingInfo.biddingControlPrice != null ? `¥${formatMoney(biddingInfo.biddingControlPrice)}` : '-'}
                         </span>
                       </div>
                       <div>
                         <span className="text-slate-500">项目成本：</span>
-                        <span className="text-slate-300">
+                        <span className="text-slate-600">
                           {biddingInfo.projectCost != null ? `¥${formatMoney(biddingInfo.projectCost)}` : '-'}
                         </span>
                       </div>
                       <div>
                         <span className="text-slate-500">目标利润：</span>
-                        <span className="text-slate-300">
+                        <span className="text-slate-600">
                           {biddingInfo.targetProfit != null ? `¥${formatMoney(biddingInfo.targetProfit)}` : '-'}
                         </span>
                       </div>
                       <div>
                         <span className="text-slate-500">投标报价：</span>
-                        <span className="text-slate-300">
+                        <span className="text-slate-600">
                           {biddingInfo.biddingPrice != null ? `¥${formatMoney(biddingInfo.biddingPrice)}` : '-'}
                         </span>
                       </div>
                       <div>
                         <span className="text-slate-500">中标价：</span>
-                        <span className="text-slate-300">
+                        <span className="text-slate-600">
                           {biddingInfo.winningPrice != null ? `¥${formatMoney(biddingInfo.winningPrice)}` : '-'}
                         </span>
                       </div>
                       <div>
                         <span className="text-slate-500">投标成本：</span>
-                        <span className="text-slate-300">
+                        <span className="text-slate-600">
                           {biddingInfo.biddingCost != null ? `¥${formatMoney(biddingInfo.biddingCost)}` : '-'}
                         </span>
                       </div>
                     </div>
                   ) : (
-                    <p className="text-slate-400 text-sm">暂无投标信息，建议补录投标部门、控制价、中标价等核心数据。</p>
+                    <p className="text-slate-500 text-sm">暂无投标信息，建议补录投标部门、控制价、中标价等核心数据。</p>
                   )}
                 </div>
                 </div>
               </>
             ) : (
-              <div className="text-center py-20 text-slate-400">加载失败</div>
+              <div className="text-center py-20 text-slate-500">加载失败</div>
             )
           )}
 
@@ -2091,26 +2105,26 @@ function ProjectDetailDrawer({
           {activeTab === 'reports' && (
             reportsLoading ? (
               <div className="flex items-center justify-center py-20">
-                <Loader2 className="size-8 text-slate-200 animate-spin" />
+                <Loader2 className="size-8 text-slate-900 animate-spin" />
               </div>
             ) : weeklyReports.length === 0 ? (
-              <div className="text-center py-20 text-slate-400">
-                <FileText className="size-12 mx-auto mb-3 text-slate-400" />
+              <div className="text-center py-20 text-slate-500">
+                <FileText className="size-12 mx-auto mb-3 text-slate-500" />
                 <p>暂无周报记录</p>
               </div>
             ) : (
               <div className="space-y-4">
                 {weeklyReports.map((report) => (
-                  <div key={report.id} className="bg-slate-800/40 border border-blue-900/30 rounded-xl p-4">
+                  <div key={report.id} className="bg-white border border-slate-200 rounded-xl p-4">
                     <div className="flex justify-between items-center mb-3">
-                      <span className="text-slate-200 font-semibold text-sm">{report.reportDate}</span>
+                      <span className="text-slate-900 font-semibold text-sm">{report.reportDate}</span>
                       <div className="flex items-center gap-3">
-                        <span className="text-slate-400 text-xs">进度: {report.currentProgress ?? 0}%</span>
+                        <span className="text-slate-500 text-xs">进度: {report.currentProgress ?? 0}%</span>
                         {report.riskSelfAssessment && (
                           <span className={`px-2 py-0.5 rounded text-xs border ${
-                            report.riskSelfAssessment === '高' ? 'border-red-500/30 text-red-400 bg-red-900/20' :
-                            report.riskSelfAssessment === '中' ? 'border-amber-500/30 text-slate-200 bg-amber-900/20' :
-                            'border-emerald-500/30 text-slate-200 bg-emerald-900/20'
+                            report.riskSelfAssessment === '高' ? 'border-red-200 text-red-400 bg-red-50' :
+                            report.riskSelfAssessment === '中' ? 'border-amber-200 text-slate-900 bg-amber-50' :
+                            'border-emerald-200 text-slate-900 bg-emerald-50'
                           }`}>
                             风险: {report.riskSelfAssessment}
                           </span>
@@ -2118,13 +2132,13 @@ function ProjectDetailDrawer({
                       </div>
                     </div>
                     <div className="w-full bg-slate-600/50 rounded-full h-2 mb-3">
-                      <div className="bg-slate-900 h-2 rounded-full transition-all"
+                      <div className="bg-blue-600 h-2 rounded-full transition-all"
                         style={{ width: `${report.currentProgress ?? 0}%` }} />
                     </div>
                     <div className="space-y-2 text-sm">
                       <div>
-                        <span className="text-slate-400">本周总结：</span>
-                        <p className="text-slate-300 mt-0.5">{report.weeklySummary || '无'}</p>
+                        <span className="text-slate-500">本周总结：</span>
+                        <p className="text-slate-600 mt-0.5">{report.weeklySummary || '无'}</p>
                       </div>
                       {report.issuesEncountered && (
                         <div>
@@ -2135,7 +2149,7 @@ function ProjectDetailDrawer({
                       {report.nextWeekPlan && (
                         <div>
                           <span className="text-blue-500">下周计划：</span>
-                          <p className="text-slate-300/80 mt-0.5">{report.nextWeekPlan}</p>
+                          <p className="text-slate-500 mt-0.5">{report.nextWeekPlan}</p>
                         </div>
                       )}
                     </div>
@@ -2151,16 +2165,16 @@ function ProjectDetailDrawer({
               {aiAnalysis ? (
                 <>
                   {/* 风险评分 */}
-                  <div className="bg-slate-800/40 border border-blue-900/30 rounded-xl p-5">
+                  <div className="bg-white border border-slate-200 rounded-xl p-5">
                     <div className="flex items-center justify-between mb-4">
-                      <h3 className="text-slate-200 font-semibold">风险评分</h3>
-                      <span className={`px-3 py-1 rounded-lg text-sm font-bold border ${getRiskColor(aiAnalysis.riskLevel)}`}>
+                      <h3 className="text-slate-900 font-semibold">风险评分</h3>
+                      <span className={`px-3 py-1 rounded-lg text-sm font-bold border ${getRiskColorLight(aiAnalysis.riskLevel)}`}>
                         {aiAnalysis.riskLevel}
                       </span>
                     </div>
                     <div className="flex items-center gap-4">
-                      <div className="text-4xl font-bold text-slate-200">{aiAnalysis.riskScore}</div>
-                      <div className="text-slate-400 text-sm">/ 100</div>
+                      <div className="text-4xl font-bold text-slate-900">{aiAnalysis.riskScore}</div>
+                      <div className="text-slate-500 text-sm">/ 100</div>
                     </div>
                     <div className="w-full bg-slate-600/50 rounded-full h-3 mt-3">
                       <div className={`h-3 rounded-full transition-all ${
@@ -2173,14 +2187,14 @@ function ProjectDetailDrawer({
 
                   {/* 分析摘要 */}
                   {aiAnalysis.analysisSummary && (
-                    <div className="bg-gradient-to-br from-cyan-900/30 to-blue-900/30 border-l-4 border-cyan-400 rounded-r-xl p-5">
-                      <p className="text-slate-200 text-sm leading-relaxed">💡 {aiAnalysis.analysisSummary}</p>
+                    <div className="bg-gradient-to-br from-cyan-900/30 to-blue-900/30 border-l-4 border-blue-600 rounded-r-xl p-5">
+                      <p className="text-slate-900 text-sm leading-relaxed">💡 {aiAnalysis.analysisSummary}</p>
                     </div>
                   )}
 
                   {/* 风险预警 */}
                   {aiAnalysis.riskAlerts && aiAnalysis.riskAlerts.length > 0 && (
-                    <div className="bg-red-900/10 border border-red-500/30 rounded-xl p-5">
+                    <div className="bg-red-900/10 border border-red-200 rounded-xl p-5">
                       <h3 className="text-red-400 font-semibold mb-3 flex items-center gap-2">
                         <AlertTriangle size={16} /> 风险预警
                       </h3>
@@ -2202,7 +2216,7 @@ function ProjectDetailDrawer({
                       </h3>
                       <ul className="space-y-2">
                         {aiAnalysis.suggestions.map((s, i) => (
-                          <li key={i} className="text-slate-300/80 text-sm flex items-start gap-2">
+                          <li key={i} className="text-slate-500 text-sm flex items-start gap-2">
                             <span className="text-blue-400 mt-0.5">💡</span> {s}
                           </li>
                         ))}
@@ -2211,15 +2225,15 @@ function ProjectDetailDrawer({
                   )}
 
                   {aiAnalysis.analyzedAt && (
-                    <p className="text-xs text-slate-400 text-right">
+                    <p className="text-xs text-slate-500 text-right">
                       分析时间: {new Date(aiAnalysis.analyzedAt).toLocaleString('zh-CN')}
                     </p>
                   )}
                 </>
               ) : (
                 <div className="text-center py-16">
-                  <Bot className="size-16 mx-auto mb-4 text-slate-400" />
-                  <p className="text-slate-400 mb-4">暂无 AI 分析结果</p>
+                  <Bot className="size-16 mx-auto mb-4 text-slate-500" />
+                  <p className="text-slate-500 mb-4">暂无 AI 分析结果</p>
                 </div>
               )}
 
@@ -2236,13 +2250,13 @@ function ProjectDetailDrawer({
         </div>
 
         {/* Bottom Actions */}
-        <div className="sticky bottom-0 p-6 border-t border-blue-900/30 bg-slate-900/90 backdrop-blur-md flex gap-3">
+        <div className="sticky bottom-0 p-6 border-t border-slate-200 bg-white/95 backdrop-blur-md flex gap-3">
           <button onClick={onEdit}
-            className="flex-1 py-2.5 rounded-lg border border-cyan-500/40 text-slate-200 hover:bg-cyan-500/10 transition-colors flex items-center justify-center gap-2">
+            className="flex-1 py-2.5 rounded-lg border border-blue-300 text-slate-900 hover:bg-blue-50 transition-colors flex items-center justify-center gap-2">
             <Edit size={16} /> 编辑
           </button>
           <button onClick={onWeeklyReport}
-            className="flex-1 py-2.5 rounded-lg bg-slate-900 text-white hover:bg-slate-700 transition-all flex items-center justify-center gap-2">
+            className="flex-1 py-2.5 rounded-lg bg-blue-600 text-white hover:bg-blue-700 transition-all flex items-center justify-center gap-2">
             <FileText size={16} /> 提交周报
           </button>
         </div>
