@@ -690,6 +690,13 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByText('任务状态分布')).toBeVisible();
     await expect(page.getByText('任务风险播报')).toBeVisible();
     await expect(page.getByText('共 12 个任务')).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText(/TOP · 最高风险/)).toBeVisible();
+    await expect(page.getByText(/BOTTOM · 最低风险/)).toBeVisible();
+    const scrollingTaskPanel = page
+      .locator('section')
+      .filter({ hasText: '任务总表' })
+      .last();
+    await expect(scrollingTaskPanel.locator('.auto-scroll-rows')).toHaveCount(1);
     await expect(page.getByRole('heading', { name: '项目总表' })).toHaveCount(0);
     await expect(page.getByText('整体资金盘 · 预估利润')).toHaveCount(0);
     await page.waitForTimeout(600);
@@ -763,8 +770,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     const homeNav = page.getByRole('button', { name: '工作台首页' });
     await expect(homeNav).toHaveCSS('background-color', 'rgb(239, 246, 255)'); // blue-50
 
-    // v20.4.0 版本号
-    await expect(page.getByText('System v20.4.0')).toBeVisible();
+    // v20.4.1 版本号
+    await expect(page.getByText('System v20.4.1')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
@@ -1646,6 +1653,15 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await page.getByRole('button', { name: '任务总览' }).click();
     await expect(page.getByText('任务作战拓扑')).toBeVisible({ timeout: 10000 });
     await expect(page.getByText('独立任务 1')).toBeVisible({ timeout: 10000 });
+
+    // <=3 条任务：全部静态展示，不出现 TOP/BOTTOM 固定卡，也不滚动
+    const staticTaskPanel = page
+      .locator('section')
+      .filter({ hasText: '任务总表' })
+      .last();
+    await expect(staticTaskPanel.getByText(/TOP · 最高风险/)).toHaveCount(0);
+    await expect(staticTaskPanel.getByText(/BOTTOM · 最低风险/)).toHaveCount(0);
+    await expect(staticTaskPanel.locator('.auto-scroll-rows')).toHaveCount(0);
 
     await page.screenshot({ path: 'test-results/smoke-task-independent.png' });
     console.log('✅ 冒烟测试通过：无项目任务在任务拓扑中计为独立任务');

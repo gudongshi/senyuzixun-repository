@@ -1,7 +1,9 @@
 import {
   AlertTriangle,
+  ArrowDown,
   ChevronRight,
   ShieldAlert,
+  Trophy,
   Video,
 } from 'lucide-react';
 import type { RiskAlertLike, TaskRow, TaskStats, TaskStatusKey } from './types';
@@ -172,6 +174,70 @@ interface TaskTablePanelProps {
   onTaskClick: (task: TaskRow) => void;
 }
 
+function TaskRowButton({
+  task,
+  onTaskClick,
+  variant = 'normal',
+}: {
+  task: TaskRow;
+  onTaskClick: (task: TaskRow) => void;
+  variant?: 'top' | 'bottom' | 'normal';
+}) {
+  const risk = riskMeta(task);
+  const isTop = variant === 'top';
+  const isBottom = variant === 'bottom';
+
+  return (
+    <button
+      type="button"
+      onClick={() => onTaskClick(task)}
+      className={`grid w-full grid-cols-[minmax(0,1fr)_58px_42px] items-center border-b px-1 py-1 text-left transition-colors ${
+        isTop
+          ? 'border-emerald-400/25 bg-emerald-500/10 hover:bg-emerald-500/15'
+          : isBottom
+            ? 'border-slate-600/25 bg-slate-950/50 opacity-80 hover:bg-slate-900/70'
+            : 'border-slate-700/15 hover:bg-cyan-500/5'
+      }`}
+    >
+      <span className="min-w-0 pr-1">
+        {isTop && (
+          <span className="mb-0.5 inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1 py-0.5 text-[7px] font-bold tracking-wider text-emerald-300">
+            <Trophy size={8} />
+            TOP · 最高风险
+          </span>
+        )}
+        {isBottom && (
+          <span className="mb-0.5 inline-flex items-center gap-1 rounded bg-slate-700/40 px-1 py-0.5 text-[7px] font-bold tracking-wider text-slate-400">
+            <ArrowDown size={8} />
+            BOTTOM · 最低风险
+          </span>
+        )}
+        <span
+          className="block truncate text-[10px] text-slate-200"
+          title={task['任务名称'] || ''}
+        >
+          {task['任务名称'] || '未命名任务'}
+        </span>
+        <span className="block truncate text-[8px] text-slate-500">
+          {task['责任人'] || '未分配'} · {task['所属项目'] || '独立任务'}
+        </span>
+      </span>
+
+      <span className="truncate text-center text-[9px] text-slate-400">
+        {task['状态'] || '未开始'}
+      </span>
+
+      <span className="flex justify-end">
+        <span
+          className={`inline-flex rounded border px-1 py-0.5 text-[8px] ${risk.className}`}
+        >
+          {risk.label}
+        </span>
+      </span>
+    </button>
+  );
+}
+
 export function TaskTablePanel({
   tasks,
   isLoading,
@@ -192,8 +258,16 @@ export function TaskTablePanel({
     );
   });
 
-  const autoScroll = sorted.length > 6;
-  const rows = autoScroll ? [...sorted, ...sorted] : sorted;
+  // >3 条：TOP / BOTTOM 固定，中间无缝滚动
+  // <=3 条：全部静态展示，不滚动
+  const canSplit = sorted.length > 3;
+  const topTask = canSplit ? sorted[0] : null;
+  const bottomTask = canSplit ? sorted[sorted.length - 1] : null;
+  const scrollTasks = canSplit ? sorted.slice(1, -1) : [];
+
+  const autoScroll = canSplit && scrollTasks.length > 0;
+  const scrollRows = autoScroll ? [...scrollTasks, ...scrollTasks] : scrollTasks;
+
   const independentCount = sorted.filter(
     (task) => !task['所属项目'] && !task.project_id,
   ).length;
@@ -231,55 +305,62 @@ export function TaskTablePanel({
             <span className="text-right">风险</span>
           </div>
 
-          {/* 仅中间列表滚动：表头/表尾固定 */}
-          <div
-            className={`min-h-0 flex-1 ${
-              autoScroll ? 'overflow-hidden' : 'overflow-y-auto'
-            }`}
-          >
-            <div
-              className={autoScroll ? 'auto-scroll-rows' : ''}
-              style={
-                autoScroll
-                  ? { animationDuration: `${sorted.length * 2.4}s` }
-                  : undefined
-              }
-            >
-              {rows.map((task, index) => {
-                const risk = riskMeta(task);
-                return (
-                  <button
-                    key={`${task.id}-${index}`}
-                    type="button"
-                    onClick={() => onTaskClick(task)}
-                    className="grid w-full grid-cols-[minmax(0,1fr)_58px_42px] items-center border-b border-slate-700/15 px-1 py-1 text-left transition-colors hover:bg-cyan-500/5"
-                  >
-                    <span className="min-w-0 pr-1">
-                      <span
-                        className="block truncate text-[10px] text-slate-200"
-                        title={task['任务名称'] || ''}
-                      >
-                        {task['任务名称'] || '未命名任务'}
-                      </span>
-                      <span className="block truncate text-[8px] text-slate-500">
-                        {task['责任人'] || '未分配'} · {task['所属项目'] || '独立任务'}
-                      </span>
-                    </span>
-                    <span className="truncate text-center text-[9px] text-slate-400">
-                      {task['状态'] || '未开始'}
-                    </span>
-                    <span className="flex justify-end">
-                      <span
-                        className={`inline-flex rounded border px-1 py-0.5 text-[8px] ${risk.className}`}
-                      >
-                        {risk.label}
-                      </span>
-                    </span>
-                  </button>
-                );
-              })}
+          {canSplit ? (
+            <>
+              {/* 固定 TOP：最高风险 */}
+              <div className="shrink-0">
+                {topTask && (
+                  <TaskRowButton
+                    task={topTask}
+                    onTaskClick={onTaskClick}
+                    variant="top"
+                  />
+                )}
+              </div>
+
+              {/* 中间无缝滚动：只复制 scrollTasks，不复制 TOP/BOTTOM */}
+              <div className="min-h-0 flex-1 overflow-hidden">
+                <div
+                  className={autoScroll ? 'auto-scroll-rows' : ''}
+                  style={
+                    autoScroll
+                      ? { animationDuration: `${Math.max(scrollTasks.length, 1) * 2.4}s` }
+                      : undefined
+                  }
+                >
+                  {scrollRows.map((task, index) => (
+                    <TaskRowButton
+                      key={`${task.id}-${index}`}
+                      task={task}
+                      onTaskClick={onTaskClick}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              {/* 固定 BOTTOM：最低风险 */}
+              <div className="shrink-0">
+                {bottomTask && (
+                  <TaskRowButton
+                    task={bottomTask}
+                    onTaskClick={onTaskClick}
+                    variant="bottom"
+                  />
+                )}
+              </div>
+            </>
+          ) : (
+            /* <=3 条：全部静态展示，不滚动 */
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              {sorted.map((task) => (
+                <TaskRowButton
+                  key={task.id}
+                  task={task}
+                  onTaskClick={onTaskClick}
+                />
+              ))}
             </div>
-          </div>
+          )}
 
           {/* 固定表尾 */}
           <div className="mt-1.5 flex shrink-0 items-center justify-between border-t border-slate-700/20 pt-1.5 text-[9px] text-slate-500">
