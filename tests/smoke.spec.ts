@@ -546,7 +546,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     console.log('✅ 冒烟测试通过：以此合同新建项目自动填充并锁定');
   });
 
-  test('指挥大屏 → Bento 布局首屏不可滚动 + Kiosk 全屏切换', async ({ page }) => {
+  test('指挥大屏 → 核心聚合布局 + 项目/任务切换 + Kiosk 全屏', async ({ page }) => {
     await page.context().addCookies([
       { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
     ]);
@@ -554,7 +554,6 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     // 以电视投屏常见的 1080p 视口验证首屏
     await page.setViewportSize({ width: 1920, height: 1080 });
 
-    // v18.7 回归：接口 total=8 时明细必须渲染；行数 > 5 时自动滚动（tbody 复制一份实现无缝）
     const demoProjects = Array.from({ length: 8 }, (_, i) => ({
       id: i + 1,
       projectName: `大屏测试项目${String.fromCharCode(65 + i)}`,
@@ -579,7 +578,6 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(
       page.getByRole('heading', { name: /森宇集团·项目作战管控指挥大屏/ })
     ).toBeVisible({ timeout: 20000 });
-    // 等待用户信息加载完成，Header 操作区完全渲染
     await page.getByRole('button', { name: '全屏展示' }).waitFor({ state: 'visible', timeout: 15000 });
 
     // 公共大屏：在职人数只读展示，不存在任何调整入口
@@ -596,71 +594,65 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     expect(overflow.docHeight).toBeLessThanOrEqual(overflow.innerHeight + 1);
     expect(overflow.bodyHeight).toBeLessThanOrEqual(overflow.innerHeight + 1);
 
-    // Bento 区块可见
-    await expect(page.getByText('实时风险预警')).toBeVisible();
-    await expect(page.getByRole('heading', { name: /核心运营指标/ })).toBeVisible();
+    // 顶部居中切换
+    await expect(page.getByRole('button', { name: '项目总览' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '任务总览' })).toBeVisible();
+
+    // 三栏聚合布局
+    await expect(page.getByText('核心态势')).toBeVisible();
     await expect(page.getByText('整体资金盘 · 预估利润')).toBeVisible();
     await expect(page.getByText('全盘项目健康度 · 加权进度')).toBeVisible();
     await expect(page.getByText('资金回笼率 · 现金流')).toBeVisible();
     await expect(page.getByText('核心风险播报')).toBeVisible();
-    await expect(page.getByText('任务效能')).toBeVisible();
-    // 不再等待“演示数据”徽标消失：无有效分析快照时保留徽标是正常状态。
-    // 直接验证项目总表渲染，避免 innerText 轮询在超大动画 DOM 上拖垮测试。
-    await expect(page.getByRole('heading', { name: '项目总表' })).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText('天津项目作战地图')).toBeVisible();
+
+    // 底部综合跑马灯：三类内容都必须出现
+    await expect(page.getByText('森宇快讯')).toBeVisible();
+    await expect(page.getByText('实时风险预警').first()).toBeVisible();
+    await expect(page.getByText('工作台公告').first()).toBeVisible();
+    await expect(page.getByText('森宇官网新闻').first()).toBeVisible();
 
     // 项目总表：数据必须渲染，且 8 行 > 5 触发自动滚动（DOM 内 8×2 行）
     const projectPanel = page.locator('section').filter({ hasText: '项目总表' });
-    // 窄栏适配：服务类别/状态/操作列应被隐藏
+    await expect(page.getByRole('heading', { name: '项目总表' })).toBeVisible({ timeout: 15000 });
     await expect(projectPanel.getByText('服务类别')).toHaveCount(0);
     await expect(projectPanel.locator('tbody tr')).toHaveCount(16, { timeout: 15000 });
     await expect(page.getByText('共 8 个项目')).toBeVisible();
     await expect(page.getByText('暂无项目数据')).toHaveCount(0);
     await expect(projectPanel.locator('tbody')).toHaveClass(/auto-scroll-rows/);
 
-    // 任务总表：默认只保留「高级筛选 / 刷新 / 列表」，筛选条件收进抽屉
-    const taskPanel = page.locator('section').filter({ hasText: '任务总表' }).last();
-    await expect(taskPanel.getByRole('button', { name: '高级筛选' })).toBeVisible();
-    await expect(taskPanel.getByRole('button', { name: '刷新' })).toBeVisible();
-    await expect(page.getByText('全部状态')).toHaveCount(0);
-
-    await taskPanel.getByRole('button', { name: '高级筛选' }).click();
-    await expect(page.getByRole('heading', { name: '高级筛选' })).toBeVisible({ timeout: 5000 });
-    await expect(page.getByPlaceholder('🔍 任务名称...')).toBeVisible();
-    await expect(page.getByRole('button', { name: '重置' })).toBeVisible();
-    await page.getByRole('button', { name: '完成' }).click();
-    await expect(page.getByRole('heading', { name: '高级筛选' })).toBeHidden({ timeout: 5000 });
-
-    // 排行榜自动滚动：悬停时 animation 暂停
-    const rankingScroller = page
-      .locator('section').filter({ hasText: '任务效能' })
-      .locator('.auto-scroll-rows').first();
-    await expect(rankingScroller).toBeVisible();
-    // 元素持续动画，Playwright 默认的“等待稳定”会一直失败 → 强制悬停
-    await rankingScroller.hover({ force: true });
-    await expect.poll(
-      () => rankingScroller.evaluate((el) => getComputedStyle(el).animationPlayState),
-      { timeout: 3000 }
-    ).toBe('paused');
-    await page.mouse.move(5, 5);
-
     await page.waitForTimeout(800);
     await page.screenshot({ path: 'test-results/smoke-dashboard-bento.png' });
 
-    // 进入 Kiosk：Header 隐藏，退出按钮出现
+    // 任务总览：中间切换为任务拓扑
+    await page.getByRole('button', { name: '任务总览' }).click();
+    await expect(page.getByText('任务作战拓扑')).toBeVisible({ timeout: 10000 });
+    await page.screenshot({ path: 'test-results/smoke-dashboard-task-mode.png' });
+
+    // 切回项目总览
+    await page.getByRole('button', { name: '项目总览' }).click();
+    await expect(page.getByText('天津项目作战地图')).toBeVisible({ timeout: 10000 });
+
+    // 进入 Kiosk：标题隐藏，切换按钮与底部跑马灯保留，退出按钮出现
     await page.getByRole('button', { name: '全屏展示' }).click();
     await expect(page.getByRole('button', { name: '退出全屏' })).toBeVisible({ timeout: 5000 });
     await expect(
       page.getByRole('heading', { name: /森宇集团·项目作战管控指挥大屏/ })
     ).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '项目总览' })).toBeVisible();
+    await expect(page.getByText('森宇快讯')).toBeVisible();
 
     await page.waitForTimeout(800);
     await page.screenshot({ path: 'test-results/smoke-dashboard-kiosk.png' });
 
-    // 退出 Kiosk：Header 恢复
+    // 退出 Kiosk：标题恢复
     await page.getByRole('button', { name: '退出全屏' }).click();
     await expect(page.getByRole('button', { name: '全屏展示' })).toBeVisible({ timeout: 5000 });
+    await expect(
+      page.getByRole('heading', { name: /森宇集团·项目作战管控指挥大屏/ })
+    ).toBeVisible({ timeout: 5000 });
 
-    console.log('✅ 冒烟测试通过：大屏 Bento 布局无整页滚动，Kiosk 切换正常');
+    console.log('✅ 冒烟测试通过：核心聚合布局、项目/任务切换、底部跑马灯、Kiosk 正常');
   });
 
   test('员工工作台首页 → 对比度 / 品牌蓝 / 卡片悬浮', async ({ page }) => {
@@ -1514,48 +1506,52 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     console.log('✅ 冒烟测试通过：大屏项目详情从统一接口读取新表周报');
   });
 
-  test('指挥大屏任务总表 → 无项目任务显示“独立任务”', async ({ page }) => {
+  test('指挥大屏任务总览 → 独立任务在拓扑中单独统计', async ({ page }) => {
     await page.context().addCookies([
       { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
     ]);
     await page.setViewportSize({ width: 1920, height: 1080 });
 
-    await page.route(/\/api\/tasks\?/, (route) =>
-      route.fulfill({
+    await page.route(/\/api\/tasks\?/, (route) => {
+      const organization = new URL(route.request().url()).searchParams.get('organization');
+      const data =
+        organization === '森宇'
+          ? [{
+              id: 'independent-task-1',
+              '任务名称': '独立任务展示测试',
+              '当前进度(%)': 30,
+              '状态': '进行中',
+              '风险等级': '中风险',
+              '责任人': '',
+              '任务分类': '行政',
+              '所属项目': '',
+              project_id: null,
+              created_at: new Date().toISOString(),
+            }]
+          : [];
+
+      return route.fulfill({
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
           success: true,
-          data: [{
-            id: 'independent-task-1',
-            '任务名称': '独立任务展示测试',
-            '当前进度(%)': 30,
-            '状态': '进行中',
-            '风险等级': '中风险',
-            '责任人': '',
-            '任务分类': '行政',
-            '所属项目': '',
-            project_id: null,
-            created_at: new Date().toISOString(),
-          }],
-          pagination: { page: 1, total: 1, totalPages: 1 },
+          data,
+          pagination: { page: 1, total: data.length, totalPages: 1 },
         }),
-      })
-    );
+      });
+    });
 
     await page.goto('http://localhost:5173/', { waitUntil: 'domcontentloaded' });
     await expect(
       page.getByRole('heading', { name: /森宇集团·项目作战管控指挥大屏/ })
     ).toBeVisible({ timeout: 20000 });
 
-    const taskPanel = page.locator('section').filter({ hasText: '任务总表' }).last();
-    await taskPanel.getByRole('button', { name: '高级筛选' }).click();
-    await page.getByPlaceholder('🔍 任务名称...').fill('独立任务展示测试');
-    await page.getByRole('button', { name: '完成' }).click();
+    await page.getByRole('button', { name: '任务总览' }).click();
+    await expect(page.getByText('任务作战拓扑')).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText('独立任务 1')).toBeVisible({ timeout: 10000 });
 
-    await expect(taskPanel.getByText('独立任务 · 未分配')).toBeVisible({ timeout: 10000 });
     await page.screenshot({ path: 'test-results/smoke-task-independent.png' });
-    console.log('✅ 冒烟测试通过：无项目任务显示为独立任务');
+    console.log('✅ 冒烟测试通过：无项目任务在任务拓扑中计为独立任务');
   });
 
   test('系统设置 → 基础数据配置（在职人数）', async ({ page }) => {

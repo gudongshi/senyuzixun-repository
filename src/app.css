@@ -296,3 +296,61 @@
            transition-colors duration-200 shadow-sm shadow-blue-600/20;
   }
 }
+
+/* ============================================================
+   v20.4 大屏核心聚合布局：底部跑马灯 + 地图雷达波纹
+   ============================================================ */
+@keyframes ticker-scroll {
+  from { transform: translateX(0); }
+  to   { transform: translateX(-50%); }
+}
+
+.ticker-track {
+  animation: ticker-scroll 42s linear infinite;
+  will-change: transform;
+}
+
+.ticker-track:hover {
+  animation-play-state: paused;
+}
+
+.ticker-mask {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    black 3%,
+    black 97%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    black 3%,
+    black 97%,
+    transparent 100%
+  );
+}
+
+@keyframes map-radar-sweep {
+  from { transform: rotate(0deg); }
+  to   { transform: rotate(360deg); }
+}
+
+.map-radar-sweep {
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    rgba(34, 211, 238, 0.12) 16deg,
+    rgba(34, 211, 238, 0.03) 34deg,
+    transparent 48deg
+  );
+  animation: map-radar-sweep 16s linear infinite;
+  transform-origin: 50% 50%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ticker-track,
+  .map-radar-sweep {
+    animation: none;
+  }
+}

@@ -1,10 +1,11 @@
-import TaskList from '../components/TaskList';
 import TaskDetailDrawer from '../components/TaskDetailDrawer';
 import { useEffect, useRef, useState, useCallback } from 'react';
 import * as echarts from 'echarts';
-import { X, RefreshCw, ChevronLeft, ChevronRight, FileText, Bot, Loader2, Building2, Video, Phone, Users, Search, Send, Maximize2, Minimize2, AlertTriangle, TrendingUp, Activity, Wallet, ShieldAlert } from 'lucide-react';
+import { X, RefreshCw, FileText, Bot, Loader2, Building2, Video, Phone, Users, Search, Send } from 'lucide-react';
 import { rateLimitedAI } from '../utils/rateLimiter';
 import { supabase } from '../lib/supabase';
+import DashboardHeader, { type DashboardCenterMode } from '../components/dashboard/DashboardHeader';
+import DashboardCommandLayout from '../components/dashboard/DashboardCommandLayout';
 import { toast } from 'sonner';
 
 // ============================================================
@@ -685,6 +686,7 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
   // ---- 面板状态 ----
   /** 沉浸式全屏模式：隐藏 Header，大屏数据撑满整个屏幕（电视投屏） */
   const [isKioskMode, setIsKioskMode] = useState(false);
+  const [centerMode, setCenterMode] = useState<DashboardCenterMode>('project');
   const [aiPanelOpen, setAiPanelOpen] = useState(false);
   const [selectedTarget, setSelectedTarget] = useState<string>('');
   const [currentTime, setCurrentTime] = useState(new Date());
@@ -1446,6 +1448,19 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
     fetchProjects(projectPageRef.current);
   };
 
+  const handleLogout = async () => {
+    try {
+      const resp = await fetch('/api/dingtalk/logout', { method: 'POST' });
+      const result = await resp.json();
+      if (result.success) {
+        localStorage.clear();
+        window.location.href = '/';
+      }
+    } catch (err: any) {
+      console.error('退出登录异常:', err?.message || err);
+    }
+  };
+
   // 项目表自动滚动：行数超过可视区域时启用（每行 3 秒）
   const projectAutoScroll = !projectsLoading && projects.length > 5;
   const rankingList = rankingData.length > 0 ? rankingData : mockData.rankings;
@@ -1889,568 +1904,38 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
           : 'screen-surface h-screen w-screen overflow-hidden bg-gradient-to-br from-slate-950 via-slate-900 to-slate-800 text-slate-200 flex flex-col'
       }
     >
-      {/* Header（Kiosk 全屏模式下隐藏） */}
-      {!isKioskMode && (
-      <header className="h-16 shrink-0 flex justify-between items-center px-4 md:px-6 border-b border-cyan-500/20">
-        <div className="flex items-center gap-3 min-w-0">
-          <img
-            src="https://dt-beebot-prod.oss-cn-zhangjiakou.aliyuncs.com/dingtalk_prod_media/20260511/14/22/34/468053ed-51e7-4f77-ab5b-f0c6e1cdd6ee/%E6%A3%AE%E5%AE%87logo-1.jpg"
-            alt="森宇集团 Logo"
-            className="h-9 w-auto rounded-lg shrink-0"
-            onError={(e) => (e.currentTarget.style.display = 'none')}
-          />
-          <h1 className="text-2xl md:text-3xl font-bold bg-gradient-to-r from-blue-600 via-cyan-400 to-cyan-200 bg-clip-text text-transparent truncate drop-shadow-[0_0_12px_rgba(0,242,255,0.25)]">
-            森宇集团·项目作战管控指挥大屏
-          </h1>
-        </div>
-        <div className="flex items-center gap-2.5 shrink-0">
-          {user && (
-            <span className="text-cyan-300 text-base font-medium">
-              👤 {user.name}
-            </span>
-          )}
-          <span className="text-cyan-300 text-lg font-semibold tracking-wider drop-shadow-[0_0_10px_rgba(0,242,255,0.35)]">
-            {formatDateTime(currentTime)}
-          </span>
-          {/* 公共大屏只读展示，不提供任何修改入口 */}
-          <span className="flex items-center gap-1.5 px-3 py-1.5 text-cyan-300 text-base font-medium whitespace-nowrap">
-            👥 在职人数：{employeeCount} 人
-          </span>
-          <button
-            onClick={enterKiosk}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-500/40 text-cyan-300 text-sm hover:bg-cyan-500/10 transition-colors"
-            title="隐藏所有外壳，全屏投屏展示（Esc 退出）"
-          >
-            <Maximize2 size={15} /> 全屏展示
-          </button>
-          {user && (
-            <>
-              <button
-                onClick={() => {
-                  console.log('📋 打开经营总看板');
-                  setOverviewModalOpen(true);
-                }}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-500/30 text-amber-400 text-sm hover:bg-amber-500/10 transition-colors"
-              >
-                📊 经营总看板
-              </button>
-              <a
-                href="/project-manager"
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-blue-500/30 text-blue-400 text-sm hover:bg-blue-500/10 transition-colors"
-              >
-                💼 员工工作台
-              </a>
-              <button
-                onClick={async () => {
-                  console.log('📋 用户点击退出登录');
-                  try {
-                    const resp = await fetch('/api/dingtalk/logout', { method: 'POST' });
-                    const result = await resp.json();
-                    if (result.success) {
-                      console.log('✅ 退出登录成功，准备刷新页面');
-                      localStorage.clear();
-                      window.location.href = '/';
-                    } else {
-                      console.error('❌ 退出登录失败:', result.error);
-                    }
-                  } catch (err: any) {
-                    console.error('❌ 退出登录异常:', err.message);
-                  }
-                }}
-                className="px-3 py-1.5 rounded-lg border border-red-500/30 text-red-400 text-sm hover:bg-red-500/10 transition-colors"
-              >
-                退出登录
-              </button>
-            </>
-          )}
-        </div>
-      </header>
-      )}
+      <DashboardHeader
+        isKioskMode={isKioskMode}
+        mode={centerMode}
+        onModeChange={setCenterMode}
+        timeText={formatDateTime(currentTime)}
+        employeeCount={employeeCount}
+        userName={user?.name}
+        onEnterKiosk={enterKiosk}
+        onExitKiosk={exitKiosk}
+        onOpenOverview={() => setOverviewModalOpen(true)}
+        onLogout={handleLogout}
+      />
 
-      {/* Kiosk 模式下仅保留悬浮退出按钮 */}
-      {isKioskMode && (
-        <button
-          onClick={exitKiosk}
-          className="fixed top-3 right-3 z-[120] flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900/80 border border-cyan-500/40 text-cyan-300 text-sm backdrop-blur hover:bg-cyan-500/10 transition-colors shadow-lg"
-          title="退出全屏（Esc）"
-        >
-          <Minimize2 size={15} /> 退出全屏
-        </button>
-      )}
-
-      {/* ════════════════════════════════════════════════════════════ */}
-      {/* Bento Grid 外壳（12 列 / 4 行，整页禁止滚动） */}
-      {/* ════════════════════════════════════════════════════════════ */}
-      {/* 三栏包围式：顶部 KPI/播报 + 左(项目表 3) 中(全景 60% / 效能 40% 共 6) 右(任务表 3) */}
-      <main className="flex-1 min-h-0 overflow-y-auto lg:overflow-hidden p-3 md:p-4 grid grid-cols-12 grid-rows-[auto_auto_minmax(0,0.6fr)_minmax(0,0.4fr)] gap-3">
-        {/* ── 顶部（横向拉满）：核心态势 KPI ── */}
-        <section className={`card-breathe col-span-12 min-h-0 rounded-2xl bg-slate-900/35 border border-cyan-500/10 px-4 py-2.5 backdrop-blur-sm flex items-center gap-4 overflow-hidden lg:mr-1 lg:[transform:skewX(-0.35deg)] ${isKioskMode ? 'pr-32' : ''}`}>
-          <div className="shrink-0 flex flex-col items-start gap-1.5">
-            <h2 className="text-lg font-semibold text-cyan-300 flex items-center gap-2">
-              <span className="w-1.5 h-5 bg-gradient-to-b from-blue-600 to-cyan-300 rounded-sm shadow-[0_0_10px_rgba(0,242,255,0.7)]"></span>
-              核心态势
-            </h2>
-            <button
-              onClick={handleOpenMeetingModal}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-sm font-medium bg-gradient-to-r from-red-600 to-red-500 text-white border border-red-400/30 hover:from-red-500 hover:to-red-400 transition-all duration-300 animate-pulse shadow-lg shadow-red-500/30"
-            >
-              <Video size={14} />
-              连线现场
-            </button>
-          </div>
-
-          <div className="flex-1 min-w-0 grid grid-cols-2 md:grid-cols-4 gap-2.5">
-            {kpis.map((kpi) => {
-              const style = KPI_STYLES[kpi.key] || KPI_STYLES.ongoing;
-              return (
-                <div
-                  key={kpi.key}
-                  onClick={() => handleKPIClick(kpi.label)}
-                  className="relative min-w-0 overflow-hidden bg-gradient-to-b from-slate-900/55 to-slate-950/15 border border-cyan-500/10 rounded-2xl px-3 py-2 text-center cursor-pointer transition-all duration-300 hover:-translate-y-0.5 hover:border-cyan-400/30"
-                >
-                  {/* 雷达脉冲动效 */}
-                  <div className="absolute left-1/2 top-1.5 -translate-x-1/2 size-16 rounded-full kpi-radar opacity-50 pointer-events-none" />
-                  <div
-                    className={`relative text-4xl font-extrabold leading-none tracking-tight ${style.glow}`}
-                    style={{ color: style.color }}
-                  >
-                    {kpi.value}
-                  </div>
-                  <div className="relative mt-1 text-sm text-slate-300 truncate">
-                    {kpi.label}
-                    {kpi.key === 'risk' && overallRisk?.level ? (
-                      <span className="ml-1 text-xs text-amber-300/80">· {overallRisk.level}</span>
-                    ) : null}
-                  </div>
-                  <KpiSparkline points={KPI_TRENDS[kpi.key] || KPI_TRENDS.ongoing} color={style.color} />
-                </div>
-              );
-            })}
-          </div>
-
-          {/* 风险概览（紧凑 2×2，保持可点击） */}
-          {overallRisk && (() => {
-            const highRiskProjectsFromProjects = projects.filter(p => {
-              const ai = (p as any).ai_analysis_result;
-              if (!ai || typeof ai !== 'object') return false;
-              const level = ai.riskLevel || '';
-              return level === '高风险' || level === '极高风险';
-            });
-
-            const highRiskProjectNames = highRiskProjectsFromProjects.length > 0
-              ? highRiskProjectsFromProjects.slice(0, 5).map(p => p.projectName || '未知项目')
-              : (overallRisk.highRiskProjects > 0 ? ['有 ' + overallRisk.highRiskProjects + ' 个高风险项目，请点击查看详情'] : []);
-
-            const projectStatusCounts = {
-              inProgress: projects.filter(p => p.projectStatus === '进行中').length,
-              completed: projects.filter(p => p.projectStatus === '已结项').length,
-              paused: projects.filter(p => p.projectStatus === '暂停').length,
-            };
-
-            const highRiskTaskTooltip = overallRisk.highRiskTasks > 0
-              ? `点击查看前${Math.min(overallRisk.highRiskTasks, 5)}个高风险任务`
-              : '暂无高风险任务';
-
-            const taskBreakdownTooltip = `总任务数：${overallRisk.totalTasks}\n- 高风险：${overallRisk.highRiskTasks}`;
-
-            const highRiskProjectTooltip = (() => {
-              if (highRiskProjectsFromProjects.length > 0) {
-                return `点击查看前${Math.min(highRiskProjectsFromProjects.length, 5)}个高风险项目：\n${highRiskProjectNames.map((n, i) => `- ${n}`).join('\n')}`;
-              }
-              if (overallRisk.highRiskProjects > 0) {
-                return `有 ${overallRisk.highRiskProjects} 个高风险项目正在分析中，请稍后刷新查看详情`;
-              }
-              return '暂无高风险项目';
-            })();
-
-            const projectBreakdownTooltip = `总项目数：${overallRisk.totalProjects}\n- 进行中：${projectStatusCounts.inProgress}\n- 已结项：${projectStatusCounts.completed}\n- 暂停：${projectStatusCounts.paused}`;
-
-            return (
-              <div className="hidden xl:grid shrink-0 grid-cols-2 gap-x-4 gap-y-1 rounded-xl border border-cyan-500/20 bg-cyan-500/5 px-3 py-2">
-                <div onClick={() => handleRiskClick('task', 'high')} title={highRiskTaskTooltip} className="cursor-pointer">
-                  <span className="text-red-400 text-xs font-semibold whitespace-nowrap">高风险任务：{overallRisk.highRiskTasks}</span>
-                </div>
-                <div onClick={() => handleRiskClick('project', 'high')} title={highRiskProjectTooltip} className="cursor-pointer">
-                  <span className="text-red-400 text-xs font-semibold whitespace-nowrap">高风险项目：{overallRisk.highRiskProjects}</span>
-                </div>
-                <div onClick={() => handleRiskClick('task', 'all')} title={taskBreakdownTooltip} className="cursor-pointer">
-                  <span className="text-slate-200 text-xs font-semibold whitespace-nowrap">总任务数：{overallRisk.totalTasks}</span>
-                </div>
-                <div onClick={() => handleRiskClick('project', 'all')} title={projectBreakdownTooltip} className="cursor-pointer">
-                  <span className="text-slate-200 text-xs font-semibold whitespace-nowrap">总项目数：{overallRisk.totalProjects}</span>
-                </div>
-              </div>
-            );
-          })()}
-        </section>
-
-        {/* ── 顶部（横向拉满）：实时风险滚动播报 ── */}
-        <section className="col-span-12 min-h-0 rounded-xl bg-red-950/20 border border-red-500/15 px-4 py-1.5 flex items-center gap-3 overflow-hidden lg:ml-2">
-          <span className="shrink-0 text-red-400 text-sm font-semibold flex items-center gap-1.5">
-            <span className="animate-pulse">⚠️</span> 实时风险预警
-          </span>
-          <div className="flex-1 min-w-0 overflow-hidden">
-            <div className="flex animate-scroll-left">
-              {riskAlerts.length > 0 ? [...riskAlerts, ...riskAlerts].map((alert, idx) => (
-                <div
-                  key={idx}
-                  onClick={() => handleAlertClick(alert)}
-                  className="flex-shrink-0 bg-red-900/20 rounded-lg px-3 py-1 mr-3 text-sm text-red-300 whitespace-nowrap cursor-pointer hover:bg-red-900/40 transition-colors"
-                  title={`点击查看${alert.type === 'task' ? '任务' : '项目'}详情: ${alert.name}`}
-                >
-                  <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-700/50 text-slate-400 mr-1.5">
-                    [{alert.type === 'task' ? '任务' : '项目'}]
-                  </span>
-                  {alert.level === 'high' ? '🔴' : '🟡'} {alert.name} - {alert.issue}
-                </div>
-              )) : (
-                <div className="flex-shrink-0 text-slate-400 px-4 py-1 text-sm">暂无风险预警</div>
-              )}
-            </div>
-          </div>
-        </section>
-
-        {/* ── 中部核心区：核心运营指标（CEO 驾驶舱） ── */}
-        <section className="card-breathe card-breathe-delayed col-span-12 lg:col-span-6 lg:col-start-4 lg:row-start-3 min-h-0 rounded-2xl bg-slate-900/30 border border-cyan-500/10 p-3 backdrop-blur-sm flex flex-col overflow-hidden lg:-mt-0.5 lg:[transform:skewX(0.3deg)]">
-          <h2 className="shrink-0 text-lg font-semibold text-cyan-300 mb-2 flex items-center gap-2 min-w-0">
-            <span className="w-1.5 h-5 bg-gradient-to-b from-blue-600 to-cyan-300 rounded-sm shadow-[0_0_10px_rgba(0,242,255,0.7)] shrink-0"></span>
-            <span className="truncate">核心运营指标</span>
-            <span className="text-xs font-normal text-cyan-500/70 whitespace-nowrap">CEO 驾驶舱</span>
-            <span className="ml-auto inline-flex items-center gap-1 text-[11px] font-normal text-emerald-400/80 whitespace-nowrap">
-              <span className="size-1.5 rounded-full bg-emerald-400 animate-pulse" />
-              实时
-            </span>
-            {ceoMetrics.isMock && (
-              <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/20 whitespace-nowrap">
-                演示数据
-              </span>
-            )}
-          </h2>
-
-          {analysisWarnings.length > 0 && (
-            <div className="shrink-0 mb-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 flex items-center gap-2 text-[11px] text-amber-300">
-              <AlertTriangle size={13} className="shrink-0" />
-              <span className="truncate">{analysisWarnings[0]}</span>
-              {analysisWarningProjectCount > 1 && (
-                <span className="ml-auto shrink-0 text-amber-400/70">
-                  涉及 {analysisWarningProjectCount} 个项目
-                </span>
-              )}
-            </div>
-          )}
-
-          <div className="flex-1 min-h-0 grid grid-cols-2 grid-rows-2 gap-2.5">
-            {/* ① 整体资金盘（利润） */}
-            <div className="relative overflow-hidden rounded-2xl border border-emerald-500/20 bg-gradient-to-br from-emerald-900/25 via-slate-900/40 to-slate-950/20 p-3 flex flex-col justify-between">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs text-emerald-300/80 truncate">整体资金盘 · 预估利润</span>
-                <TrendingUp size={16} className="text-emerald-400 shrink-0" />
-              </div>
-              <div>
-                <div className="text-4xl xl:text-5xl font-extrabold leading-none text-emerald-300 glow-emerald truncate">
-                  ¥{formatWan(ceoMetrics.profitAmount)}
-                </div>
-                <div className="mt-1 text-xs text-slate-400">
-                  利润率 <span className="text-sm font-bold text-emerald-300">{ceoMetrics.profitRate.toFixed(1)}%</span>
-                </div>
-              </div>
-              <div>
-                <div className="h-2 rounded-full bg-slate-700/60 overflow-hidden">
-                  <div
-                    className="h-2 rounded-full bg-gradient-to-r from-emerald-500 via-cyan-400 to-blue-500 shadow-[0_0_12px_rgba(52,211,153,0.5)]"
-                    style={{ width: `${Math.min(100, Math.max(0, ceoMetrics.profitRate))}%` }}
-                  />
-                </div>
-                <div className="mt-1 flex justify-between gap-2 text-[10px] text-slate-500">
-                  <span className="truncate">合同 {formatWan(ceoMetrics.contractAmount)}</span>
-                  <span className="truncate">成本 {formatWan(ceoMetrics.targetCost)}</span>
-                </div>
-              </div>
-            </div>
-
-            {/* ② 全盘项目健康度（加权进度） */}
-            <div className="relative overflow-hidden rounded-2xl border border-cyan-500/20 bg-gradient-to-br from-cyan-900/25 via-slate-900/40 to-slate-950/20 p-3 flex flex-col justify-between">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs text-cyan-300/80 truncate">全盘项目健康度 · 加权进度</span>
-                <Activity size={16} className="text-cyan-400 shrink-0" />
-              </div>
-              <div>
-                <div className="text-4xl xl:text-5xl font-extrabold leading-none text-cyan-300 glow-cyan">
-                  {ceoMetrics.avgProgress.toFixed(1)}%
-                </div>
-                <div className="mt-1 text-xs text-slate-400">按合同金额加权平均</div>
-              </div>
-              <div>
-                <div className="h-2 rounded-full bg-slate-700/60 overflow-hidden">
-                  <div
-                    className="h-2 rounded-full bg-gradient-to-r from-cyan-400 to-blue-600 shadow-[0_0_12px_rgba(0,242,255,0.5)]"
-                    style={{ width: `${Math.min(100, Math.max(0, ceoMetrics.avgProgress))}%` }}
-                  />
-                </div>
-                <div className="mt-1 flex items-center justify-between text-[11px]">
-                  <span className="text-emerald-300">● 正常 {ceoMetrics.healthyProjects}</span>
-                  <span className="text-red-300">● 延期 {ceoMetrics.delayedProjects}</span>
-                </div>
-              </div>
-            </div>
-
-            {/* ③ 资金回笼率（现金流） */}
-            <div className="relative overflow-hidden rounded-2xl border border-amber-500/20 bg-gradient-to-br from-amber-900/20 via-slate-900/40 to-slate-950/20 p-3 flex flex-col justify-between">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs text-amber-300/80 truncate">资金回笼率 · 现金流</span>
-                <Wallet size={16} className="text-amber-400 shrink-0" />
-              </div>
-              <div>
-                <div className="text-4xl xl:text-5xl font-extrabold leading-none text-amber-300 glow-amber">
-                  {ceoMetrics.collectionRate.toFixed(1)}%
-                </div>
-                <div className="mt-1 text-xs text-slate-400">
-                  已回款 <span className="text-amber-300 font-semibold">¥{formatWan(ceoMetrics.receivedAmount)}</span>
-                </div>
-              </div>
-              <div>
-                <div className="h-2 rounded-full bg-slate-700/60 overflow-hidden">
-                  <div
-                    className="h-2 rounded-full bg-gradient-to-r from-amber-400 to-orange-500 shadow-[0_0_12px_rgba(251,191,36,0.5)]"
-                    style={{ width: `${Math.min(100, Math.max(0, ceoMetrics.collectionRate))}%` }}
-                  />
-                </div>
-                <div className="mt-1 flex justify-between gap-2 text-[10px] text-slate-500">
-                  <span className="truncate">应收 ¥{formatWan(ceoMetrics.receivableAmount)}</span>
-                  <span className="truncate text-red-300/80">未回 ¥{formatWan(ceoMetrics.unreceivedAmount)}</span>
-                </div>
-              </div>
-            </div>
-
-            {/* ④ 核心风险播报（大字号融合顶部预警） */}
-            <div className="relative overflow-hidden rounded-2xl border border-red-500/25 bg-gradient-to-br from-red-950/45 via-slate-900/40 to-slate-950/20 p-3 flex flex-col">
-              <div className="flex items-center justify-between gap-2 shrink-0">
-                <span className="text-xs text-red-300/80 truncate">核心风险播报</span>
-                <ShieldAlert size={16} className="text-red-400 shrink-0" />
-              </div>
-
-              <div className="shrink-0 mt-1 flex items-end gap-5">
-                <div className="flex items-baseline gap-1">
-                  <span className="text-4xl xl:text-5xl font-extrabold leading-none text-red-400 glow-amber">
-                    {overallRisk?.highRiskProjects ?? 0}
-                  </span>
-                  <span className="text-[11px] text-red-300/70">高风险项目</span>
-                </div>
-                <div className="flex items-baseline gap-1">
-                  <span className="text-2xl xl:text-3xl font-bold leading-none text-amber-300">
-                    {overallRisk?.highRiskTasks ?? 0}
-                  </span>
-                  <span className="text-[11px] text-amber-300/60">高风险任务</span>
-                </div>
-              </div>
-
-              <div className="flex-1 min-h-0 mt-2 overflow-hidden scroll-fade-y">
-                <div className="flex animate-scroll-left">
-                  {riskAlerts.length > 0 ? [...riskAlerts, ...riskAlerts].map((alert, idx) => (
-                    <div
-                      key={idx}
-                      onClick={() => handleAlertClick(alert)}
-                      className="flex-shrink-0 mr-4 text-base text-red-300/90 whitespace-nowrap cursor-pointer hover:text-red-200 transition-colors"
-                      title={`点击查看${alert.type === 'task' ? '任务' : '项目'}详情: ${alert.name}`}
-                    >
-                      <span className="text-[11px] px-1.5 py-0.5 rounded bg-red-500/15 text-red-300/70 mr-1.5">
-                        {alert.type === 'task' ? '任务' : '项目'}
-                      </span>
-                      {alert.level === 'high' ? '🔴' : '🟡'} {alert.name} · {alert.issue}
-                    </div>
-                  )) : (
-                    <div className="flex-shrink-0 text-base text-slate-500">暂无风险预警</div>
-                  )}
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* ── 侧边：任务效能 ── */}
-        <section className="col-span-12 lg:col-span-6 lg:col-start-4 lg:row-start-4 min-h-0 rounded-2xl bg-slate-900/30 border border-cyan-500/10 p-3 backdrop-blur-sm flex flex-col overflow-hidden lg:mt-0.5 lg:[transform:skewX(-0.25deg)]">
-          <h2 className="shrink-0 text-lg font-semibold text-cyan-300 mb-2 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="w-1.5 h-5 bg-gradient-to-b from-blue-600 to-cyan-300 rounded-sm shadow-[0_0_10px_rgba(0,242,255,0.7)]"></span>
-              任务效能
-            </div>
-            <select
-              value={rankingOrganization}
-              onChange={(e) => setRankingOrganization(e.target.value as '森宇' | '风控中心')}
-              className="bg-slate-800/80 border border-cyan-500/20 text-cyan-300 text-sm rounded-lg px-2.5 py-1 focus:outline-none focus:border-cyan-400 transition-colors"
-            >
-              <option value="森宇">森宇</option>
-              <option value="风控中心">风控中心</option>
-            </select>
-          </h2>
-
-          <div className="flex-1 min-h-0 rounded-xl bg-slate-950/20 border border-cyan-500/5 p-2 flex flex-col overflow-hidden">
-            <div className="shrink-0 flex items-center justify-between text-[11px] text-slate-500 mb-2">
-              <span className="text-cyan-400/80">个人效能排行榜 TOP {rankingList.length}</span>
-              <span>每 3 秒滚动 · 悬停暂停</span>
-            </div>
-
-            {/* 无缝自动向上滚动，悬停暂停 */}
-            <div className="flex-1 min-h-0 overflow-hidden scroll-fade-y">
-              <div
-                className="auto-scroll-rows"
-                style={{ animationDuration: `${Math.max(rankingList.length, 1) * 3}s` }}
-              >
-                {[...rankingList, ...rankingList].map((item, index) => {
-                  const rank = (index % rankingList.length) + 1;
-                  return (
-                    <div
-                      key={`${item.name}-${index}`}
-                      onClick={() => handleKPIClick(item.name)}
-                      className="mb-2 flex h-14 items-center bg-cyan-500/5 rounded-xl px-3 cursor-pointer transition-colors hover:bg-cyan-500/10"
-                    >
-                      <div className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-sm mr-3 shrink-0 ${getRankingNumClass(rank - 1)}`}>
-                        {rank}
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="text-base font-semibold text-slate-200 truncate">{item.name}</div>
-                        <div className="text-xs text-cyan-400/90 mt-0.5 truncate">
-                          效能分 {item.score} · 完成任务 {item.completed} 个
-                        </div>
-                      </div>
-                      <div className="ml-2 h-8 w-1.5 rounded-full bg-gradient-to-b from-cyan-400 to-blue-600 shadow-[0_0_10px_rgba(0,242,255,0.6)]" />
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* ── 底部：项目总表（表格内部滚动，不撑破外层） ── */}
-        <section className="col-span-12 lg:col-span-3 lg:col-start-1 lg:row-start-3 lg:row-span-2 min-h-0 rounded-2xl bg-slate-900/30 border border-cyan-500/10 p-3 backdrop-blur-sm flex flex-col overflow-hidden lg:[transform:skewX(0.2deg)]">
-          <div className="shrink-0 flex items-center justify-between mb-2 gap-2">
-            <h2 className="text-lg font-semibold text-cyan-300 flex items-center gap-2 min-w-0">
-              <span className="w-1.5 h-5 bg-gradient-to-b from-blue-600 to-cyan-300 rounded-sm shadow-[0_0_10px_rgba(0,242,255,0.7)] shrink-0"></span>
-              <span className="truncate">项目总表</span>
-            </h2>
-            <button
-              onClick={handleRefreshProjects}
-              disabled={projectsLoading}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-cyan-500/30 text-cyan-400 text-xs hover:bg-cyan-500/10 transition-colors disabled:opacity-50"
-            >
-              <RefreshCw size={13} className={projectsLoading ? 'animate-spin' : ''} />
-              刷新
-            </button>
-          </div>
-
-          {projectsLoading ? (
-            <div className="flex-1 min-h-0 flex items-center justify-center">
-              <Loader2 className="size-6 text-cyan-400 animate-spin" />
-              <span className="ml-2 text-slate-400 text-sm">加载中...</span>
-            </div>
-          ) : projects.length === 0 ? (
-            <div className="flex-1 min-h-0 flex flex-col items-center justify-center text-slate-500">
-              {projectsError || projectPagination.total > 0 ? (
-                <>
-                  <AlertTriangle className="size-8 mb-2 text-amber-500" />
-                  <p className="text-sm text-amber-400/90 px-4 text-center">
-                    {projectsError || `接口返回共 ${projectPagination.total} 个项目，但明细为空`}
-                  </p>
-                  <button
-                    onClick={() => fetchProjects(1)}
-                    className="mt-3 px-3 py-1 rounded-lg border border-cyan-500/30 text-cyan-400 text-xs hover:bg-cyan-500/10"
-                  >
-                    重新加载
-                  </button>
-                </>
-              ) : (
-                <>
-                  <Building2 className="size-8 mb-2 text-slate-600" />
-                  <p className="text-sm">暂无项目数据</p>
-                </>
-              )}
-            </div>
-          ) : (
-            <>
-              <div className={`flex-1 min-h-0 ${projectAutoScroll ? 'overflow-hidden' : 'overflow-auto'}`}>
-                {/* 窄栏适配：仅保留 项目名称 / 负责人 / 进度，行点击查看详情 */}
-                <table className="w-full table-fixed text-sm">
-                  <thead className="sticky top-0 z-10 bg-slate-950/85 backdrop-blur">
-                    <tr className="border-b border-cyan-500/10 text-slate-400 text-xs">
-                      <th className="text-left py-2 pr-2 font-medium w-[46%]">项目名称</th>
-                      <th className="text-left py-2 px-2 font-medium w-[24%] whitespace-nowrap">负责人</th>
-                      <th className="text-left py-2 pl-2 font-medium w-[30%]">进度</th>
-                    </tr>
-                  </thead>
-                  <tbody
-                    className={projectAutoScroll ? 'auto-scroll-rows' : ''}
-                    style={projectAutoScroll ? { animationDuration: `${projects.length * 3}s` } : undefined}
-                  >
-                    {(projectAutoScroll ? [...projects, ...projects] : projects).map((proj, rowIdx) => (
-                      <tr
-                        key={`${proj.id}-${rowIdx}`}
-                        onClick={() => handleViewProjectDetail(proj)}
-                        className="border-b border-slate-700/20 hover:bg-cyan-500/5 transition-colors cursor-pointer"
-                      >
-                        <td className="py-2 pr-2">
-                          <span className="block truncate text-slate-200" title={proj.projectName || ''}>
-                            {proj.projectName || '-'}
-                          </span>
-                        </td>
-                        <td className="py-2 px-2">
-                          <span className="block truncate text-slate-400 text-xs" title={proj.projectLeader || ''}>
-                            {proj.projectLeader || '-'}
-                          </span>
-                        </td>
-                        <td className="py-2 pl-2">
-                          <div className="flex items-center gap-1.5">
-                            <div className="flex-1 min-w-0 bg-slate-600/50 rounded-full h-1.5">
-                              <div
-                                className="bg-gradient-to-r from-cyan-500 to-blue-600 h-1.5 rounded-full transition-all shadow-[0_0_8px_rgba(0,242,255,0.5)]"
-                                style={{ width: `${proj.currentProgress ?? 0}%` }}
-                              />
-                            </div>
-                            <span className="text-cyan-400 text-xs w-8 text-right shrink-0">{proj.currentProgress ?? 0}%</span>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-
-              {/* 分页 */}
-              <div className="shrink-0 flex items-center justify-between mt-2 pt-2 border-t border-blue-900/20">
-                <span className="text-sm text-slate-500">
-                  共 {projectPagination.total} 个项目
-                </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={() => handleProjectPageChange(projectPagination.page - 1)}
-                    disabled={projectPagination.page <= 1}
-                    className="p-1 rounded border border-slate-600/50 text-slate-400 hover:border-cyan-500/50 hover:text-cyan-400 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-                  >
-                    <ChevronLeft size={16} />
-                  </button>
-                  <span className="text-sm text-slate-400">
-                    {projectPagination.page} / {projectPagination.totalPages || 1}
-                  </span>
-                  <button
-                    onClick={() => handleProjectPageChange(projectPagination.page + 1)}
-                    disabled={projectPagination.page >= projectPagination.totalPages}
-                    className="p-1 rounded border border-slate-600/50 text-slate-400 hover:border-cyan-500/50 hover:text-cyan-400 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-                  >
-                    <ChevronRight size={16} />
-                  </button>
-                </div>
-              </div>
-            </>
-          )}
-        </section>
-
-        {/* ── 底部：任务总表（内部滚动） ── */}
-        <section className="col-span-12 lg:col-span-3 lg:col-start-10 lg:row-start-3 lg:row-span-2 min-h-0 overflow-hidden lg:[transform:skewX(-0.2deg)]">
-          <div className="h-full overflow-hidden">
-            <TaskList onTaskClick={handleTaskListTaskClick} reserveRightSpace={!isKioskMode} />
-          </div>
-        </section>
-      </main>
+      <DashboardCommandLayout
+        mode={centerMode}
+        kpis={kpis}
+        ceoMetrics={ceoMetrics}
+        projects={projects}
+        projectsLoading={projectsLoading}
+        projectsError={projectsError}
+        projectPagination={projectPagination}
+        analysisWarnings={analysisWarnings}
+        analysisWarningProjectCount={analysisWarningProjectCount}
+        riskAlerts={riskAlerts}
+        overallRisk={overallRisk}
+        onProjectClick={(project) => handleViewProjectDetail(project as Project)}
+        onRefreshProjects={handleRefreshProjects}
+        onProjectPageChange={handleProjectPageChange}
+        onAlertClick={handleAlertClick}
+        onRiskClick={handleRiskClick}
+        onOpenMeeting={handleOpenMeetingModal}
+      />
 
       {/* ============================================================ */}
       {/* AI Diagnostic Panel Overlay */}
