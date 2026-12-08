@@ -574,6 +574,33 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
       })
     );
 
+    const demoTasks = Array.from({ length: 12 }, (_, i) => ({
+      id: `task-${i + 1}`,
+      '任务名称': `${i === 0 ? '高风险' : i % 4 === 0 ? '重点' : ''}任务${String.fromCharCode(65 + i)}`,
+      '任务分类': ['项目管理', '造价咨询', '合同管理', '风控', '财务', '综合管理'][i % 6],
+      '状态': ['进行中', '已完成', '未开始', '进行中', '已暂停', '进行中'][i % 6],
+      '风险等级': i === 0 ? '高风险' : i % 3 === 0 ? '中风险' : '低风险',
+      '当前进度(%)': 15 + i * 6,
+      risk_score: i === 0 ? 88 : 20 + i * 4,
+      '责任人': '张三',
+      '所属项目': i % 4 === 0 ? '' : '大屏测试项目A',
+      project_id: i % 4 === 0 ? null : 1,
+      created_at: '2026-12-05T09:00:00Z',
+    }));
+    await page.route(/\/api\/tasks\?/, (route) => {
+      const organization = new URL(route.request().url()).searchParams.get('organization');
+      const data = organization === '森宇' ? demoTasks.slice(0, 8) : demoTasks.slice(8);
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data,
+          pagination: { page: 1, total: data.length, totalPages: 1 },
+        }),
+      });
+    });
+
     await page.goto('http://localhost:5173/', { waitUntil: 'domcontentloaded' });
     await expect(
       page.getByRole('heading', { name: /森宇集团·项目作战管控指挥大屏/ })
@@ -598,13 +625,15 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByRole('button', { name: '项目总览' })).toBeVisible();
     await expect(page.getByRole('button', { name: '任务总览' })).toBeVisible();
 
-    // 三栏聚合布局
-    await expect(page.getByText('核心态势')).toBeVisible();
+    // 项目模式：左（项目总表 + 合同全景）｜中（地图）｜右（资金盘 + 健康度）
+    await expect(page.getByText('CEO 驾驶舱')).toBeVisible();
     await expect(page.getByText('整体资金盘 · 预估利润')).toBeVisible();
     await expect(page.getByText('全盘项目健康度 · 加权进度')).toBeVisible();
     await expect(page.getByText('资金回笼率 · 现金流')).toBeVisible();
-    await expect(page.getByText('核心风险播报')).toBeVisible();
+    await expect(page.getByText('合同全景滚动表')).toBeVisible();
     await expect(page.getByText('天津项目作战地图')).toBeVisible();
+    await expect(page.getByText('核心态势')).toHaveCount(0);
+    await expect(page.getByText('核心风险播报')).toHaveCount(0);
 
     // 底部综合跑马灯：三类内容都必须出现
     await expect(page.getByText('森宇快讯')).toBeVisible();
@@ -624,14 +653,26 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await page.waitForTimeout(800);
     await page.screenshot({ path: 'test-results/smoke-dashboard-bento.png' });
 
-    // 任务总览：中间切换为任务拓扑
+    // 任务总览：中间拓扑 + 左右面板联动切换
     await page.getByRole('button', { name: '任务总览' }).click();
     await expect(page.getByText('任务作战拓扑')).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText('核心态势')).toBeVisible();
+    await expect(page.getByRole('heading', { name: '任务总表' })).toBeVisible();
+    await expect(page.getByText('任务状态分布')).toBeVisible();
+    await expect(page.getByText('任务风险播报')).toBeVisible();
+    await expect(page.getByText('共 12 个任务')).toBeVisible({ timeout: 10000 });
+    await expect(page.getByRole('heading', { name: '项目总表' })).toHaveCount(0);
+    await expect(page.getByText('整体资金盘 · 预估利润')).toHaveCount(0);
+    await page.waitForTimeout(600);
     await page.screenshot({ path: 'test-results/smoke-dashboard-task-mode.png' });
 
-    // 切回项目总览
+    // 切回项目总览：左右面板恢复项目模式
     await page.getByRole('button', { name: '项目总览' }).click();
     await expect(page.getByText('天津项目作战地图')).toBeVisible({ timeout: 10000 });
+    await expect(page.getByRole('heading', { name: '项目总表' })).toBeVisible();
+    await expect(page.getByText('合同全景滚动表')).toBeVisible();
+    await expect(page.getByText('核心态势')).toHaveCount(0);
+    await expect(page.getByText('任务状态分布')).toHaveCount(0);
 
     // 进入 Kiosk：标题隐藏，切换按钮与底部跑马灯保留，退出按钮出现
     await page.getByRole('button', { name: '全屏展示' }).click();
@@ -666,8 +707,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     const homeNav = page.getByRole('button', { name: '工作台首页' });
     await expect(homeNav).toHaveCSS('background-color', 'rgb(239, 246, 255)'); // blue-50
 
-    // v19.4.0 版本号
-    await expect(page.getByText('System v19.4.0')).toBeVisible();
+    // v19.5.0 版本号
+    await expect(page.getByText('System v19.5.0')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();

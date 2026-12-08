@@ -1935,6 +1935,7 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
         onAlertClick={handleAlertClick}
         onRiskClick={handleRiskClick}
         onOpenMeeting={handleOpenMeetingModal}
+        onTaskClick={handleTaskListTaskClick}
       />
 
       {/* ============================================================ */}
@@ -2782,7 +2783,7 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
           </div>
         </>
       )}
-    <div className="text-[10px] text-slate-600 text-center py-2">森宇集团 · 项目指挥大屏 · System v19.4.0</div>
+    <div className="text-[10px] text-slate-600 text-center py-2">森宇集团 · 项目指挥大屏 · System v19.5.0</div>
     </div>
   );
 }

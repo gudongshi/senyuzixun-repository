@@ -1,32 +1,30 @@
 import BottomTicker from './BottomTicker';
 import CenterMapChart from './CenterMapChart';
 import CenterTaskChart from './CenterTaskChart';
-import LeftCommandPanel, {
-  type DashboardCeoMetrics,
-  type DashboardKpi,
-  type DashboardPagination,
-  type DashboardProject,
-} from './LeftCommandPanel';
-import RightInsightPanel from './RightInsightPanel';
+import {
+  ContractPanoramaPanel,
+  ProjectFundsPanel,
+  ProjectHealthPanel,
+  ProjectTablePanel,
+} from './ProjectPanels';
+import {
+  TaskCoreSituationPanel,
+  TaskRiskPanel,
+  TaskStatusRingPanel,
+  TaskTablePanel,
+} from './TaskPanels';
+import { useTaskSnapshot } from './useTaskSnapshot';
 import { TICKER_ITEMS } from '../../mock/tickerData';
 import type { DashboardCenterMode } from './DashboardHeader';
-
-interface RiskAlertLike {
-  type: 'task' | 'project';
-  id: number;
-  name: string;
-  issue: string;
-  level: string;
-}
-
-interface OverallRiskLike {
-  score: number;
-  level: string;
-  totalTasks: number;
-  highRiskTasks: number;
-  totalProjects: number;
-  highRiskProjects: number;
-}
+import type {
+  DashboardCeoMetrics,
+  DashboardKpi,
+  DashboardPagination,
+  DashboardProject,
+  OverallRiskLike,
+  RiskAlertLike,
+  TaskRow,
+} from './types';
 
 interface DashboardCommandLayoutProps {
   mode: DashboardCenterMode;
@@ -46,14 +44,21 @@ interface DashboardCommandLayoutProps {
   onAlertClick: (alert: RiskAlertLike) => void;
   onRiskClick: (type: 'task' | 'project', filter: 'high' | 'all') => void;
   onOpenMeeting: () => void;
+  onTaskClick: (task: TaskRow) => void;
 }
 
 /**
- * 大屏核心聚合布局
+ * 大屏核心聚合布局（20% / 60% / 20%）
  *
- * 顶部：Header（Logo / 时间 / 人数 / 项目-任务切换）
- * 中部：左 25% 指标与项目表｜中 50% 地图/任务拓扑｜右 25% 健康度与风险
- * 底部：40px 综合滚动播报
+ * project 模式：
+ *   左：项目总表 + 合同全景滚动表
+ *   中：天津地图（向右偏转 + 阴影）
+ *   右：CEO 驾驶舱/整体资金盘 + 全盘项目健康度
+ *
+ * task 模式：
+ *   左：核心态势（任务指标） + 任务总表
+ *   中：任务作战拓扑（60%）
+ *   右：任务状态分布环形图 + 任务风险播报
  */
 export default function DashboardCommandLayout({
   mode,
@@ -73,44 +78,107 @@ export default function DashboardCommandLayout({
   onAlertClick,
   onRiskClick,
   onOpenMeeting,
+  onTaskClick,
 }: DashboardCommandLayoutProps) {
+  const taskSnapshot = useTaskSnapshot();
+
+  const leftPanel =
+    mode === 'project' ? (
+      <div className="flex h-full min-h-0 flex-col gap-2.5">
+        <div className="min-h-0 flex-1">
+          <ProjectTablePanel
+            projects={projects}
+            projectsLoading={projectsLoading}
+            projectsError={projectsError}
+            pagination={projectPagination}
+            onProjectClick={onProjectClick}
+            onRefreshProjects={onRefreshProjects}
+            onProjectPageChange={onProjectPageChange}
+          />
+        </div>
+        <div className="min-h-0 flex-1">
+          <ContractPanoramaPanel />
+        </div>
+      </div>
+    ) : (
+      <div className="flex h-full min-h-0 flex-col gap-2.5">
+        <TaskCoreSituationPanel
+          stats={taskSnapshot.stats}
+          isLoading={taskSnapshot.isLoading}
+          isFallback={taskSnapshot.isFallback}
+          onOpenMeeting={onOpenMeeting}
+        />
+        <TaskTablePanel
+          tasks={taskSnapshot.tasks}
+          isLoading={taskSnapshot.isLoading}
+          isFallback={taskSnapshot.isFallback}
+          onTaskClick={onTaskClick}
+        />
+      </div>
+    );
+
+  const rightPanel =
+    mode === 'project' ? (
+      <div className="flex h-full min-h-0 flex-col gap-2.5">
+        <div className="min-h-0 flex-1">
+          <ProjectFundsPanel
+            ceoMetrics={ceoMetrics}
+            analysisWarnings={analysisWarnings}
+            analysisWarningProjectCount={analysisWarningProjectCount}
+          />
+        </div>
+        <div className="min-h-0 flex-1">
+          <ProjectHealthPanel
+            ceoMetrics={ceoMetrics}
+            overallRisk={overallRisk}
+            projects={projects}
+            onRiskClick={onRiskClick}
+          />
+        </div>
+      </div>
+    ) : (
+      <div className="flex h-full min-h-0 flex-col gap-2.5">
+        <div className="min-h-0 flex-1">
+          <TaskStatusRingPanel stats={taskSnapshot.stats} />
+        </div>
+        <div className="min-h-0 flex-1">
+          <TaskRiskPanel
+            tasks={taskSnapshot.tasks}
+            riskAlerts={riskAlerts}
+            stats={taskSnapshot.stats}
+            onTaskClick={onTaskClick}
+            onOpenHighRisk={() => onRiskClick('task', 'high')}
+          />
+        </div>
+      </div>
+    );
+
   return (
     <div className="relative z-[1] flex min-h-0 flex-1 flex-col">
       <main className="min-h-0 flex-1 overflow-y-auto p-2 md:p-3 lg:overflow-hidden">
-        <div className="grid min-h-0 grid-cols-1 gap-2.5 lg:h-full lg:grid-cols-12 lg:gap-3">
-          {/* 左侧 25%：紧凑指标 + 整体资金盘 + 项目总表 */}
-          <aside className="order-2 h-[520px] min-h-0 lg:order-1 lg:col-span-3 lg:h-auto">
-            <LeftCommandPanel
-              kpis={kpis}
-              ceoMetrics={ceoMetrics}
-              projects={projects}
-              projectsLoading={projectsLoading}
-              projectsError={projectsError}
-              pagination={projectPagination}
-              analysisWarnings={analysisWarnings}
-              analysisWarningProjectCount={analysisWarningProjectCount}
-              onProjectClick={onProjectClick}
-              onRefreshProjects={onRefreshProjects}
-              onProjectPageChange={onProjectPageChange}
-              onOpenMeeting={onOpenMeeting}
-            />
+        {/* 严格 20% / 60% / 20%：10 栅格 */}
+        <div className="grid min-h-0 grid-cols-1 gap-2.5 lg:h-full lg:grid-cols-10 lg:gap-3">
+          <aside className="order-2 h-[540px] min-h-0 lg:order-1 lg:col-span-2 lg:h-auto">
+            {leftPanel}
           </aside>
 
-          {/* 中间 50%：地图 / 任务拓扑 */}
-          <section className="order-1 h-[460px] min-h-0 min-w-0 lg:order-2 lg:col-span-6 lg:h-auto">
-            {mode === 'project' ? <CenterMapChart /> : <CenterTaskChart />}
+          <section className="order-1 h-[480px] min-h-0 min-w-0 lg:order-2 lg:col-span-6 lg:h-auto">
+            {mode === 'project' ? (
+              <div className="map-tilt-wrap h-full w-full">
+                <CenterMapChart />
+              </div>
+            ) : (
+              <CenterTaskChart
+                stats={taskSnapshot.stats}
+                isLoading={taskSnapshot.isLoading}
+                isFallback={taskSnapshot.isFallback}
+                onRefresh={taskSnapshot.refresh}
+              />
+            )}
           </section>
 
-          {/* 右侧 25%：健康度 + 核心风险 */}
-          <aside className="order-3 h-[460px] min-h-0 lg:col-span-3 lg:h-auto">
-            <RightInsightPanel
-              ceoMetrics={ceoMetrics}
-              overallRisk={overallRisk}
-              projects={projects}
-              riskAlerts={riskAlerts}
-              onAlertClick={onAlertClick}
-              onRiskClick={onRiskClick}
-            />
+          <aside className="order-3 h-[480px] min-h-0 lg:col-span-2 lg:h-auto">
+            {rightPanel}
           </aside>
         </div>
       </main>

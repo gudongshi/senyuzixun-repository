@@ -39,14 +39,14 @@ export default function DashboardHeader({
 }: DashboardHeaderProps) {
   return (
     <header
-      className={`relative z-20 flex shrink-0 items-center justify-between gap-3 border-b border-cyan-500/20 bg-slate-950/45 px-3 backdrop-blur-md md:px-5 ${
-        isKioskMode ? 'h-14' : 'h-16'
+      className={`relative z-30 flex shrink-0 items-center justify-between gap-3 border-b border-cyan-500/20 bg-slate-950/45 px-3 backdrop-blur-md md:px-5 ${
+        isKioskMode ? 'h-14' : 'h-[72px]'
       }`}
     >
       <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-cyan-400/60 to-transparent" />
 
       {/* 左：Logo + 标题 */}
-      <div className="flex min-w-0 flex-1 items-center gap-2.5">
+      <div className="relative z-10 flex min-w-0 flex-1 items-center gap-2.5">
         <img
           src={LOGO_URL}
           alt="森宇集团 Logo"
@@ -67,38 +67,38 @@ export default function DashboardHeader({
         )}
       </div>
 
-      {/* 中：项目总览 / 任务总览 */}
-      <div className="absolute left-1/2 top-1/2 hidden -translate-x-1/2 -translate-y-1/2 items-center rounded-xl border border-cyan-500/20 bg-slate-950/70 p-1 shadow-[0_0_24px_rgba(0,242,255,0.08)] md:flex">
+      {/* 中：项目总览 / 任务总览（绝对居中 + 最高层级，避免被右侧挤压） */}
+      <div className="pointer-events-auto absolute left-1/2 top-1/2 z-50 hidden -translate-x-1/2 -translate-y-1/2 items-center rounded-full border-2 border-cyan-400/45 bg-slate-950/95 p-1.5 shadow-[0_0_40px_rgba(34,211,238,0.38)] ring-1 ring-cyan-300/20 backdrop-blur-xl md:flex">
         <button
           type="button"
           onClick={() => onModeChange('project')}
           aria-pressed={mode === 'project'}
-          className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-all ${
+          className={`flex items-center gap-2 rounded-full px-5 py-2 text-sm font-semibold transition-all duration-300 ${
             mode === 'project'
-              ? 'bg-gradient-to-r from-cyan-500/25 to-blue-500/20 text-cyan-200 shadow-[0_0_16px_rgba(34,211,238,0.22)]'
+              ? 'bg-gradient-to-r from-cyan-500/35 via-cyan-400/20 to-blue-500/25 text-cyan-100 shadow-[0_0_24px_rgba(34,211,238,0.45)] ring-1 ring-cyan-300/50'
               : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-200'
           }`}
         >
-          <Map size={13} />
+          <Map size={16} />
           项目总览
         </button>
         <button
           type="button"
           onClick={() => onModeChange('task')}
           aria-pressed={mode === 'task'}
-          className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-all ${
+          className={`flex items-center gap-2 rounded-full px-5 py-2 text-sm font-semibold transition-all duration-300 ${
             mode === 'task'
-              ? 'bg-gradient-to-r from-violet-500/25 to-cyan-500/20 text-violet-200 shadow-[0_0_16px_rgba(167,139,250,0.22)]'
+              ? 'bg-gradient-to-r from-violet-500/35 via-violet-400/20 to-cyan-500/25 text-violet-100 shadow-[0_0_24px_rgba(167,139,250,0.45)] ring-1 ring-violet-300/50'
               : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-200'
           }`}
         >
-          <GitBranch size={13} />
+          <GitBranch size={16} />
           任务总览
         </button>
       </div>
 
       {/* 右：时间 / 人数 / 操作 */}
-      <div className="flex shrink-0 items-center gap-1.5 md:gap-2.5">
+      <div className="relative z-10 flex shrink-0 items-center gap-1.5 md:gap-2.5">
         {!isKioskMode && userName && (
           <span className="hidden text-sm font-medium text-cyan-300 lg:inline">
             👤 {userName}
@@ -138,14 +138,14 @@ export default function DashboardHeader({
             <button
               type="button"
               onClick={onOpenOverview}
-              className="hidden items-center gap-1.5 rounded-lg border border-amber-500/30 px-2.5 py-1.5 text-xs text-amber-400 transition-colors hover:bg-amber-500/10 xl:flex"
+              className="hidden items-center gap-1.5 rounded-lg border border-amber-500/30 px-2.5 py-1.5 text-xs text-amber-400 transition-colors hover:bg-amber-500/10 2xl:flex"
             >
               📊 经营总看板
             </button>
 
             <a
               href="/project-manager"
-              className="hidden items-center gap-1.5 rounded-lg border border-blue-500/30 px-2.5 py-1.5 text-xs text-blue-400 transition-colors hover:bg-blue-500/10 xl:flex"
+              className="hidden items-center gap-1.5 rounded-lg border border-blue-500/30 px-2.5 py-1.5 text-xs text-blue-400 transition-colors hover:bg-blue-500/10 2xl:flex"
             >
               <LayoutDashboard size={13} />
               员工工作台
@@ -155,7 +155,7 @@ export default function DashboardHeader({
               <button
                 type="button"
                 onClick={onLogout}
-                className="hidden items-center gap-1.5 rounded-lg border border-red-500/30 px-2.5 py-1.5 text-xs text-red-400 transition-colors hover:bg-red-500/10 xl:flex"
+                className="hidden items-center gap-1.5 rounded-lg border border-red-500/30 px-2.5 py-1.5 text-xs text-red-400 transition-colors hover:bg-red-500/10 2xl:flex"
               >
                 <LogOut size={13} />
                 退出登录
