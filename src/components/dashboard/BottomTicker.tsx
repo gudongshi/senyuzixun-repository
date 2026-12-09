@@ -1,5 +1,25 @@
+import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Megaphone, Newspaper } from 'lucide-react';
-import type { TickerItem, TickerType } from '../../mock/tickerData';
+import {
+  TICKER_ITEMS,
+  type TickerItem,
+  type TickerType,
+} from '../../mock/tickerData';
+
+const FEED_REFRESH_INTERVAL = 5 * 60 * 1000;
+const FEED_TIMEOUT = 8000;
+
+function isTickerItem(value: unknown): value is TickerItem {
+  if (!value || typeof value !== 'object') return false;
+  const item = value as Record<string, unknown>;
+  return (
+    typeof item.id === 'string' &&
+    (item.type === 'risk' || item.type === 'notice' || item.type === 'news') &&
+    typeof item.label === 'string' &&
+    typeof item.text === 'string' &&
+    typeof item.time === 'string'
+  );
+}
 
 const TYPE_META: Record<
   TickerType,
@@ -31,7 +51,8 @@ const TYPE_META: Record<
 };
 
 interface BottomTickerProps {
-  items: TickerItem[];
+  /** 接口不可用时的兜底数据；默认使用本地 Mock */
+  items?: TickerItem[];
 }
 
 function TickerEntry({ item }: { item: TickerItem }) {
@@ -59,13 +80,61 @@ function TickerEntry({ item }: { item: TickerItem }) {
 /**
  * 底部通栏跑马灯
  *
+ * 数据来源：
+ * - 默认请求 GET /api/dashboard/realtime-feed 动态聚合风险 / 公告 / 新闻
+ * - 请求失败、超时或返回为空时，降级使用本地 Mock（TICKER_ITEMS）
+ *
  * 性能要点：
  * - 纯 CSS keyframes 无限滚动，无 JS 定时器
  * - 内容复制两份，translateX(-50%) 实现无缝衔接
  * - hover 暂停，便于投屏时人工查看
  */
-export default function BottomTicker({ items }: BottomTickerProps) {
-  const loopItems = items.length > 0 ? items : [];
+export default function BottomTicker({
+  items: fallbackItems = TICKER_ITEMS,
+}: BottomTickerProps) {
+  const [items, setItems] = useState<TickerItem[]>(fallbackItems);
+  const activeRequestRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadFeed = async () => {
+      activeRequestRef.current?.abort();
+      const controller = new AbortController();
+      activeRequestRef.current = controller;
+      const timeout = window.setTimeout(() => controller.abort(), FEED_TIMEOUT);
+
+      try {
+        const resp = await fetch('/api/dashboard/realtime-feed', {
+          signal: controller.signal,
+          credentials: 'same-origin',
+        });
+        const result = await resp.json().catch(() => null);
+
+        if (!resp.ok || !result?.success || !Array.isArray(result.data)) return;
+
+        const nextItems = result.data.filter(isTickerItem);
+        if (!cancelled && nextItems.length > 0) {
+          setItems(nextItems);
+        }
+      } catch {
+        // 保持当前数据（默认 Mock），大屏不因接口异常而空白
+      } finally {
+        window.clearTimeout(timeout);
+      }
+    };
+
+    void loadFeed();
+    const timer = window.setInterval(loadFeed, FEED_REFRESH_INTERVAL);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      activeRequestRef.current?.abort();
+    };
+  }, []);
+
+  const loopItems = items.length > 0 ? items : fallbackItems;
   const duration = Math.max(42, loopItems.length * 7);
 
   return (

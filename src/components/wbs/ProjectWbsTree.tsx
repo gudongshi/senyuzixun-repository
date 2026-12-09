@@ -23,6 +23,7 @@ import {
   type WbsNode,
   type WbsTreeNode,
 } from '../../utils/wbsTree';
+import WbsGanttChart from './WbsGanttChart';
 
 interface ProjectWbsTreeProps {
   projectId: number;
@@ -149,6 +150,7 @@ export default function ProjectWbsTree({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
+  const [view, setView] = useState<'tree' | 'gantt'>('tree');
   const [addTarget, setAddTarget] = useState<AddTarget | null>(null);
   const [addForm, setAddForm] = useState({
     name: '',
@@ -474,6 +476,36 @@ export default function ProjectWbsTree({
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
+          <div
+            className="flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5"
+            role="group"
+            aria-label="WBS 视图切换"
+          >
+            <button
+              type="button"
+              onClick={() => setView('tree')}
+              aria-pressed={view === 'tree'}
+              className={`rounded-md px-2 py-1 text-[10px] font-medium transition-colors ${
+                view === 'tree'
+                  ? 'bg-white text-blue-700 shadow-sm'
+                  : 'text-slate-500 hover:text-blue-600'
+              }`}
+            >
+              树形视图
+            </button>
+            <button
+              type="button"
+              onClick={() => setView('gantt')}
+              aria-pressed={view === 'gantt'}
+              className={`rounded-md px-2 py-1 text-[10px] font-medium transition-colors ${
+                view === 'gantt'
+                  ? 'bg-white text-blue-700 shadow-sm'
+                  : 'text-slate-500 hover:text-blue-600'
+              }`}
+            >
+              甘特图
+            </button>
+          </div>
           {!readOnly && (
             <button
               type="button"
@@ -617,6 +649,10 @@ export default function ProjectWbsTree({
               添加第一个根节点
             </button>
           )}
+        </div>
+      ) : view === 'gantt' ? (
+        <div className="max-h-[calc(100vh-320px)] overflow-y-auto rounded-xl border border-slate-200 bg-white p-1">
+          <WbsGanttChart tree={tree} />
         </div>
       ) : (
         <div className="max-h-[calc(100vh-320px)] overflow-y-auto rounded-xl border border-slate-200 bg-white p-1">

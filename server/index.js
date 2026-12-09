@@ -10570,6 +10570,488 @@ ${projectList}
 });
 
 // ══════════════════════════════════════════════════════════════
+// v20.7.0: 大屏实时聚合数据（底部跑马灯 + 合同全景滚动表）
+// ══════════════════════════════════════════════════════════════
+
+const DASHBOARD_FEED_MOCK = {
+  risk: [
+    {
+      id: 'risk-mock-001',
+      type: 'risk',
+      label: '实时风险预警',
+      text: '天津博苑高性能制卡材料项目进度滞后 18%，请项目负责人 24 小时内反馈纠偏计划。',
+      time: '08:42',
+      level: 'high',
+      source: 'mock',
+    },
+    {
+      id: 'risk-mock-002',
+      type: 'risk',
+      label: '实时风险预警',
+      text: '3 个项目回款率低于 50%，资金盘压力上升，请经营部门重点关注。',
+      time: '10:28',
+      level: 'medium',
+      source: 'mock',
+    },
+    {
+      id: 'risk-mock-003',
+      type: 'risk',
+      label: '实时风险预警',
+      text: '2 个高风险任务已超过计划结束时间仍未完成，请责任人今日内更新进展。',
+      time: '11:16',
+      level: 'high',
+      source: 'mock',
+    },
+  ],
+  notice: [
+    {
+      id: 'notice-mock-001',
+      type: 'notice',
+      label: '工作台公告',
+      text: '关于 2026 年财务核算的通知：请各部门于 12 月 20 日前完成费用归集、发票补录与凭证归档。',
+      time: '09:10',
+      source: 'mock',
+    },
+    {
+      id: 'notice-mock-002',
+      type: 'notice',
+      label: '工作台公告',
+      text: '2026 年度项目档案归档检查将于下周启动，请各项目负责人提前完成资料自查。',
+      time: '11:02',
+      source: 'mock',
+    },
+    {
+      id: 'notice-mock-003',
+      type: 'notice',
+      label: '工作台公告',
+      text: '第四季度安全生产与廉洁从业培训报名已开放，请各部门于本周五前完成报名。',
+      time: '11:40',
+      source: 'mock',
+    },
+  ],
+  news: [
+    {
+      id: 'news-mock-001',
+      type: 'news',
+      label: '森宇官网新闻',
+      text: '集团中标天津滨海高新区 2026 年度全过程工程咨询项目，合同额 1,200 万元。',
+      time: '10:05',
+      source: 'mock',
+    },
+    {
+      id: 'news-mock-002',
+      type: 'news',
+      label: '森宇官网新闻',
+      text: '森宇集团获评天津市工程咨询行业信用评价 AAA 级，连续三年保持行业前列。',
+      time: '11:36',
+      source: 'mock',
+    },
+    {
+      id: 'news-mock-003',
+      type: 'news',
+      label: '森宇官网新闻',
+      text: '集团召开 2026 年度经营工作会，明确“稳增长、提质量、控风险”年度主线。',
+      time: '12:08',
+      source: 'mock',
+    },
+  ],
+};
+
+function isMissingDashboardRelation(error) {
+  const code = String(error?.code || '');
+  const message = String(error?.message || '');
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    /does not exist|Could not find the table|schema cache/i.test(message)
+  );
+}
+
+/** 大屏时间统一格式：MM-DD HH:mm（北京时间） */
+function formatDashboardFeedTime(value) {
+  if (!value) return '';
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value).slice(0, 16);
+  try {
+    const parts = new Intl.DateTimeFormat('zh-CN', {
+      timeZone: 'Asia/Shanghai',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    })
+      .formatToParts(date)
+      .reduce((acc, part) => {
+        acc[part.type] = part.value;
+        return acc;
+      }, {});
+    return `${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
+  } catch {
+    return date.toISOString().slice(5, 16).replace('T', ' ');
+  }
+}
+
+/** 真实数据不足 3 条时，用业务 Mock 补齐，保证大屏三类播报始终完整 */
+function padDashboardFeedItems(realItems, mockItems) {
+  const result = [];
+  const usedIds = new Set();
+
+  for (const item of realItems || []) {
+    if (result.length >= 3) break;
+    if (!item || !item.id || usedIds.has(item.id)) continue;
+    usedIds.add(item.id);
+    result.push(item);
+  }
+
+  for (const item of mockItems || []) {
+    if (result.length >= 3) break;
+    const fallback = { ...item, id: `${item.id}-fallback` };
+    if (usedIds.has(fallback.id)) continue;
+    usedIds.add(fallback.id);
+    result.push(fallback);
+  }
+
+  return result;
+}
+
+/** 最新高风险预警：优先取 tasks 高风险任务 + projects AI 高风险快照 */
+async function loadDashboardRiskFeed() {
+  const items = [];
+
+  try {
+    const { data: tasks, error } = await supabase
+      .from('tasks')
+      .select('id, 任务名称, 所属项目, 责任人, 风险等级, "当前进度(%)", created_at')
+      .in('风险等级', ['高风险', '极高风险'])
+      .order('created_at', { ascending: false })
+      .limit(10);
+
+    if (error) {
+      console.warn('⚠️ [DashboardFeed] 查询高风险任务失败:', error.message);
+    } else {
+      for (const task of tasks || []) {
+        const level = task['风险等级'] || '高风险';
+        items.push({
+          id: `risk-task-${task.id}`,
+          type: 'risk',
+          label: '实时风险预警',
+          text: `${task['任务名称'] || '未命名任务'}：风险等级 ${level}，当前进度 ${
+            Number(task['当前进度(%)']) || 0
+          }%${task['所属项目'] ? `，所属项目「${task['所属项目']}」` : ''}${
+            task['责任人'] ? `，责任人 ${task['责任人']}` : ''
+          }，请及时跟进。`,
+          time: formatDashboardFeedTime(task.created_at),
+          level: level === '极高风险' ? 'high' : 'medium',
+          timestamp: task.created_at || null,
+          source: 'db',
+        });
+      }
+    }
+  } catch (err) {
+    console.warn('⚠️ [DashboardFeed] 高风险任务聚合异常:', err?.message || err);
+  }
+
+  try {
+    const { data: projects, error } = await supabase
+      .from('projects')
+      .select('id, 项目名称, ai_analysis_result')
+      .neq('项目状态', '已删除')
+      .order('id', { ascending: false })
+      .limit(100);
+
+    if (error) {
+      console.warn('⚠️ [DashboardFeed] 查询项目风险快照失败:', error.message);
+    } else {
+      for (const project of projects || []) {
+        const ai = project.ai_analysis_result;
+        if (!ai || typeof ai !== 'object') continue;
+
+        const level = ai.riskLevel || '';
+        if (level !== '高风险' && level !== '极高风险') continue;
+
+        const alert =
+          (Array.isArray(ai.riskAlerts) && ai.riskAlerts[0]) ||
+          ai.analysisSummary ||
+          `项目风险等级为${level}`;
+
+        const timestamp = ai.analyzedAt || ai.updatedAt || null;
+        items.push({
+          id: `risk-project-${project.id}`,
+          type: 'risk',
+          label: '实时风险预警',
+          text: `${project['项目名称'] || '未命名项目'}：${alert}`,
+          time: formatDashboardFeedTime(timestamp),
+          level: level === '极高风险' ? 'high' : 'medium',
+          timestamp,
+          source: 'db',
+        });
+      }
+    }
+  } catch (err) {
+    console.warn('⚠️ [DashboardFeed] 项目风险聚合异常:', err?.message || err);
+  }
+
+  items.sort(
+    (a, b) => (Date.parse(b.timestamp) || 0) - (Date.parse(a.timestamp) || 0),
+  );
+
+  return items.slice(0, 3).map(({ timestamp, ...item }) => ({
+    ...item,
+    time: item.time || '实时',
+  }));
+}
+
+/**
+ * 最新工作台公告
+ * 数据源优先级：
+ * 1. announcements 表（预留扩展点，可用 ANNOUNCEMENTS_TABLE 覆盖表名）
+ * 2. system_config.global_announcement（当前已存在的真实公告配置）
+ * 3. 业务 Mock（由调用方补齐）
+ */
+async function loadDashboardNoticeFeed() {
+  const tableName = process.env.ANNOUNCEMENTS_TABLE || 'announcements';
+
+  try {
+    const { data, error } = await supabase
+      .from(tableName)
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(3);
+
+    if (error) {
+      if (!isMissingDashboardRelation(error)) {
+        console.warn(`⚠️ [DashboardFeed] 查询 ${tableName} 失败:`, error.message);
+      }
+    } else if (Array.isArray(data) && data.length > 0) {
+      return data
+        .map((row, index) => {
+          const title = row.title || row.notice_title || row.subject || '';
+          const content = row.content || row.body || row.notice_content || '';
+          return {
+            id: `notice-table-${row.id ?? index}`,
+            type: 'notice',
+            label: '工作台公告',
+            text: content ? (title ? `${title}：${content}` : content) : title,
+            time: formatDashboardFeedTime(
+              row.published_at || row.created_at || row.updated_at,
+            ),
+            source: 'db',
+          };
+        })
+        .filter((item) => item.text)
+        .slice(0, 3);
+    }
+  } catch (err) {
+    console.warn('⚠️ [DashboardFeed] announcements 表聚合异常:', err?.message || err);
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('system_config')
+      .select('value')
+      .eq('key', 'global_announcement')
+      .maybeSingle();
+
+    if (error) {
+      console.warn('⚠️ [DashboardFeed] 查询公告配置失败:', error.message);
+    } else if (data?.value) {
+      const list = Array.isArray(data.value)
+        ? data.value
+        : [{ id: 1, title: String(data.value), date: new Date().toISOString() }];
+
+      return list
+        .slice(0, 3)
+        .map((item, index) => ({
+          id: `notice-config-${item.id ?? index}`,
+          type: 'notice',
+          label: '工作台公告',
+          text: item.title || item.content || String(item || ''),
+          time:
+            formatDashboardFeedTime(item.date || item.published_at || item.created_at) ||
+            '今日',
+          source: 'db',
+        }))
+        .filter((item) => item.text);
+    }
+  } catch (err) {
+    console.warn('⚠️ [DashboardFeed] 公告配置聚合异常:', err?.message || err);
+  }
+
+  return [];
+}
+
+/**
+ * 最新森宇官网新闻
+ *
+ * 当前按需求使用符合业务逻辑的 Mock 抓取结果。
+ * 扩展点：后续接入官网 RSS / 爬虫时，在此函数内替换为真实请求与解析，
+ * 保持返回结构 { id, type, label, text, time } 不变即可。
+ */
+async function loadDashboardNewsFeed() {
+  return DASHBOARD_FEED_MOCK.news.map((item) => ({ ...item }));
+}
+
+function interleaveDashboardFeed(risk, notice, news) {
+  const merged = [];
+  const max = Math.max(risk.length, notice.length, news.length);
+  for (let i = 0; i < max; i += 1) {
+    if (risk[i]) merged.push(risk[i]);
+    if (notice[i]) merged.push(notice[i]);
+    if (news[i]) merged.push(news[i]);
+  }
+  return merged;
+}
+
+// GET /api/dashboard/realtime-feed — 底部跑马灯实时聚合
+app.get('/api/dashboard/realtime-feed', authMiddleware, async (req, res) => {
+  try {
+    const [realRisk, realNotice, realNews] = await Promise.all([
+      loadDashboardRiskFeed(),
+      loadDashboardNoticeFeed(),
+      loadDashboardNewsFeed(),
+    ]);
+
+    const risk = padDashboardFeedItems(realRisk, DASHBOARD_FEED_MOCK.risk);
+    const notice = padDashboardFeedItems(realNotice, DASHBOARD_FEED_MOCK.notice);
+    const news = padDashboardFeedItems(realNews, DASHBOARD_FEED_MOCK.news);
+
+    const data = interleaveDashboardFeed(risk, notice, news);
+
+    console.log(
+      `📡 [DashboardFeed] 风险 ${risk.filter((i) => i.source === 'db').length} 条真实 / ` +
+        `公告 ${notice.filter((i) => i.source === 'db').length} 条真实 / ` +
+        `新闻 ${news.length} 条`,
+    );
+
+    res.json({
+      success: true,
+      data,
+      meta: {
+        generatedAt: new Date().toISOString(),
+        counts: { risk: risk.length, notice: notice.length, news: news.length },
+      },
+    });
+  } catch (err) {
+    console.error('❌ [DashboardFeed] 聚合实时播报失败:', err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+function getContractHealth(status) {
+  const text = String(status || '');
+  if (!text) return '关注';
+  if (/履行中|执行中|进行中|正常|有效|生效|完成|已结清|已归档/.test(text)) return '健康';
+  if (/终止|解除|违约|风险|逾期|异常/.test(text)) return '风险';
+  return '关注';
+}
+
+// GET /api/dashboard/contracts-panorama — 2026 年金额 TOP20 合同全景
+app.get('/api/dashboard/contracts-panorama', authMiddleware, async (req, res) => {
+  try {
+    if (!canViewContract(req)) {
+      return res.status(403).json({ success: false, error: '无权限查看合同台账' });
+    }
+
+    const requestedYear = Number(req.query.year) || 2026;
+    const selectFields =
+      'id, contract_code, contract_name, client_name, amount_total, amount_contract, amount_original, project_area, status, sign_date, contract_year';
+
+    const orderOptions = { ascending: false, nullsFirst: false };
+
+    // 1) 优先按 contract_year 精确匹配
+    let { data, error } = await supabase
+      .from('contracts')
+      .select(selectFields)
+      .eq('contract_year', requestedYear)
+      .order('amount_total', orderOptions)
+      .limit(20);
+
+    if (error) throw error;
+
+    let matchedYear = requestedYear;
+    let fallbackReason = null;
+
+    // 2) contract_year 未回填时，按签约日期兜底
+    if (!Array.isArray(data) || data.length === 0) {
+      const startDate = `${requestedYear}-01-01`;
+      const endDate = `${requestedYear}-12-31`;
+      const fallback = await supabase
+        .from('contracts')
+        .select(selectFields)
+        .gte('sign_date', startDate)
+        .lte('sign_date', endDate)
+        .order('amount_total', orderOptions)
+        .limit(20);
+
+      if (fallback.error) throw fallback.error;
+      data = fallback.data || [];
+      fallbackReason = 'sign_date';
+    }
+
+    // 3) 该年度仍无数据时，退回全量金额 TOP20，并标记年份未命中
+    if (!Array.isArray(data) || data.length === 0) {
+      const fallback = await supabase
+        .from('contracts')
+        .select(selectFields)
+        .order('amount_total', orderOptions)
+        .limit(20);
+
+      if (fallback.error) throw fallback.error;
+      data = fallback.data || [];
+      matchedYear = null;
+      fallbackReason = 'all-years';
+    }
+
+    const rows = (data || []).map((row) => {
+      const rawAmount = Number(
+        row.amount_total ?? row.amount_contract ?? row.amount_original ?? 0,
+      );
+      const amountWan = Number.isFinite(rawAmount)
+        ? Math.round((rawAmount / 10000) * 100) / 100
+        : 0;
+
+      return {
+        id: row.id,
+        clientName: row.client_name || '未填写甲方',
+        contractName: row.contract_name || row.contract_code || `合同 ${row.id}`,
+        contractAmountWan: amountWan,
+        district: row.project_area || '未标注区域',
+        projectStatus: row.status || '状态未知',
+        health: getContractHealth(row.status),
+        signDate: row.sign_date || null,
+        contractYear: row.contract_year ?? null,
+      };
+    });
+
+    const amountTotalWan =
+      Math.round(rows.reduce((sum, row) => sum + row.contractAmountWan, 0) * 100) /
+      100;
+
+    console.log(
+      `📑 [DashboardFeed] 合同全景 year=${requestedYear} → ${rows.length} 条` +
+        `${fallbackReason ? `（兜底：${fallbackReason}）` : ''}`,
+    );
+
+    res.json({
+      success: true,
+      data: rows,
+      meta: {
+        requestedYear,
+        year: matchedYear,
+        count: rows.length,
+        amountTotalWan,
+        fallbackReason,
+        generatedAt: new Date().toISOString(),
+      },
+    });
+  } catch (err) {
+    console.error('❌ [DashboardFeed] 合同全景查询失败:', err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// ══════════════════════════════════════════════════════════════
 // v17.2: 合同台账 API（contracts / receivables / payables / supplements）
 // ══════════════════════════════════════════════════════════════
 

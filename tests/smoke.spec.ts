@@ -631,6 +631,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByText('全盘项目健康度 · 加权进度')).toBeVisible();
     await expect(page.getByText('资金回笼率 · 现金流')).toBeVisible();
     await expect(page.getByText('合同全景滚动表')).toBeVisible();
+    // v20.7.0：合同全景表接入 /api/dashboard/contracts-panorama（实时数据到达后徽标从「兜底」变「实时」）
+    await expect(page.getByText(/实时 · \d+ 条/)).toBeVisible({ timeout: 20000 });
     await expect(page.getByText('天津项目作战地图')).toBeVisible();
     await expect(page.getByText('核心态势')).toHaveCount(0);
     await expect(page.getByText('核心风险播报')).toHaveCount(0);
@@ -770,8 +772,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     const homeNav = page.getByRole('button', { name: '工作台首页' });
     await expect(homeNav).toHaveCSS('background-color', 'rgb(239, 246, 255)'); // blue-50
 
-    // v20.6.2 版本号
-    await expect(page.getByText('System v20.6.2')).toBeVisible();
+    // v20.7.0 版本号
+    await expect(page.getByText('System v20.7.0')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
@@ -917,6 +919,10 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
               planned_weight: 1,
               actual_progress: 40,
               status: '进行中',
+              planned_start_date: '2026-11-01',
+              planned_end_date: '2026-12-15',
+              actual_start_date: '2026-11-03',
+              actual_end_date: null,
               is_leaf: true,
             },
             {
@@ -929,6 +935,10 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
               planned_weight: 1,
               actual_progress: 60,
               status: '进行中',
+              planned_start_date: '2026-12-01',
+              planned_end_date: '2027-01-20',
+              actual_start_date: '2026-12-02',
+              actual_end_date: null,
               is_leaf: true,
             },
           ],
@@ -1001,8 +1011,20 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByPlaceholder('节点名称，如：需求调研')).toBeVisible();
     await page.getByRole('button', { name: '取消' }).click();
 
+    // 3) 树形 / 甘特图切换：仅渲染已填写日期的节点
+    await page.getByRole('button', { name: '甘特图' }).click();
+    const ganttChart = page.getByTestId('wbs-gantt-chart');
+    await expect(ganttChart).toBeVisible({ timeout: 10000 });
+    await expect(ganttChart.locator('canvas')).toBeVisible({ timeout: 10000 });
+    await page.waitForTimeout(600);
+    await page.screenshot({ path: 'test-results/smoke-wbs-gantt.png' });
+
+    // 切回树形视图，节点列表恢复
+    await page.getByRole('button', { name: '树形视图' }).click();
+    await expect(page.getByText('WBS 测试根节点')).toBeVisible({ timeout: 5000 });
+
     await page.screenshot({ path: 'test-results/smoke-wbs-editable.png' });
-    console.log('✅ 冒烟测试通过：详情 WBS 只读、操作列 WBS 入口可编辑');
+    console.log('✅ 冒烟测试通过：详情 WBS 只读、操作列 WBS 入口可编辑、甘特图切换正常');
   });
 
   test('工作台周报管理 → 提交成功后自动刷新项目列表', async ({ page }) => {

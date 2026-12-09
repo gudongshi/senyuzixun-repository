@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Building2,
@@ -214,10 +215,94 @@ export function ProjectTablePanel({
 }
 
 /* ============================================================
-   项目模式 · 左侧下半：合同全景滚动表（mapData.json）
+   项目模式 · 左侧下半：合同全景滚动表（/api/dashboard/contracts-panorama）
    ============================================================ */
+type PanoramaHealth = '健康' | '关注' | '风险';
+
+interface ContractPanoramaRow {
+  id: string | number;
+  clientName: string;
+  contractName: string;
+  contractAmountWan: number;
+  district: string;
+  projectStatus: string;
+  health: PanoramaHealth;
+}
+
+interface ContractPanoramaMeta {
+  count: number;
+  amountTotalWan: number;
+  year: number | null;
+  isFallback: boolean;
+}
+
+const FALLBACK_PANORAMA_ROWS: ContractPanoramaRow[] = MAP_DATA.data.map((item) => ({
+  id: item.id,
+  clientName: item.clientName,
+  contractName: item.contractName,
+  contractAmountWan: item.contractAmountWan,
+  district: item.district,
+  projectStatus: item.projectStatus,
+  health: item.health,
+}));
+
+function isPanoramaHealth(value: unknown): value is PanoramaHealth {
+  return value === '健康' || value === '关注' || value === '风险';
+}
+
 export function ContractPanoramaPanel() {
-  const rows = MAP_DATA.data;
+  const [rows, setRows] = useState<ContractPanoramaRow[]>(FALLBACK_PANORAMA_ROWS);
+  const [meta, setMeta] = useState<ContractPanoramaMeta>({
+    count: MAP_DATA.count,
+    amountTotalWan: MAP_DATA.amountTotalWan,
+    year: 2026,
+    isFallback: true,
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadPanorama = async () => {
+      try {
+        const resp = await fetch('/api/dashboard/contracts-panorama?year=2026');
+        const result = await resp.json().catch(() => null);
+
+        if (!resp.ok || !result?.success || !Array.isArray(result.data)) return;
+
+        const nextRows: ContractPanoramaRow[] = result.data
+          .map((row: any) => ({
+            id: row.id,
+            clientName: String(row.clientName || '未填写甲方'),
+            contractName: String(row.contractName || ''),
+            contractAmountWan: Number(row.contractAmountWan) || 0,
+            district: String(row.district || '未标注区域'),
+            projectStatus: String(row.projectStatus || '状态未知'),
+            health: isPanoramaHealth(row.health) ? row.health : '关注',
+          }))
+          .filter((row: ContractPanoramaRow) => row.contractName);
+
+        if (cancelled || nextRows.length === 0) return;
+
+        const amountTotalWan = Number(result.meta?.amountTotalWan);
+        setRows(nextRows);
+        setMeta({
+          count: Number(result.meta?.count) || nextRows.length,
+          amountTotalWan: Number.isFinite(amountTotalWan)
+            ? amountTotalWan
+            : nextRows.reduce((sum, row) => sum + row.contractAmountWan, 0),
+          year: result.meta?.year ?? null,
+          isFallback: false,
+        });
+      } catch {
+        // 接口异常时保留 mapData 兜底数据，投屏不空白
+      }
+    };
+
+    void loadPanorama();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   return (
     <section className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-cyan-500/15 bg-slate-900/35 p-2.5 backdrop-blur-sm">
@@ -226,14 +311,22 @@ export function ContractPanoramaPanel() {
           <span className="h-3.5 w-1 shrink-0 rounded-sm bg-gradient-to-b from-violet-500 to-cyan-300 shadow-[0_0_8px_rgba(167,139,250,0.6)]" />
           <h2 className="truncate text-sm font-semibold text-cyan-300">合同全景滚动表</h2>
         </div>
-        <span className="shrink-0 rounded-full border border-amber-500/20 bg-amber-500/10 px-1.5 py-0.5 text-[8px] text-amber-300">
-          Mock · {MAP_DATA.count} 条
+        <span
+          className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[8px] ${
+            meta.isFallback
+              ? 'border-amber-500/20 bg-amber-500/10 text-amber-300'
+              : 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300'
+          }`}
+        >
+          {meta.isFallback ? '兜底' : '实时'} · {meta.count} 条
         </span>
       </div>
 
       <div className="mb-1 flex shrink-0 items-center justify-between text-[9px] text-slate-500">
-        <span>2026 合同 · 按金额排序</span>
-        <span className="text-amber-300/80">¥{formatWan(MAP_DATA.amountTotalWan * 10000)}</span>
+        <span>
+          {meta.year ? `${meta.year} 合同 · 按金额排序` : '合同金额 TOP20 · 按金额排序'}
+        </span>
+        <span className="text-amber-300/80">¥{formatWan(meta.amountTotalWan * 10000)}</span>
       </div>
 
       <div className="min-h-0 flex-1 overflow-hidden">

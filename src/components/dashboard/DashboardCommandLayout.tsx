@@ -14,7 +14,6 @@ import {
   TaskTablePanel,
 } from './TaskPanels';
 import { useTaskSnapshot } from './useTaskSnapshot';
-import { TICKER_ITEMS } from '../../mock/tickerData';
 import type { DashboardCenterMode } from './DashboardHeader';
 import type {
   DashboardCeoMetrics,
@@ -181,7 +180,7 @@ export default function DashboardCommandLayout({
         </div>
       </main>
 
-      <BottomTicker items={TICKER_ITEMS} />
+      <BottomTicker />
     </div>
   );
 }
