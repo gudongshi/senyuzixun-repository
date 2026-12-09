@@ -26,6 +26,8 @@ import {
 
 interface ProjectWbsTreeProps {
   projectId: number;
+  /** true = 只读模式（项目详情使用）；false = 可编辑模式（操作列 WBS 入口使用） */
+  readOnly?: boolean;
   onHasWbsChange?: (hasWbs: boolean) => void;
   onProgressChanged?: () => void;
 }
@@ -139,6 +141,7 @@ function EditableProgress({
  */
 export default function ProjectWbsTree({
   projectId,
+  readOnly = false,
   onHasWbsChange,
   onProgressChanged,
 }: ProjectWbsTreeProps) {
@@ -381,16 +384,18 @@ export default function ProjectWbsTree({
                 {node.node_name}
               </span>
 
-              {/* 添加子节点：紧贴节点名称，悬浮时显现 */}
-              <button
-                type="button"
-                onClick={() => openAddForm(node.id, node.node_name)}
-                title="添加子节点"
-                className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[9px] font-medium text-blue-600 opacity-0 transition-all hover:bg-blue-100 focus-visible:opacity-100 group-hover:opacity-100"
-              >
-                <Plus size={10} />
-                子节点
-              </button>
+              {/* 添加子节点：可编辑模式显示，紧贴节点名称，悬浮时显现 */}
+              {!readOnly && (
+                <button
+                  type="button"
+                  onClick={() => openAddForm(node.id, node.node_name)}
+                  title="添加子节点"
+                  className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[9px] font-medium text-blue-600 opacity-0 transition-all hover:bg-blue-100 focus-visible:opacity-100 group-hover:opacity-100"
+                >
+                  <Plus size={10} />
+                  子节点
+                </button>
+              )}
             </span>
             {node.node_code && (
               <span className="block truncate text-[9px] text-slate-400">
@@ -405,7 +410,13 @@ export default function ProjectWbsTree({
 
           <span className="flex w-20 shrink-0 justify-center">
             {isLeaf ? (
-              <EditableProgress node={node} onSave={saveLeafProgress} />
+              readOnly ? (
+                <span className="text-[10px] font-medium text-slate-700">
+                  {Number(node.actual_progress ?? 0).toFixed(0)}%
+                </span>
+              ) : (
+                <EditableProgress node={node} onSave={saveLeafProgress} />
+              )
             ) : (
               <span
                 className="inline-flex items-center gap-1 text-[10px] text-slate-400"
@@ -424,21 +435,23 @@ export default function ProjectWbsTree({
             </span>
           </span>
 
-          <span className="flex w-10 shrink-0 items-center justify-end">
-            <button
-              type="button"
-              onClick={() => void handleDelete(node)}
-              disabled={deletingId === node.id}
-              title="删除节点"
-              className="rounded p-1 text-slate-400 transition-colors hover:bg-red-50 hover:text-red-500 disabled:opacity-40"
-            >
-              {deletingId === node.id ? (
-                <Loader2 size={13} className="animate-spin" />
-              ) : (
-                <Trash2 size={13} />
-              )}
-            </button>
-          </span>
+          {!readOnly && (
+            <span className="flex w-10 shrink-0 items-center justify-end">
+              <button
+                type="button"
+                onClick={() => void handleDelete(node)}
+                disabled={deletingId === node.id}
+                title="删除节点"
+                className="rounded p-1 text-slate-400 transition-colors hover:bg-red-50 hover:text-red-500 disabled:opacity-40"
+              >
+                {deletingId === node.id ? (
+                  <Loader2 size={13} className="animate-spin" />
+                ) : (
+                  <Trash2 size={13} />
+                )}
+              </button>
+            </span>
+          )}
         </div>
 
         {!isLeaf && isExpanded && (
@@ -461,14 +474,16 @@ export default function ProjectWbsTree({
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => openAddForm(null, '')}
-            className="flex items-center gap-1 rounded-lg border border-blue-600 bg-blue-600 px-2.5 py-1.5 text-[10px] font-medium text-white shadow-sm transition-colors hover:bg-blue-700"
-          >
-            <Plus size={12} />
-            添加根节点
-          </button>
+          {!readOnly && (
+            <button
+              type="button"
+              onClick={() => openAddForm(null, '')}
+              className="flex items-center gap-1 rounded-lg border border-blue-600 bg-blue-600 px-2.5 py-1.5 text-[10px] font-medium text-white shadow-sm transition-colors hover:bg-blue-700"
+            >
+              <Plus size={12} />
+              添加根节点
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void loadNodes()}
@@ -482,11 +497,13 @@ export default function ProjectWbsTree({
       </div>
 
       <p className="text-[10px] text-slate-500">
-        叶子节点可直接编辑实际进度；父节点进度由子节点自动汇总，只读。
+        {readOnly
+          ? '只读模式：父节点进度由子节点自动汇总；如需编辑请从项目列表操作列进入 WBS 拆解。'
+          : '叶子节点可直接编辑实际进度；父节点进度由子节点自动汇总，只读。'}
       </p>
 
-      {/* 新增节点表单 */}
-      {addTarget && (
+      {/* 新增节点表单（只读模式隐藏） */}
+      {!readOnly && addTarget && (
         <form
           onSubmit={handleCreate}
           className="space-y-2 rounded-xl border border-blue-200 bg-slate-50 p-3"
@@ -587,15 +604,19 @@ export default function ProjectWbsTree({
       ) : tree.length === 0 ? (
         <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-10 text-center">
           <AlertTriangle size={22} className="mx-auto mb-2 text-slate-400" />
-          <p className="text-xs text-slate-500">暂无 WBS 节点</p>
-          <button
-            type="button"
-            onClick={() => openAddForm(null, '')}
-            className="mt-3 inline-flex items-center gap-1 rounded-lg border border-blue-600 bg-blue-600 px-3 py-1.5 text-[10px] font-medium text-white hover:bg-blue-700"
-          >
-            <Plus size={12} />
-            添加第一个根节点
-          </button>
+          <p className="text-xs text-slate-500">
+            {readOnly ? '该项目暂未配置 WBS 节点' : '暂无 WBS 节点'}
+          </p>
+          {!readOnly && (
+            <button
+              type="button"
+              onClick={() => openAddForm(null, '')}
+              className="mt-3 inline-flex items-center gap-1 rounded-lg border border-blue-600 bg-blue-600 px-3 py-1.5 text-[10px] font-medium text-white hover:bg-blue-700"
+            >
+              <Plus size={12} />
+              添加第一个根节点
+            </button>
+          )}
         </div>
       ) : (
         <div className="max-h-[calc(100vh-320px)] overflow-y-auto rounded-xl border border-slate-200 bg-white p-1">
@@ -606,7 +627,7 @@ export default function ProjectWbsTree({
             <span className="w-14 shrink-0 text-right">计划权重</span>
             <span className="w-20 shrink-0 text-center">实际进度</span>
             <span className="w-14 shrink-0 text-center">状态</span>
-            <span className="w-10 shrink-0 text-right">操作</span>
+            {!readOnly && <span className="w-10 shrink-0 text-right">操作</span>}
           </div>
 
           {tree.map((node) => renderNode(node, 0))}

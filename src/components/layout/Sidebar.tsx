@@ -166,7 +166,7 @@ export default function Sidebar({
           {/* 底部：版本号
               ⚠️ 发版纪律：每次大的发版任务，必须顺手递增这里的版本号，
                  并保持与 package.json / README 等对外版本号一致。 */}
-          <div className="text-[10px] text-slate-400 text-center pb-1">System v20.6.1</div>
+          <div className="text-[10px] text-slate-400 text-center pb-1">System v20.6.2</div>
 
           {/* 折叠切换 */}
           <button

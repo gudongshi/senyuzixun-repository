@@ -770,8 +770,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     const homeNav = page.getByRole('button', { name: '工作台首页' });
     await expect(homeNav).toHaveCSS('background-color', 'rgb(239, 246, 255)'); // blue-50
 
-    // v20.6.1 版本号
-    await expect(page.getByText('System v20.6.1')).toBeVisible();
+    // v20.6.2 版本号
+    await expect(page.getByText('System v20.6.2')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
@@ -943,9 +943,14 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
 
     const projectRow = page.locator('tr').filter({ hasText: 'WBS 测试项目' }).first();
     await projectRow.waitFor({ state: 'visible', timeout: 15000 });
-    await projectRow.getByTitle('查看详情').click();
 
-    await page.getByRole('button', { name: 'WBS 拆解' }).waitFor({
+    // 1) 眼睛图标 → 详情 WBS Tab：只读
+    await projectRow.getByTitle('查看详情').click();
+    const detailDrawer = page
+      .locator('div.fixed.top-0.right-0')
+      .filter({ hasText: 'WBS 测试项目' })
+      .last();
+    await detailDrawer.getByRole('button', { name: 'WBS 拆解' }).waitFor({
       state: 'visible',
       timeout: 15000,
     });
@@ -953,27 +958,51 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
       page.getByText(/该项目已启用 WBS 进度汇总/)
     ).toBeVisible({ timeout: 10000 });
 
-    await page.getByRole('button', { name: 'WBS 拆解' }).click();
+    await detailDrawer.getByRole('button', { name: 'WBS 拆解' }).click();
     await expect(page.getByText('WBS 测试根节点')).toBeVisible({ timeout: 10000 });
     await expect(page.getByText('需求分析')).toBeVisible();
     await expect(page.getByText('方案设计')).toBeVisible();
-
-    // 父节点进度只读，带“由子节点汇总”提示
     await expect(page.getByTitle('由子节点汇总').first()).toBeVisible();
 
-    // 叶子节点有内联进度输入
-    const leafRow = page.locator('div.group').filter({ hasText: '需求分析' }).first();
-    await expect(leafRow.locator('input[type="number"]')).toBeVisible();
+    // 只读：无添加根节点、无添加子节点、无删除、无进度输入
+    await expect(page.getByRole('button', { name: '添加根节点' })).toHaveCount(0);
+    await expect(page.getByTitle('添加子节点')).toHaveCount(0);
+    await expect(page.getByTitle('删除节点')).toHaveCount(0);
+    await expect(
+      page.locator('div.group').filter({ hasText: '需求分析' }).locator('input[type="number"]')
+    ).toHaveCount(0);
+    await page.screenshot({ path: 'test-results/smoke-wbs-readonly.png' });
 
-    // 任意节点可打开添加子节点表单
-    const rootRow = page.locator('div.group').filter({ hasText: 'WBS 测试根节点' }).first();
-    await rootRow.getByTitle('添加子节点').click();
+    // 关闭详情抽屉
+    await detailDrawer.locator('button').first().click();
+    await expect(page.getByText('WBS 测试根节点')).toHaveCount(0, { timeout: 5000 });
+
+    // 2) 操作列 WBS 图标 → 独立可编辑抽屉
+    await projectRow.getByTitle('WBS 拆解').click();
+    await expect(page.getByRole('heading', { name: 'WBS 拆解' })).toBeVisible({
+      timeout: 10000,
+    });
+    await expect(page.getByText('WBS 测试根节点')).toBeVisible({ timeout: 10000 });
+    await expect(page.getByRole('button', { name: '添加根节点' })).toBeVisible();
+    await expect(page.getByTitle('添加子节点').first()).toBeVisible();
+
+    const editableLeafRow = page
+      .locator('div.group')
+      .filter({ hasText: '需求分析' })
+      .first();
+    await expect(editableLeafRow.locator('input[type="number"]')).toBeVisible();
+
+    const editableRootRow = page
+      .locator('div.group')
+      .filter({ hasText: 'WBS 测试根节点' })
+      .first();
+    await editableRootRow.getByTitle('添加子节点').click();
     await expect(page.getByText('添加到：WBS 测试根节点')).toBeVisible();
     await expect(page.getByPlaceholder('节点名称，如：需求调研')).toBeVisible();
     await page.getByRole('button', { name: '取消' }).click();
 
-    await page.screenshot({ path: 'test-results/smoke-wbs-tree.png' });
-    console.log('✅ 冒烟测试通过：WBS 树形拆解、父节点只读、叶子可编辑、添加子节点表单正常');
+    await page.screenshot({ path: 'test-results/smoke-wbs-editable.png' });
+    console.log('✅ 冒烟测试通过：详情 WBS 只读、操作列 WBS 入口可编辑');
   });
 
   test('工作台周报管理 → 提交成功后自动刷新项目列表', async ({ page }) => {

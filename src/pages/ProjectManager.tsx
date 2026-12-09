@@ -1399,6 +1399,10 @@ function ProjectFormModal({
               onChange={e => updateField('remark', e.target.value)} placeholder="请输入备注" />
           </div>
 
+          <div className="rounded-lg border border-blue-100 bg-blue-50 px-3 py-2 text-[11px] leading-relaxed text-blue-700">
+            提示：如需拆解项目执行计划（WBS），请在项目列表操作列点击 WBS 图标进行配置。
+          </div>
+
           <div className="flex justify-end gap-3 pt-4 border-t border-slate-200">
             <button type="button" onClick={onClose}
               className="px-5 py-2 rounded-lg border border-slate-300 text-slate-600 hover:bg-slate-100 transition-colors">
@@ -2092,10 +2096,11 @@ function ProjectDetailDrawer({
             )
           )}
 
-          {/* WBS 拆解 Tab */}
+          {/* WBS 拆解 Tab（详情页只读） */}
           {activeTab === 'wbs' && (
             <ProjectWbsTree
               projectId={project.id}
+              readOnly
               onHasWbsChange={setWbsEnabled}
               onProgressChanged={onRefresh}
             />
@@ -2271,6 +2276,66 @@ function ProjectDetailDrawer({
 const ENGINEERING_TYPES = ['全过程咨询', '工程咨询', '项目管理', '工程监理', '综合咨询'];
 const BIDDING_TYPES = ['招标代理', '政府采购'];
 const CONSULTING_TYPES = ['造价咨询', '造价鉴定'];
+
+// ============================================================
+// ProjectWbsDrawer 子组件（项目列表操作列 → 独立 WBS 编辑）
+// ============================================================
+function ProjectWbsDrawer({
+  open,
+  project,
+  onClose,
+  onChanged,
+}: {
+  open: boolean;
+  project: Project | null;
+  onClose: () => void;
+  onChanged: () => void;
+}) {
+  if (!open || !project) return null;
+
+  return (
+    <>
+      <div
+        className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-[90]"
+        onClick={onClose}
+      />
+      <div className="fixed top-0 right-0 w-[680px] max-w-[94vw] h-full bg-white border-l border-slate-200 z-[100] shadow-2xl shadow-slate-900/10 overflow-y-auto text-slate-700">
+        <div className="sticky top-0 z-10 flex items-start justify-between gap-3 border-b border-slate-200 bg-white/95 px-6 py-5 backdrop-blur">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="flex size-8 items-center justify-center rounded-lg bg-blue-50 text-blue-600">
+                <GitBranch size={16} />
+              </span>
+              <h2 className="truncate text-lg font-bold text-slate-900">
+                WBS 拆解
+              </h2>
+            </div>
+            <p className="mt-1 truncate text-xs text-slate-500">
+              {project.projectName || '未命名项目'} ·{' '}
+              {project.contractNumber || '无合同编号'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex size-9 shrink-0 items-center justify-center rounded-full border border-slate-200 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800"
+            aria-label="关闭 WBS 抽屉"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        <div className="p-5">
+          <ProjectWbsTree
+            projectId={project.id}
+            readOnly={false}
+            onProgressChanged={onChanged}
+          />
+        </div>
+      </div>
+    </>
+  );
+}
 
 // ============================================================
 // WeeklyReportFormModal 子组件（新建/编辑/查看周报）
@@ -3016,6 +3081,8 @@ export default function ProjectManager() {
   const [autoOpenBidding, setAutoOpenBidding] = useState(false);
   const [editingProject, setEditingProject] = useState<Project | null>(null);
   const [detailDrawerOpen, setDetailDrawerOpen] = useState(false);
+  const [wbsDrawerOpen, setWbsDrawerOpen] = useState(false);
+  const [wbsProject, setWbsProject] = useState<Project | null>(null);
   const [weeklyReportModalOpen, setWeeklyReportModalOpen] = useState(false);
   const [weeklyReportProject, setWeeklyReportProject] = useState<Project | null>(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
@@ -3275,6 +3342,12 @@ export default function ProjectManager() {
   const handleView = (project: Project) => {
     setSelectedProject(project);
     setDetailDrawerOpen(true);
+  };
+
+  // 打开独立 WBS 编辑抽屉（操作列 WBS 图标）
+  const handleOpenWbs = (project: Project) => {
+    setWbsProject(project);
+    setWbsDrawerOpen(true);
   };
 
   // 打开周报弹窗
@@ -3730,6 +3803,11 @@ export default function ProjectManager() {
                               title="编辑">
                               <Edit size={16} />
                             </button>
+                            <button onClick={() => handleOpenWbs(project)}
+                              className="p-1.5 rounded-lg text-violet-600 hover:bg-violet-50 transition-colors"
+                              title="WBS 拆解">
+                              <GitBranch size={16} />
+                            </button>
                             <button onClick={() => {
                               setWeeklyReportProject(project);
                               setWeeklyReportModalOpen(true);
@@ -3811,6 +3889,16 @@ export default function ProjectManager() {
           }
         }}
         onRefresh={() => fetchProjects(pagination.page)}
+      />
+
+      <ProjectWbsDrawer
+        open={wbsDrawerOpen}
+        project={wbsProject}
+        onClose={() => {
+          setWbsDrawerOpen(false);
+          setWbsProject(null);
+        }}
+        onChanged={() => fetchProjects(pagination.page)}
       />
 
       <WeeklyReportModal
