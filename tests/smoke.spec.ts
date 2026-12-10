@@ -772,8 +772,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     const homeNav = page.getByRole('button', { name: '工作台首页' });
     await expect(homeNav).toHaveCSS('background-color', 'rgb(239, 246, 255)'); // blue-50
 
-    // v20.7.0 版本号
-    await expect(page.getByText('System v20.7.0')).toBeVisible();
+    // v20.8.0 版本号
+    await expect(page.getByText('System v20.8.0')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
@@ -983,6 +983,21 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     ).toHaveCount(0);
     await page.screenshot({ path: 'test-results/smoke-wbs-readonly.png' });
 
+    // 1.1) 详情抽屉底部：一键导出项目周报/月报（Word）
+    const [detailDownload] = await Promise.all([
+      page.waitForEvent('download', { timeout: 30000 }),
+      detailDrawer
+        .getByRole('button', { name: /导出项目周报\/月报/ })
+        .click(),
+    ]);
+    expect(detailDownload.suggestedFilename()).toMatch(
+      /^WBS 测试项目_进度报告_\d{4}-\d{2}-\d{2}\.docx$/
+    );
+    await detailDownload.saveAs('test-results/smoke-project-report.docx');
+    await expect(page.getByText('项目报告已生成，开始下载')).toBeVisible({
+      timeout: 10000,
+    });
+
     // 关闭详情抽屉
     await detailDrawer.locator('button').first().click();
     await expect(page.getByText('WBS 测试根节点')).toHaveCount(0, { timeout: 5000 });
@@ -1019,12 +1034,119 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await page.waitForTimeout(600);
     await page.screenshot({ path: 'test-results/smoke-wbs-gantt.png' });
 
+    // 3.1) 甘特图右上角：导出执行计划（Word）
+    const [ganttDownload] = await Promise.all([
+      page.waitForEvent('download', { timeout: 30000 }),
+      page.getByRole('button', { name: /导出执行计划/ }).click(),
+    ]);
+    expect(ganttDownload.suggestedFilename()).toMatch(
+      /^WBS 测试项目_进度报告_\d{4}-\d{2}-\d{2}\.docx$/
+    );
+    await ganttDownload.saveAs('test-results/smoke-wbs-execution-plan.docx');
+    await expect(page.getByText('执行计划已生成，开始下载')).toBeVisible({
+      timeout: 10000,
+    });
+    await page.screenshot({ path: 'test-results/smoke-wbs-gantt-export.png' });
+
     // 切回树形视图，节点列表恢复
     await page.getByRole('button', { name: '树形视图' }).click();
     await expect(page.getByText('WBS 测试根节点')).toBeVisible({ timeout: 5000 });
 
     await page.screenshot({ path: 'test-results/smoke-wbs-editable.png' });
     console.log('✅ 冒烟测试通过：详情 WBS 只读、操作列 WBS 入口可编辑、甘特图切换正常');
+  });
+
+  test('项目详情 → 无 WBS 数据时导出报告给出容错提示', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+    await page.setViewportSize({ width: 1920, height: 1080 });
+
+    const demoProject = {
+      id: 1,
+      projectName: '无 WBS 测试项目',
+      contractNumber: 'HT-NO-WBS-001',
+      projectStatus: '进行中',
+      projectLeader: '李四',
+      currentProgress: 0,
+      taskCount: 0,
+    };
+
+    await page.route(/\/api\/projects\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [demoProject],
+          pagination: { page: 1, limit: 20, total: 1, totalPages: 1 },
+        }),
+      })
+    );
+
+    await page.route('**/api/projects/1', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: demoProject }),
+      })
+    );
+
+    await page.route('**/api/projects/1/weekly-reports', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: [] }),
+      })
+    );
+
+    await page.route('**/api/projects/1/bidding-info', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: null }),
+      })
+    );
+
+    await page.route('**/api/projects/1/wbs', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: [] }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/project-manager', {
+      waitUntil: 'domcontentloaded',
+    });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+
+    const projectRow = page
+      .locator('tr')
+      .filter({ hasText: '无 WBS 测试项目' })
+      .first();
+    await projectRow.waitFor({ state: 'visible', timeout: 15000 });
+    await projectRow.getByTitle('查看详情').click();
+
+    const detailDrawer = page
+      .locator('div.fixed.top-0.right-0')
+      .filter({ hasText: '无 WBS 测试项目' })
+      .last();
+    await detailDrawer
+      .getByRole('button', { name: /导出项目周报\/月报/ })
+      .waitFor({ state: 'visible', timeout: 15000 });
+    await detailDrawer
+      .getByRole('button', { name: /导出项目周报\/月报/ })
+      .click();
+
+    await expect(
+      page.getByText('暂无 WBS 数据，无法导出详细报告')
+    ).toBeVisible({ timeout: 10000 });
+    await page.screenshot({
+      path: 'test-results/smoke-wbs-export-empty.png',
+    });
+
+    console.log('✅ 冒烟测试通过：无 WBS 数据时导出报告提示正确');
   });
 
   test('工作台周报管理 → 提交成功后自动刷新项目列表', async ({ page }) => {

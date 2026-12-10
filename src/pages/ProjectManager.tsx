@@ -5,7 +5,7 @@ import {
   Plus, Search, RefreshCw, Eye, Edit, Trash2, X, FileText, Lock,
   LogOut, LayoutDashboard, Building2, ChevronLeft, ChevronRight,
   Loader2, AlertTriangle, TrendingUp, Bot, Users, DollarSign,
-  Send, ShieldCheck, Globe, Settings, Printer, GitBranch
+  Send, ShieldCheck, Globe, Settings, Printer, GitBranch, Download
 } from 'lucide-react';
 import Sidebar, { type PageKey } from '../components/layout/Sidebar';
 import SiteHubManager from '../components/site/SiteHubManager';
@@ -25,6 +25,7 @@ import UserPermissions from './UserPermissions';
 import CompanySettings from '../components/CompanySettings';
 import ProjectWbsTree from '../components/wbs/ProjectWbsTree';
 import { useProjectWbsStatus } from '../hooks/useProjectWbsStatus';
+import { exportProjectReport } from '../utils/exportProjectReport';
 
 // ============================================================
 // 类型定义
@@ -1676,6 +1677,7 @@ function ProjectDetailDrawer({
   const [triggeringAI, setTriggeringAI] = useState(false);
   const [biddingInfo, setBiddingInfo] = useState<any>(null);
   const [biddingLoading, setBiddingLoading] = useState(false);
+  const [exportingReport, setExportingReport] = useState(false);
   const activeProjectIdRef = useRef<number | null>(null);
   const aiAbortRef = useRef<AbortController | null>(null);
 
@@ -1696,6 +1698,7 @@ function ProjectDetailDrawer({
     setBiddingInfo(null);
     setAiAnalysis(null);
     setTriggeringAI(false);
+    setExportingReport(false);
 
     const loadDetail = async () => {
       setLoading(true);
@@ -1805,6 +1808,23 @@ function ProjectDetailDrawer({
       if (activeProjectIdRef.current === targetProjectId) {
         setTriggeringAI(false);
       }
+    }
+  };
+
+  const handleExportReport = async () => {
+    if (!project || exportingReport) return;
+
+    setExportingReport(true);
+    try {
+      await exportProjectReport({
+        projectId: project.id,
+        fallbackProjectName: detail?.projectName || project.projectName || undefined,
+      });
+      toast.success('项目报告已生成，开始下载');
+    } catch (err: any) {
+      toast.error(err?.message || '导出报告失败，请稍后重试');
+    } finally {
+      setExportingReport(false);
     }
   };
 
@@ -2255,15 +2275,26 @@ function ProjectDetailDrawer({
         </div>
 
         {/* Bottom Actions */}
-        <div className="sticky bottom-0 p-6 border-t border-slate-200 bg-white/95 backdrop-blur-md flex gap-3">
-          <button onClick={onEdit}
-            className="flex-1 py-2.5 rounded-lg border border-blue-300 text-slate-900 hover:bg-blue-50 transition-colors flex items-center justify-center gap-2">
-            <Edit size={16} /> 编辑
+        <div className="sticky bottom-0 p-4 border-t border-slate-200 bg-white/95 backdrop-blur-md space-y-2.5">
+          <button
+            type="button"
+            onClick={() => void handleExportReport()}
+            disabled={exportingReport}
+            className="w-full py-2.5 rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 transition-colors flex items-center justify-center gap-2 font-medium disabled:opacity-50"
+          >
+            {exportingReport && <Loader2 size={16} className="animate-spin" />}
+            {exportingReport ? '正在生成报告...' : '📥 导出项目周报/月报'}
           </button>
-          <button onClick={onWeeklyReport}
-            className="flex-1 py-2.5 rounded-lg bg-blue-600 text-white hover:bg-blue-700 transition-all flex items-center justify-center gap-2">
-            <FileText size={16} /> 提交周报
-          </button>
+          <div className="flex gap-3">
+            <button onClick={onEdit}
+              className="flex-1 py-2.5 rounded-lg border border-blue-300 text-slate-900 hover:bg-blue-50 transition-colors flex items-center justify-center gap-2">
+              <Edit size={16} /> 编辑
+            </button>
+            <button onClick={onWeeklyReport}
+              className="flex-1 py-2.5 rounded-lg bg-blue-600 text-white hover:bg-blue-700 transition-all flex items-center justify-center gap-2">
+              <FileText size={16} /> 提交周报
+            </button>
+          </div>
         </div>
       </div>
     </>

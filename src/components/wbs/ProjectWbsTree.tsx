@@ -23,6 +23,7 @@ import {
   type WbsNode,
   type WbsTreeNode,
 } from '../../utils/wbsTree';
+import { exportProjectReport } from '../../utils/exportProjectReport';
 import WbsGanttChart from './WbsGanttChart';
 
 interface ProjectWbsTreeProps {
@@ -159,6 +160,7 @@ export default function ProjectWbsTree({
   });
   const [savingAdd, setSavingAdd] = useState(false);
   const [deletingId, setDeletingId] = useState<number | null>(null);
+  const [exportingPlan, setExportingPlan] = useState(false);
   const loadedOnceRef = useRef(false);
   const onHasWbsChangeRef = useRef(onHasWbsChange);
 
@@ -352,6 +354,20 @@ export default function ProjectWbsTree({
     }
   };
 
+  const handleExportPlan = async () => {
+    if (exportingPlan) return;
+
+    setExportingPlan(true);
+    try {
+      await exportProjectReport({ projectId });
+      toast.success('执行计划已生成，开始下载');
+    } catch (err: any) {
+      toast.error(err?.message || '导出执行计划失败，请稍后重试');
+    } finally {
+      setExportingPlan(false);
+    }
+  };
+
   const renderNode = (node: WbsTreeNode, depth: number) => {
     const isLeaf = node.children.length === 0;
     const isExpanded = expanded.has(node.id);
@@ -514,6 +530,22 @@ export default function ProjectWbsTree({
             >
               <Plus size={12} />
               添加根节点
+            </button>
+          )}
+          {view === 'gantt' && (
+            <button
+              type="button"
+              onClick={() => void handleExportPlan()}
+              disabled={exportingPlan}
+              className="flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-[10px] font-medium text-emerald-700 shadow-sm transition-colors hover:bg-emerald-100 disabled:opacity-50"
+              title="导出项目进度执行计划（Word）"
+            >
+              {exportingPlan ? (
+                <Loader2 size={12} className="animate-spin" />
+              ) : (
+                <span aria-hidden="true">📥</span>
+              )}
+              {exportingPlan ? '生成中...' : '导出执行计划'}
             </button>
           )}
           <button
