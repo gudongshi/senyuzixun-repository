@@ -1615,12 +1615,12 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
     }
   };
 
-  /** v20.8.1：底部跑马灯风险预警下钻 */
+  /** v20.8.1：底部跑马灯风险预警下钻；v20.8.2 增加无 entity 字段时的兜底响应 */
   const handleTickerEntityClick = async (item: TickerItem) => {
-    if (!item.entityType || item.entityId == null) return;
+    const { entityType, entityId } = item;
 
-    if (item.entityType === 'project') {
-      const cached = projects.find(p => p.id === item.entityId);
+    if (entityType === 'project' && entityId != null) {
+      const cached = projects.find(p => p.id === entityId);
       if (cached) {
         setSelectedProject(cached);
         setProjectDrawerOpen(true);
@@ -1628,7 +1628,7 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
       }
 
       try {
-        const resp = await fetch(`/api/projects/${item.entityId}`);
+        const resp = await fetch(`/api/projects/${entityId}`);
         const result = await resp.json();
         if (result.success && result.data) {
           setSelectedProject(result.data);
@@ -1642,18 +1642,35 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
       return;
     }
 
-    try {
-      const resp = await fetch(`/api/tasks/${item.entityId}`);
-      const result = await resp.json();
-      if (result.success && result.data) {
-        setSelectedTaskForDrawer(result.data);
-        setTaskDrawerOpen(true);
-      } else {
-        toast.error(result.error || '任务详情加载失败');
+    if (entityType === 'task' && entityId != null) {
+      try {
+        const resp = await fetch(`/api/tasks/${entityId}`);
+        const result = await resp.json();
+        if (result.success && result.data) {
+          setSelectedTaskForDrawer(result.data);
+          setTaskDrawerOpen(true);
+        } else {
+          toast.error(result.error || '任务详情加载失败');
+        }
+      } catch {
+        toast.error('任务详情加载失败，请稍后重试');
       }
-    } catch {
-      toast.error('任务详情加载失败，请稍后重试');
+      return;
     }
+
+    // 兜底：后端尚未部署 entityType 或命中 Mock 预警时，按项目名匹配；
+    // 仍无法匹配也要给出 toast 反馈，避免“点击无反应”。
+    const matchedProject = projects.find(
+      (project) => project.projectName && item.text.includes(project.projectName)
+    );
+    if (matchedProject) {
+      setSelectedProject(matchedProject);
+      setProjectDrawerOpen(true);
+      toast.info(`已定位到关联项目：${matchedProject.projectName}`);
+      return;
+    }
+
+    toast.info(`${item.label || '实时风险预警'}：${item.text}`);
   };
 
   const handleTaskListTaskClick = (task: any) => {
@@ -2840,7 +2857,7 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
           </div>
         </>
       )}
-    <div className="text-[10px] text-slate-600 text-center py-2">森宇集团 · 项目指挥大屏 · System v20.8.1</div>
+    <div className="text-[10px] text-slate-600 text-center py-2">森宇集团 · 项目指挥大屏 · System v20.8.2</div>
     </div>
   );
 }

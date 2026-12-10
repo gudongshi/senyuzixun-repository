@@ -67,11 +67,8 @@ function TickerEntry({
   const meta = TYPE_META[item.type];
   const Icon = meta.icon;
   const isHighRisk = item.type === 'risk' && item.level === 'high';
-  const clickable =
-    item.type === 'risk' &&
-    !!item.entityType &&
-    item.entityId != null &&
-    !!onEntityClick;
+  // v20.8.2：所有风险预警均可点击；无 entity 关联时由上层兜底响应
+  const clickable = item.type === 'risk' && !!onEntityClick;
 
   const content = (
     <>
@@ -94,10 +91,12 @@ function TickerEntry({
       <button
         type="button"
         onClick={() => onEntityClick?.(item)}
+        data-ticker-risk={item.id}
         data-entity-type={item.entityType}
         data-entity-id={item.entityId}
-        title="点击查看关联详情"
-        className="flex shrink-0 items-center gap-2 whitespace-nowrap px-5 text-left transition-colors hover:bg-red-500/10 focus-visible:bg-red-500/10 focus-visible:outline-none"
+        aria-label={`查看风险详情：${item.text}`}
+        title="点击查看风险详情"
+        className="relative z-10 flex shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap px-5 text-left transition-colors hover:bg-red-500/10 focus-visible:bg-red-500/10 focus-visible:outline-none"
       >
         {content}
       </button>

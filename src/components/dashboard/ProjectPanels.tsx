@@ -77,7 +77,10 @@ export function ProjectTablePanel({
   const tableRows = autoScroll ? [...projects, ...projects] : projects;
 
   return (
-    <section className="flex h-full w-full min-w-0 max-w-full flex-col overflow-hidden rounded-2xl border border-cyan-500/15 bg-slate-900/35 p-2.5 backdrop-blur-sm">
+    <section
+      data-testid="dashboard-project-table"
+      className="flex h-full w-full min-w-0 max-w-full flex-col overflow-hidden rounded-2xl border border-cyan-500/15 bg-slate-900/35 p-2.5 backdrop-blur-sm"
+    >
       <div className="mb-1.5 flex shrink-0 items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
           <span className="h-3.5 w-1 shrink-0 rounded-sm bg-gradient-to-b from-blue-600 to-cyan-300 shadow-[0_0_8px_rgba(0,242,255,0.6)]" />
@@ -315,7 +318,10 @@ export function ContractPanoramaPanel() {
   }, []);
 
   return (
-    <section className="flex h-full w-full min-w-0 max-w-full flex-col overflow-hidden rounded-2xl border border-cyan-500/15 bg-slate-900/35 p-2.5 backdrop-blur-sm">
+    <section
+      data-testid="dashboard-contract-panorama"
+      className="flex h-full w-full min-w-0 max-w-full flex-col overflow-hidden rounded-2xl border border-cyan-500/15 bg-slate-900/35 p-2.5 backdrop-blur-sm"
+    >
       <div className="mb-1.5 flex shrink-0 items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
           <span className="h-3.5 w-1 shrink-0 rounded-sm bg-gradient-to-b from-violet-500 to-cyan-300 shadow-[0_0_8px_rgba(167,139,250,0.6)]" />
@@ -405,7 +411,10 @@ export function ProjectFundsPanel({
   analysisWarningProjectCount,
 }: ProjectFundsPanelProps) {
   return (
-    <section className="flex h-full w-full min-w-0 max-w-full flex-col overflow-hidden rounded-2xl border border-emerald-500/20 bg-gradient-to-br from-emerald-900/20 via-slate-900/45 to-slate-950/20 p-3">
+    <section
+      data-testid="dashboard-project-funds"
+      className="flex h-full w-full min-w-0 max-w-full flex-col overflow-hidden rounded-2xl border border-emerald-500/20 bg-gradient-to-br from-emerald-900/20 via-slate-900/45 to-slate-950/20 p-3"
+    >
       <div className="flex shrink-0 items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
           <span className="h-3.5 w-1 shrink-0 rounded-sm bg-gradient-to-b from-emerald-400 to-cyan-300 shadow-[0_0_8px_rgba(52,211,153,0.6)]" />
@@ -538,7 +547,10 @@ export function ProjectHealthPanel({
     .slice(0, 4);
 
   return (
-    <section className="flex h-full w-full min-w-0 max-w-full flex-col overflow-hidden rounded-2xl border border-cyan-500/15 bg-slate-900/35 p-3 backdrop-blur-sm">
+    <section
+      data-testid="dashboard-project-health"
+      className="flex h-full w-full min-w-0 max-w-full flex-col overflow-hidden rounded-2xl border border-cyan-500/15 bg-slate-900/35 p-3 backdrop-blur-sm"
+    >
       <div className="mb-2 flex shrink-0 items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
           <span className="h-3.5 w-1 shrink-0 rounded-sm bg-gradient-to-b from-cyan-400 to-blue-600 shadow-[0_0_8px_rgba(0,242,255,0.6)]" />

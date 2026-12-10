@@ -652,6 +652,41 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByText('暂无项目数据')).toHaveCount(0);
     await expect(projectPanel.locator('tbody')).toHaveClass(/auto-scroll-rows/);
 
+    // v20.8.2 回归：lg 三栏必须撑满 main，左右栏底部面板不得被 overflow-hidden 裁切
+    const mainRect = await page.locator('main').first().boundingBox();
+    const mapPanelBox = await page.getByTestId('dashboard-center-map').boundingBox();
+    const leftTopBox = await page.getByTestId('dashboard-project-table').boundingBox();
+    const leftBottomBox = await page.getByTestId('dashboard-contract-panorama').boundingBox();
+    const rightTopBox = await page.getByTestId('dashboard-project-funds').boundingBox();
+    const rightBottomBox = await page.getByTestId('dashboard-project-health').boundingBox();
+
+    expect(mainRect).not.toBeNull();
+    for (const box of [
+      mapPanelBox,
+      leftTopBox,
+      leftBottomBox,
+      rightTopBox,
+      rightBottomBox,
+    ]) {
+      expect(box).not.toBeNull();
+      if (!box || !mainRect) continue;
+      expect(box.y).toBeGreaterThanOrEqual(mainRect.y - 1);
+      expect(box.y + box.height).toBeLessThanOrEqual(
+        mainRect.y + mainRect.height + 1
+      );
+      expect(box.height).toBeGreaterThan(120);
+    }
+
+    if (mainRect && mapPanelBox && leftTopBox && rightTopBox) {
+      // 20% / 60% / 20%
+      const totalWidth = leftTopBox.width + mapPanelBox.width + rightTopBox.width;
+      expect(leftTopBox.width / totalWidth).toBeGreaterThan(0.18);
+      expect(leftTopBox.width / totalWidth).toBeLessThan(0.22);
+      expect(mapPanelBox.width / totalWidth).toBeGreaterThan(0.58);
+      expect(mapPanelBox.width / totalWidth).toBeLessThan(0.62);
+      expect(mapPanelBox.height).toBeGreaterThan(mainRect.height * 0.88);
+    }
+
     await page.waitForTimeout(800);
     await page.screenshot({ path: 'test-results/smoke-dashboard-bento.png' });
 
@@ -720,6 +755,23 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     ).toHaveCount(0);
     await expect(page.getByRole('button', { name: '项目总览' })).toBeVisible();
     await expect(page.getByText('森宇快讯')).toBeVisible();
+
+    // Kiosk 下同样必须完整显示左右栏底部面板
+    const kioskMainRect = await page.locator('main').first().boundingBox();
+    const kioskContractBox = await page
+      .getByTestId('dashboard-contract-panorama')
+      .boundingBox();
+    const kioskHealthBox = await page
+      .getByTestId('dashboard-project-health')
+      .boundingBox();
+    expect(kioskMainRect).not.toBeNull();
+    for (const box of [kioskContractBox, kioskHealthBox]) {
+      expect(box).not.toBeNull();
+      if (!box || !kioskMainRect) continue;
+      expect(box.y + box.height).toBeLessThanOrEqual(
+        kioskMainRect.y + kioskMainRect.height + 1
+      );
+    }
 
     await page.waitForTimeout(800);
     await page.screenshot({ path: 'test-results/smoke-dashboard-kiosk.png' });
@@ -844,6 +896,14 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
           success: true,
           data: [
             {
+              id: 'risk-mock-click',
+              type: 'risk',
+              label: '实时风险预警',
+              text: '无关联兜底风险提示',
+              time: '10:00',
+              level: 'medium',
+            },
+            {
               id: 'risk-task-77',
               type: 'risk',
               label: '实时风险预警',
@@ -912,6 +972,12 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(projectDrawer.getByText('合同编号: HT-DRILL-42')).toHaveCount(0, {
       timeout: 5000,
     });
+
+    // 2.1) 后端未返回 entityType 的 Mock 风险预警：兜底 toast，避免点击无反应
+    await page.locator('[data-ticker-risk="risk-mock-click"]').first().click();
+    await expect(
+      page.getByText('实时风险预警：无关联兜底风险提示')
+    ).toBeVisible({ timeout: 10000 });
 
     // 3) 点击左侧「项目总表」任意一行 → 打开该项目详情
     const projectRow = page.locator('tr[data-project-id="42"]').first();
@@ -1131,8 +1197,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     const homeNav = page.getByRole('button', { name: '工作台首页' });
     await expect(homeNav).toHaveCSS('background-color', 'rgb(239, 246, 255)'); // blue-50
 
-    // v20.8.1 版本号
-    await expect(page.getByText('System v20.8.1')).toBeVisible();
+    // v20.8.2 版本号
+    await expect(page.getByText('System v20.8.2')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();

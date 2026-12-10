@@ -159,13 +159,17 @@ export default function DashboardCommandLayout({
   return (
     <div className="relative z-[1] flex min-h-0 flex-1 flex-col">
       <main className="min-h-0 w-full max-w-full flex-1 overflow-y-auto overflow-x-hidden p-2 md:p-3 lg:overflow-hidden">
-        {/* 严格 20% / 60% / 20%；< lg 时单列上下堆叠 */}
-        <div className="grid min-h-0 w-full min-w-0 grid-cols-1 gap-2.5 lg:h-full lg:grid-cols-10 lg:gap-3">
-          <aside className="order-2 h-[540px] w-full min-w-0 max-w-full lg:order-1 lg:col-span-2 lg:h-auto">
+        {/*
+          大屏（lg+）：严格 20% / 60% / 20%，单行 1fr 栅格撑满 main 剩余高度。
+          窄屏（<lg）：单列上下堆叠，使用固定高度便于触屏滚动。
+          ⚠️ lg 下必须显式 h-full + grid-rows-1，避免栅格项被内容撑高后被 overflow-hidden 裁切。
+        */}
+        <div className="grid min-h-0 w-full min-w-0 grid-cols-1 gap-2.5 lg:h-full lg:grid-cols-10 lg:grid-rows-1 lg:gap-3">
+          <aside className="order-2 h-[540px] w-full min-w-0 max-w-full lg:order-1 lg:col-span-2 lg:h-full lg:min-h-0">
             {leftPanel}
           </aside>
 
-          <section className="order-1 h-[480px] w-full min-w-0 max-w-full lg:order-2 lg:col-span-6 lg:h-auto">
+          <section className="order-1 h-[480px] w-full min-w-0 max-w-full lg:order-2 lg:col-span-6 lg:h-full lg:min-h-0">
             {mode === 'project' ? (
               <CenterMapChart />
             ) : (
@@ -178,7 +182,7 @@ export default function DashboardCommandLayout({
             )}
           </section>
 
-          <aside className="order-3 h-[480px] w-full min-w-0 max-w-full lg:col-span-2 lg:h-auto">
+          <aside className="order-3 h-[480px] w-full min-w-0 max-w-full lg:col-span-2 lg:h-full lg:min-h-0">
             {rightPanel}
           </aside>
         </div>
