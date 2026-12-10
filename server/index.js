@@ -1994,6 +1994,22 @@ app.use(express.json({ limit: '50mb' })); // v16.7: 放宽至 50MB 支持 Base64
 const { createWbsRouter } = require('./wbs');
 app.use('/api', createWbsRouter({ supabase, supabaseAdmin, authMiddleware }));
 
+// ============================================================
+// AI 项目智能诊断（v20.10.0）
+//   POST /api/ai/diagnose-project  { projectId }
+//   复用现有 callAIText（DashScope / qwen-plus）配置
+// ============================================================
+const { createAiDiagnoseRouter } = require('./aiDiagnose');
+app.use(
+  '/api',
+  createAiDiagnoseRouter({
+    supabase,
+    supabaseAdmin,
+    authMiddleware,
+    callAIText,
+  }),
+);
+
 // 手动触发风险分析
 app.post('/api/risk-analysis', async (req, res) => {
   const { taskId } = req.body;

@@ -6,6 +6,8 @@ import { rateLimitedAI } from '../utils/rateLimiter';
 import { supabase } from '../lib/supabase';
 import DashboardHeader, { type DashboardCenterMode } from '../components/dashboard/DashboardHeader';
 import DashboardCommandLayout from '../components/dashboard/DashboardCommandLayout';
+import MobileDashboard from '../components/dashboard/MobileDashboard';
+import { useMediaQuery } from '../hooks/useMediaQuery';
 import type { TickerItem } from '../mock/tickerData';
 import { toast } from 'sonner';
 
@@ -686,6 +688,8 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
   ]);
 
   // ---- 面板状态 ----
+  /** v20.9.0：< 768px 渲染移动端总裁极简看板，>= 768px 保留 PC 大屏 */
+  const isMobileDashboard = useMediaQuery('(max-width: 767px)');
   /** 沉浸式全屏模式：隐藏 Header，大屏数据撑满整个屏幕（电视投屏） */
   const [isKioskMode, setIsKioskMode] = useState(false);
   const [centerMode, setCenterMode] = useState<DashboardCenterMode>('project');
@@ -1990,27 +1994,39 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
         onLogout={handleLogout}
       />
 
-      <DashboardCommandLayout
-        mode={centerMode}
-        kpis={kpis}
-        ceoMetrics={ceoMetrics}
-        projects={projects}
-        projectsLoading={projectsLoading}
-        projectsError={projectsError}
-        projectPagination={projectPagination}
-        analysisWarnings={analysisWarnings}
-        analysisWarningProjectCount={analysisWarningProjectCount}
-        riskAlerts={riskAlerts}
-        overallRisk={overallRisk}
-        onProjectClick={(project) => handleViewProjectDetail(project as Project)}
-        onRefreshProjects={handleRefreshProjects}
-        onProjectPageChange={handleProjectPageChange}
-        onAlertClick={handleAlertClick}
-        onRiskClick={handleRiskClick}
-        onOpenMeeting={handleOpenMeetingModal}
-        onTaskClick={handleTaskListTaskClick}
-        onTickerEntityClick={handleTickerEntityClick}
-      />
+      {isMobileDashboard ? (
+        /* v20.9.0：移动端总裁极简看板（无地图 / 雷达 / 跑马灯） */
+        <MobileDashboard
+          monthlyNewTasks={monthlyNewTasks}
+          ongoingProjects={Number(kpis.find((kpi) => kpi.key === 'ongoing')?.value) || 0}
+          ceoMetrics={ceoMetrics}
+          workloadData={workloadData}
+          riskAlerts={riskAlerts}
+          onRiskClick={handleAlertClick}
+        />
+      ) : (
+        <DashboardCommandLayout
+          mode={centerMode}
+          kpis={kpis}
+          ceoMetrics={ceoMetrics}
+          projects={projects}
+          projectsLoading={projectsLoading}
+          projectsError={projectsError}
+          projectPagination={projectPagination}
+          analysisWarnings={analysisWarnings}
+          analysisWarningProjectCount={analysisWarningProjectCount}
+          riskAlerts={riskAlerts}
+          overallRisk={overallRisk}
+          onProjectClick={(project) => handleViewProjectDetail(project as Project)}
+          onRefreshProjects={handleRefreshProjects}
+          onProjectPageChange={handleProjectPageChange}
+          onAlertClick={handleAlertClick}
+          onRiskClick={handleRiskClick}
+          onOpenMeeting={handleOpenMeetingModal}
+          onTaskClick={handleTaskListTaskClick}
+          onTickerEntityClick={handleTickerEntityClick}
+        />
+      )}
 
       {/* ============================================================ */}
       {/* AI Diagnostic Panel Overlay */}
@@ -2857,7 +2873,7 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
           </div>
         </>
       )}
-    <div className="text-[10px] text-slate-600 text-center py-2">森宇集团 · 项目指挥大屏 · System v20.8.2</div>
+    <div className="text-[10px] text-slate-600 text-center py-2">森宇集团 · 项目指挥大屏 · System v20.10.0</div>
     </div>
   );
 }

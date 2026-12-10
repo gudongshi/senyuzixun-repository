@@ -1678,6 +1678,10 @@ function ProjectDetailDrawer({
   const [biddingInfo, setBiddingInfo] = useState<any>(null);
   const [biddingLoading, setBiddingLoading] = useState(false);
   const [exportingReport, setExportingReport] = useState(false);
+  // v20.10.0：AI 项目智能诊断
+  const [diagnosisLoading, setDiagnosisLoading] = useState(false);
+  const [diagnosisReport, setDiagnosisReport] = useState('');
+  const [diagnosisGeneratedAt, setDiagnosisGeneratedAt] = useState<string | null>(null);
   const activeProjectIdRef = useRef<number | null>(null);
   const aiAbortRef = useRef<AbortController | null>(null);
 
@@ -1699,6 +1703,9 @@ function ProjectDetailDrawer({
     setAiAnalysis(null);
     setTriggeringAI(false);
     setExportingReport(false);
+    setDiagnosisLoading(false);
+    setDiagnosisReport('');
+    setDiagnosisGeneratedAt(null);
 
     const loadDetail = async () => {
       setLoading(true);
@@ -1709,8 +1716,32 @@ function ProjectDetailDrawer({
 
         if (result.success) {
           setDetail(result.data);
-          if (result.data?.aiAnalysisResult) {
-            setAiAnalysis(result.data.aiAnalysisResult);
+
+          const snapshot = result.data?.aiAnalysisResult;
+          const parsedSnapshot =
+            typeof snapshot === 'string'
+              ? (() => {
+                  try {
+                    return JSON.parse(snapshot);
+                  } catch {
+                    return null;
+                  }
+                })()
+              : snapshot;
+
+          if (parsedSnapshot) {
+            setAiAnalysis(parsedSnapshot);
+
+            // v20.10.0：回填历史 AI 诊断简报
+            const savedDiagnosis = parsedSnapshot.executiveDiagnosis;
+            if (savedDiagnosis?.report) {
+              setDiagnosisReport(String(savedDiagnosis.report));
+              setDiagnosisGeneratedAt(
+                savedDiagnosis.generatedAt
+                  ? String(savedDiagnosis.generatedAt)
+                  : null,
+              );
+            }
           }
         }
       } catch (err) {
@@ -1828,6 +1859,40 @@ function ProjectDetailDrawer({
     }
   };
 
+  // v20.10.0：一键生成 AI 项目诊断简报
+  const handleGenerateDiagnosis = async () => {
+    if (!project || diagnosisLoading) return;
+
+    setDiagnosisLoading(true);
+    try {
+      const resp = await rateLimitedAI(() =>
+        fetch('/api/ai/diagnose-project', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ projectId: project.id }),
+        }),
+      );
+      const result = await resp.json();
+
+      if (!resp.ok || !result.success) {
+        throw new Error(result.error || 'AI 诊断失败');
+      }
+
+      const report = String(result.data?.report || '').trim();
+      if (!report) throw new Error('AI 未返回有效诊断内容');
+
+      setDiagnosisReport(report);
+      setDiagnosisGeneratedAt(
+        result.data?.generatedAt ? String(result.data.generatedAt) : new Date().toISOString(),
+      );
+      toast.success('AI 诊断简报已生成');
+    } catch (err: any) {
+      toast.error(err?.message || 'AI 诊断失败，请稍后重试');
+    } finally {
+      setDiagnosisLoading(false);
+    }
+  };
+
   if (!open || !project) return null;
 
   const tabs = [
@@ -1912,6 +1977,72 @@ function ProjectDetailDrawer({
                     </span>
                   </div>
                 )}
+
+                {/* v20.10.0：AI 项目智能诊断 */}
+                <div
+                  data-testid="ai-diagnosis-block"
+                  className="mb-4 overflow-hidden rounded-2xl border border-cyan-500/30 bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 p-4 shadow-lg shadow-slate-900/10"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-500 to-blue-700 shadow-md">
+                        <Bot className="size-5 text-white" />
+                      </div>
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-bold text-white">AI 项目智能诊断</h3>
+                        <p className="text-[11px] text-slate-400">
+                          高管简报 · 健康度 / 风险 / 建议
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleGenerateDiagnosis()}
+                      disabled={diagnosisLoading}
+                      className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-lg shadow-blue-900/30 transition-all hover:from-cyan-400 hover:to-blue-500 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {diagnosisLoading ? (
+                        <Loader2 size={14} className="animate-spin" />
+                      ) : (
+                        <span aria-hidden="true">🤖</span>
+                      )}
+                      {diagnosisLoading
+                        ? 'AI 正在阅卷分析中...'
+                        : diagnosisReport
+                          ? '重新生成简报'
+                          : '一键生成 AI 诊断简报'}
+                    </button>
+                  </div>
+
+                  {diagnosisReport ? (
+                    <div className="mt-3 rounded-xl border border-cyan-500/20 bg-slate-950/70 p-4">
+                      <div className="mb-2 flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-cyan-300">
+                          AI 高管诊断简报
+                        </span>
+                        {diagnosisGeneratedAt && (
+                          <span className="text-[10px] text-slate-500">
+                            {new Date(diagnosisGeneratedAt).toLocaleString('zh-CN')}
+                          </span>
+                        )}
+                      </div>
+                      <p
+                        data-testid="ai-diagnosis-report"
+                        className="whitespace-pre-wrap text-sm leading-7 text-slate-200"
+                      >
+                        {diagnosisReport}
+                      </p>
+                      <p className="mt-2 text-[10px] text-slate-500">
+                        AI 生成内容，关键决策请人工复核。
+                      </p>
+                    </div>
+                  ) : (
+                    <p className="mt-3 text-[11px] text-slate-400">
+                      点击上方按钮，AI 将结合项目基本信息、WBS 进度与最近周报生成高管诊断简报。
+                    </p>
+                  )}
+                </div>
+
                 <div className="space-y-1 bg-white border border-slate-200 rounded-xl p-5">
                 <div className={fieldClass}>
                   <span className={fieldLabelClass}>项目名称</span>

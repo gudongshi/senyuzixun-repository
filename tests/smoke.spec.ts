@@ -607,6 +607,9 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     ).toBeVisible({ timeout: 20000 });
     await page.getByRole('button', { name: '全屏展示' }).waitFor({ state: 'visible', timeout: 15000 });
 
+    // v20.9.0：PC 端不渲染移动端极简看板
+    await expect(page.getByTestId('mobile-dashboard')).toHaveCount(0);
+
     // 公共大屏：在职人数只读展示，不存在任何调整入口
     await expect(page.getByText(/在职人数[：:]\s*\d+\s*人/)).toBeVisible();
     await expect(page.getByText('调整在职人数')).toHaveCount(0);
@@ -994,7 +997,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     console.log('✅ 冒烟测试通过：跑马灯风险下钻 + 项目总表行点击正常');
   });
 
-  test('指挥大屏 → 移动端 390px 单列堆叠且无横向滚动', async ({ page }) => {
+  test('指挥大屏 → 移动端 390px 总裁极简看板 + 无横向滚动', async ({ page }) => {
     await page.context().addCookies([
       { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
     ]);
@@ -1051,35 +1054,151 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
       })
     );
 
+    await page.route('**/api/stats/monthly-new-tasks', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: 42 }),
+      })
+    );
+
+    await page.route('**/api/stats/workload', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: {
+            loadRate: 78,
+            projectCount: 26,
+            taskCount: 156,
+            businessPersonnel: 20,
+          },
+        }),
+      })
+    );
+
+    await page.route('**/api/stats/projects-overview', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: {
+            inProgress: 24,
+            total: 22,
+            overdueProjects: 4,
+            healthyProjects: 18,
+            weightedProgress: 66.6,
+            totalContractAmount: 12000000,
+            analyzedProjectCount: 0,
+            analysisWarnings: [],
+            analysisWarningProjectCount: 0,
+          },
+        }),
+      })
+    );
+
+    await page.route('**/api/stats/overview', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: {
+            kpi: {
+              contractAmount: 12000000,
+              targetCost: 0,
+              receivedAmount: 0,
+              paymentRate: 0,
+            },
+          },
+        }),
+      })
+    );
+
+    await page.route('**/api/overall-risk', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: {
+            score: 23,
+            level: '低风险',
+            totalTasks: 156,
+            highRiskCount: 5,
+            totalProjects: 22,
+            highRiskProjects: 3,
+            lastUpdated: '2026-12-10T00:00:00Z',
+          },
+        }),
+      })
+    );
+
+    await page.route('**/api/risk-alerts', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [
+            {
+              type: 'project',
+              id: 51,
+              name: '移动端测试项目',
+              issue: '回款率低于 50%，请重点关注。',
+              level: 'high',
+            },
+            {
+              type: 'task',
+              id: 88,
+              name: '移动端高风险任务',
+              issue: '进度滞后 18%，责任人需反馈纠偏计划。',
+              level: 'high',
+            },
+            {
+              type: 'project',
+              id: 52,
+              name: '合同续签风险项目',
+              issue: '合同即将到期，尚未启动续签。',
+              level: 'high',
+            },
+            {
+              type: 'task',
+              id: 89,
+              name: '普通关注任务',
+              issue: '该条为中等风险，不应出现在移动端核心风险。',
+              level: 'medium',
+            },
+          ],
+        }),
+      })
+    );
+
     await page.goto('http://localhost:5173/', { waitUntil: 'domcontentloaded' });
-    await expect(page.getByText('项目总表')).toBeVisible({ timeout: 20000 });
 
-    // 三块面板单列堆叠：地图 → 左侧面板 → 右侧面板
-    const mapBox = await page
-      .locator('section')
-      .filter({ hasText: '天津项目作战地图' })
-      .first()
-      .boundingBox();
-    const leftBox = await page
-      .locator('section')
-      .filter({ hasText: '项目总表' })
-      .first()
-      .boundingBox();
-    const rightBox = await page
-      .locator('section')
-      .filter({ hasText: 'CEO 驾驶舱' })
-      .first()
-      .boundingBox();
+    const mobileDashboard = page.getByTestId('mobile-dashboard');
+    await expect(mobileDashboard).toBeVisible({ timeout: 20000 });
 
-    expect(mapBox).not.toBeNull();
-    expect(leftBox).not.toBeNull();
-    expect(rightBox).not.toBeNull();
-    if (mapBox && leftBox && rightBox) {
-      expect(Math.abs(leftBox.x - mapBox.x)).toBeLessThanOrEqual(1);
-      expect(Math.abs(rightBox.x - mapBox.x)).toBeLessThanOrEqual(1);
-      expect(leftBox.y).toBeGreaterThan(mapBox.y + 100);
-      expect(rightBox.y).toBeGreaterThan(leftBox.y + 100);
-    }
+    // 顶部两个核心指标（Mock 接口固定为 42 / 24）
+    await expect(page.getByTestId('mobile-new-tasks-value')).toHaveText('42');
+    await expect(page.getByTestId('mobile-ongoing-value')).toHaveText('24');
+
+    // 中部两个大环图
+    await expect(page.getByText('整体项目健康度')).toBeVisible();
+    await expect(page.getByTestId('mobile-health-ring')).toBeVisible();
+    await expect(page.getByText('人员负荷率')).toBeVisible();
+    await expect(page.getByTestId('mobile-load-ring')).toBeVisible();
+
+    // 底部只显示最新 3 条红色预警（Mock 给了 4 条，其中 1 条非高风险被过滤）
+    await expect(page.getByText('核心风险')).toBeVisible();
+    await expect(page.getByTestId('mobile-risk-item')).toHaveCount(3);
+
+    // 移动端极简看板不渲染地图 / 项目总表 / 跑马灯
+    await expect(page.getByText('项目总表')).toHaveCount(0);
+    await expect(page.getByText('天津项目作战地图')).toHaveCount(0);
+    await expect(page.getByText('森宇快讯')).toHaveCount(0);
 
     const overflow = await page.evaluate(() => {
       const main = document.querySelector('main');
@@ -1096,7 +1215,13 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     expect(overflow.mainScrollWidth).toBeLessThanOrEqual(overflow.mainClientWidth + 1);
 
     await page.screenshot({ path: 'test-results/smoke-dashboard-mobile.png' });
-    console.log('✅ 冒烟测试通过：大屏移动端单列堆叠且无横向滚动');
+
+    // 滚动到核心风险区，确认底部列表同样正常展示
+    await page.getByTestId('mobile-risk-card').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: 'test-results/smoke-dashboard-mobile-risks.png' });
+
+    console.log('✅ 冒烟测试通过：移动端总裁极简看板渲染正常且无横向滚动');
   });
 
   test('员工工作台 → 移动端 390px 卡片单列且无横向滚动', async ({ page }) => {
@@ -1197,8 +1322,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     const homeNav = page.getByRole('button', { name: '工作台首页' });
     await expect(homeNav).toHaveCSS('background-color', 'rgb(239, 246, 255)'); // blue-50
 
-    // v20.8.2 版本号
-    await expect(page.getByText('System v20.8.2')).toBeVisible();
+    // v20.10.0 版本号
+    await expect(page.getByText('System v20.10.0')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
@@ -1315,6 +1440,25 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
       })
     );
 
+    // v20.10.0：AI 项目智能诊断（延迟 500ms 便于断言 Loading 状态）
+    await page.route('**/api/ai/diagnose-project', async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: {
+            projectId: 1,
+            report:
+              '【项目健康度评级】整体稳健\n【核心风险点】方案设计进度偏慢，WBS 与周报进度存在偏差。\n【下一步执行建议】聚焦关键路径，本周内明确纠偏责任人与完成时限。',
+            generatedAt: '2026-12-10T12:00:00.000Z',
+            persisted: true,
+          },
+        }),
+      });
+    });
+
     await page.route('**/api/projects/1/wbs', (route) =>
       route.fulfill({
         status: 200,
@@ -1392,6 +1536,23 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(
       page.getByText(/该项目已启用 WBS 进度汇总/)
     ).toBeVisible({ timeout: 10000 });
+
+    // 1.1) AI 项目智能诊断：Loading → 深色简报结果
+    const diagnoseButton = detailDrawer.getByRole('button', {
+      name: /一键生成 AI 诊断简报/,
+    });
+    await expect(diagnoseButton).toBeVisible({ timeout: 10000 });
+    await diagnoseButton.click();
+    await expect(page.getByText('AI 正在阅卷分析中...')).toBeVisible({
+      timeout: 5000,
+    });
+
+    const diagnosisReport = page.getByTestId('ai-diagnosis-report');
+    await expect(diagnosisReport).toBeVisible({ timeout: 10000 });
+    await expect(diagnosisReport).toContainText('【项目健康度评级】');
+    await expect(diagnosisReport).toContainText('【核心风险点】');
+    await expect(diagnosisReport).toContainText('【下一步执行建议】');
+    await page.screenshot({ path: 'test-results/smoke-ai-diagnosis.png' });
 
     await detailDrawer.getByRole('button', { name: 'WBS 拆解' }).click();
     await expect(page.getByText('WBS 测试根节点')).toBeVisible({ timeout: 10000 });
