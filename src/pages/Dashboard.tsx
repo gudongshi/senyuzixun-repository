@@ -717,6 +717,7 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
     projectCount: number;
     taskCount: number;
     businessPersonnel: number;
+    members?: Array<{ name: string; taskCount: number; loadRate: number }>;
   } | null>(null);
 
   // ---- 会议管理（连线现场）状态 ----
@@ -1310,6 +1311,7 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
             projectCount: d.projectCount,
             taskCount: d.taskCount,
             businessPersonnel: d.businessPersonnel,
+            members: Array.isArray(d.members) ? d.members : [],
           });
           setKpis(prev => prev.map(kpi => {
             if (kpi.key === 'load') {
@@ -2002,7 +2004,10 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
           ceoMetrics={ceoMetrics}
           workloadData={workloadData}
           riskAlerts={riskAlerts}
+          projects={projects}
+          overallRisk={overallRisk}
           onRiskClick={handleAlertClick}
+          onProjectClick={(project) => handleViewProjectDetail(project as Project)}
         />
       ) : (
         <DashboardCommandLayout
@@ -2873,7 +2878,7 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
           </div>
         </>
       )}
-    <div className="text-[10px] text-slate-600 text-center py-2">森宇集团 · 项目指挥大屏 · System v20.10.0</div>
+    <div className="text-[10px] text-slate-600 text-center py-2">森宇集团 · 项目指挥大屏 · System v20.10.1</div>
     </div>
   );
 }

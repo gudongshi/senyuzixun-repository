@@ -1016,9 +1016,38 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
               projectStatus: '进行中',
               projectLeader: '张三',
               currentProgress: 45,
+              contractAmount: 5000000,
+              ai_analysis_result: { riskLevel: '高风险' },
+            },
+            {
+              id: 52,
+              projectName: '最大合同项目',
+              projectStatus: '进行中',
+              projectLeader: '李四',
+              currentProgress: 80,
+              contractAmount: 90000000,
+              ai_analysis_result: null,
+            },
+            {
+              id: 53,
+              projectName: '次大合同项目',
+              projectStatus: '进行中',
+              projectLeader: '王五',
+              currentProgress: 30,
+              contractAmount: 60000000,
+              ai_analysis_result: null,
+            },
+            {
+              id: 54,
+              projectName: '低合同风险项目',
+              projectStatus: '进行中',
+              projectLeader: '赵六',
+              currentProgress: 10,
+              contractAmount: 1000000,
+              ai_analysis_result: { riskLevel: '中风险' },
             },
           ],
-          pagination: { page: 1, limit: 20, total: 1, totalPages: 1 },
+          pagination: { page: 1, limit: 20, total: 4, totalPages: 1 },
         }),
       })
     );
@@ -1073,6 +1102,12 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
             projectCount: 26,
             taskCount: 156,
             businessPersonnel: 20,
+            members: [
+              { name: '张伟', taskCount: 13, loadRate: 130 },
+              { name: '王强', taskCount: 10, loadRate: 100 },
+              { name: '李娜', taskCount: 9, loadRate: 90 },
+              { name: '赵敏', taskCount: 4, loadRate: 40 },
+            ],
           },
         }),
       })
@@ -1091,7 +1126,9 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
             healthyProjects: 18,
             weightedProgress: 66.6,
             totalContractAmount: 12000000,
-            analyzedProjectCount: 0,
+            analyzedProjectCount: 1,
+            grossProfitRate: 25,
+            grossProfitAmount: 3000000,
             analysisWarnings: [],
             analysisWarningProjectCount: 0,
           },
@@ -1109,8 +1146,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
             kpi: {
               contractAmount: 12000000,
               targetCost: 0,
-              receivedAmount: 0,
-              paymentRate: 0,
+              receivedAmount: 4800000,
+              paymentRate: 40,
             },
           },
         }),
@@ -1185,11 +1222,38 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByTestId('mobile-new-tasks-value')).toHaveText('42');
     await expect(page.getByTestId('mobile-ongoing-value')).toHaveText('24');
 
+    // 经营大盘：三列核心财务数据
+    const businessOverview = page.getByTestId('mobile-business-overview');
+    await expect(businessOverview).toBeVisible();
+    await expect(businessOverview.getByText('合同总额（万元）')).toBeVisible();
+    await expect(businessOverview.getByText('已回款（万元）')).toBeVisible();
+    await expect(businessOverview.getByText('预估利润率（%）')).toBeVisible();
+    await expect(businessOverview.getByText('1,200')).toBeVisible();
+    await expect(businessOverview.getByText('480')).toBeVisible();
+    await expect(businessOverview.getByText('25%')).toBeVisible();
+
+    // 重点关注项目 Top 3：高风险优先，其次合同额
+    const focusProjects = page.getByTestId('mobile-focus-project');
+    await expect(focusProjects).toHaveCount(3);
+    await expect(focusProjects.nth(0)).toContainText('移动端测试项目');
+    await expect(focusProjects.nth(0)).toContainText('张三');
+    await expect(focusProjects.nth(0)).toContainText('高风险');
+    await expect(focusProjects.nth(1)).toContainText('最大合同项目');
+    await expect(focusProjects.nth(2)).toContainText('次大合同项目');
+
     // 中部两个大环图
     await expect(page.getByText('整体项目健康度')).toBeVisible();
     await expect(page.getByTestId('mobile-health-ring')).toBeVisible();
     await expect(page.getByText('人员负荷率')).toBeVisible();
     await expect(page.getByTestId('mobile-load-ring')).toBeVisible();
+
+    // 效能预警：负荷 > 90% 的人员名单（90% 不触发）
+    const efficiencyWarning = page.getByTestId('mobile-efficiency-warning');
+    await expect(efficiencyWarning).toBeVisible();
+    await expect(efficiencyWarning.getByTestId('mobile-overload-member')).toHaveCount(2);
+    await expect(efficiencyWarning).toContainText('张伟');
+    await expect(efficiencyWarning).toContainText('王强');
+    await expect(efficiencyWarning).not.toContainText('李娜');
 
     // 底部只显示最新 3 条红色预警（Mock 给了 4 条，其中 1 条非高风险被过滤）
     await expect(page.getByText('核心风险')).toBeVisible();
@@ -1216,12 +1280,95 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
 
     await page.screenshot({ path: 'test-results/smoke-dashboard-mobile.png' });
 
+    // 经营大盘 + 重点关注项目
+    await page.getByTestId('mobile-focus-projects').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(300);
+    await page.screenshot({
+      path: 'test-results/smoke-dashboard-mobile-overview.png',
+    });
+
+    // 效能预警
+    await page.getByTestId('mobile-efficiency-warning').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(300);
+    await page.screenshot({
+      path: 'test-results/smoke-dashboard-mobile-efficiency.png',
+    });
+
     // 滚动到核心风险区，确认底部列表同样正常展示
     await page.getByTestId('mobile-risk-card').scrollIntoViewIfNeeded();
     await page.waitForTimeout(300);
     await page.screenshot({ path: 'test-results/smoke-dashboard-mobile-risks.png' });
 
     console.log('✅ 冒烟测试通过：移动端总裁极简看板渲染正常且无横向滚动');
+  });
+
+  test('指挥大屏 → 移动端效能预警无超载时显示团队负荷健康', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+    await page.setViewportSize({ width: 390, height: 844 });
+
+    await page.route('**/api/stats/workload', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: {
+            loadRate: 60,
+            projectCount: 10,
+            taskCount: 50,
+            businessPersonnel: 10,
+            members: [],
+          },
+        }),
+      })
+    );
+
+    await page.route('**/api/risk-alerts', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: [] }),
+      })
+    );
+
+    await page.route(/\/api\/projects\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [],
+          pagination: { page: 1, limit: 20, total: 0, totalPages: 0 },
+        }),
+      })
+    );
+
+    await page.route(/\/api\/tasks\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [],
+          pagination: { page: 1, total: 0, totalPages: 0 },
+        }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/', { waitUntil: 'domcontentloaded' });
+    await expect(page.getByTestId('mobile-dashboard')).toBeVisible({
+      timeout: 20000,
+    });
+
+    const efficiencyWarning = page.getByTestId('mobile-efficiency-warning');
+    await expect(efficiencyWarning).toBeVisible();
+    await expect(efficiencyWarning.getByTestId('mobile-team-health')).toBeVisible();
+    await expect(efficiencyWarning).toContainText('团队负荷健康');
+    await expect(efficiencyWarning.getByTestId('mobile-overload-member')).toHaveCount(0);
+
+    console.log('✅ 冒烟测试通过：无超载人员时显示团队负荷健康');
   });
 
   test('员工工作台 → 移动端 390px 卡片单列且无横向滚动', async ({ page }) => {
@@ -1322,8 +1469,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     const homeNav = page.getByRole('button', { name: '工作台首页' });
     await expect(homeNav).toHaveCSS('background-color', 'rgb(239, 246, 255)'); // blue-50
 
-    // v20.10.0 版本号
-    await expect(page.getByText('System v20.10.0')).toBeVisible();
+    // v20.10.1 版本号
+    await expect(page.getByText('System v20.10.1')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();

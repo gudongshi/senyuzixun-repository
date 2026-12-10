@@ -5041,7 +5041,45 @@ app.get('/api/stats/workload', authMiddleware, async (req, res) => {
       ? Math.round((weightedLoad / businessPersonnel) * 100)
       : 0;
 
-    console.log(`✅ 人员负荷率: ${loadRate}%, 项目数: ${projectCount || 0}, 任务数: ${taskCount || 0}, 业务人数: ${businessPersonnel}`);
+    // v20.10.1：人员维度负荷预警
+    // 口径：单人在办任务基准产能 10 项 = 100%，超过 90% 进入移动端效能预警
+    let members = [];
+    try {
+      const { data: taskOwners, error: ownerError } = await supabase
+        .from('tasks')
+        .select('责任人')
+        .in('状态', ['进行中', '未开始'])
+        .not('责任人', 'is', null)
+        .limit(5000);
+
+      if (ownerError) {
+        console.warn('⚠️ 查询人员任务负荷失败:', ownerError.message);
+      } else {
+        const counts = new Map();
+        for (const row of taskOwners || []) {
+          const name = String(row['责任人'] || '').trim();
+          if (!name) continue;
+          counts.set(name, (counts.get(name) || 0) + 1);
+        }
+
+        const PERSON_TASK_CAPACITY = 10;
+        members = [...counts.entries()]
+          .map(([name, count]) => ({
+            name,
+            taskCount: count,
+            loadRate: Math.min(
+              999,
+              Math.round((count / PERSON_TASK_CAPACITY) * 100),
+            ),
+          }))
+          .sort((a, b) => b.loadRate - a.loadRate)
+          .slice(0, 20);
+      }
+    } catch (memberError) {
+      console.warn('⚠️ 计算人员维度负荷异常:', memberError.message);
+    }
+
+    console.log(`✅ 人员负荷率: ${loadRate}%, 项目数: ${projectCount || 0}, 任务数: ${taskCount || 0}, 业务人数: ${businessPersonnel}, 超90%人数=${members.filter(m => m.loadRate > 90).length}`);
 
     res.json({
       success: true,
@@ -5051,6 +5089,7 @@ app.get('/api/stats/workload', authMiddleware, async (req, res) => {
         taskCount: taskCount || 0,
         businessPersonnel,
         weightedLoad,
+        members,
       },
     });
   } catch (err) {
