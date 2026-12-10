@@ -7,6 +7,9 @@ export interface TickerItem {
   text: string;
   time: string;
   level?: 'high' | 'medium';
+  /** v20.8.1：关联业务实体，存在时跑马灯可点击下钻 */
+  entityType?: 'task' | 'project';
+  entityId?: number;
 }
 
 /**

@@ -10745,6 +10745,9 @@ async function loadDashboardRiskFeed() {
           level: level === '极高风险' ? 'high' : 'medium',
           timestamp: task.created_at || null,
           source: 'db',
+          // v20.8.1：跑马灯下钻 — 关联任务
+          entityType: 'task',
+          entityId: task.id,
         });
       }
     }
@@ -10785,6 +10788,9 @@ async function loadDashboardRiskFeed() {
           level: level === '极高风险' ? 'high' : 'medium',
           timestamp,
           source: 'db',
+          // v20.8.1：跑马灯下钻 — 关联项目
+          entityType: 'project',
+          entityId: project.id,
         });
       }
     }

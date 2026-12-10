@@ -87,7 +87,7 @@ export function TaskCoreSituationPanel({
   ];
 
   return (
-    <section className="shrink-0 rounded-2xl border border-cyan-500/15 bg-slate-900/35 p-2.5 backdrop-blur-sm">
+    <section className="w-full min-w-0 max-w-full shrink-0 rounded-2xl border border-cyan-500/15 bg-slate-900/35 p-2.5 backdrop-blur-sm">
       <div className="mb-2 flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <span className="h-4 w-1 shrink-0 rounded-sm bg-gradient-to-b from-blue-600 to-cyan-300 shadow-[0_0_10px_rgba(0,242,255,0.7)]" />
@@ -273,7 +273,7 @@ export function TaskTablePanel({
   ).length;
 
   return (
-    <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-cyan-500/15 bg-slate-900/35 p-2.5 backdrop-blur-sm">
+    <section className="flex w-full min-w-0 max-w-full min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-cyan-500/15 bg-slate-900/35 p-2.5 backdrop-blur-sm">
       {/* 固定表头 */}
       <div className="mb-1.5 flex shrink-0 items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
@@ -409,7 +409,7 @@ export function TaskStatusRingPanel({ stats }: TaskStatusRingPanelProps) {
       : 'conic-gradient(#1e293b 0% 100%)';
 
   return (
-    <section className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-cyan-500/15 bg-slate-900/35 p-3 backdrop-blur-sm">
+    <section className="flex h-full w-full min-w-0 max-w-full flex-col overflow-hidden rounded-2xl border border-cyan-500/15 bg-slate-900/35 p-3 backdrop-blur-sm">
       <div className="mb-2 flex shrink-0 items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
           <span className="h-3.5 w-1 shrink-0 rounded-sm bg-gradient-to-b from-cyan-400 to-violet-500 shadow-[0_0_8px_rgba(34,211,238,0.6)]" />
@@ -519,7 +519,7 @@ export function TaskRiskPanel({
   const rows = autoScroll ? [...riskList, ...riskList] : riskList;
 
   return (
-    <section className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-red-500/20 bg-gradient-to-br from-red-950/30 via-slate-900/40 to-slate-950/20 p-2.5">
+    <section className="flex h-full w-full min-w-0 max-w-full flex-col overflow-hidden rounded-2xl border border-red-500/20 bg-gradient-to-br from-red-950/30 via-slate-900/40 to-slate-950/20 p-2.5">
       <div className="mb-1.5 flex shrink-0 items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
           <span className="relative flex size-2">

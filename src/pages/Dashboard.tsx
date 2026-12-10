@@ -6,6 +6,7 @@ import { rateLimitedAI } from '../utils/rateLimiter';
 import { supabase } from '../lib/supabase';
 import DashboardHeader, { type DashboardCenterMode } from '../components/dashboard/DashboardHeader';
 import DashboardCommandLayout from '../components/dashboard/DashboardCommandLayout';
+import type { TickerItem } from '../mock/tickerData';
 import { toast } from 'sonner';
 
 // ============================================================
@@ -201,7 +202,8 @@ function ProjectDetailDrawerSimple({
 }) {
   const [activeTab, setActiveTab] = useState<'info' | 'reports' | 'ai'>('info');
   const [detail, setDetail] = useState<any>(null);
-  const [loading, setLoading] = useState(false);
+  // v20.8.1：首次打开先显示 loading，避免请求返回前闪出「加载失败」
+  const [loading, setLoading] = useState(true);
   const [weeklyReports, setWeeklyReports] = useState<WeeklyReport[]>([]);
   const [reportsLoading, setReportsLoading] = useState(false);
   const [aiAnalysis, setAiAnalysis] = useState<AIAnalysis | null>(null);
@@ -1585,10 +1587,21 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
     }
   };
 
-  const handleAlertClick = (alert: RiskAlert) => {
+  const handleAlertClick = async (alert: RiskAlert) => {
     if (alert.type === 'task') {
       console.log(`📋 打开任务详情: ${alert.id}`);
-      // TODO: 打开任务详情抽屉
+      try {
+        const resp = await fetch(`/api/tasks/${alert.id}`);
+        const result = await resp.json();
+        if (result.success && result.data) {
+          setSelectedTaskForDrawer(result.data);
+          setTaskDrawerOpen(true);
+        } else {
+          toast.error(result.error || '任务详情加载失败');
+        }
+      } catch {
+        toast.error('任务详情加载失败，请稍后重试');
+      }
     } else {
       console.log(`📋 打开项目详情: ${alert.id}`);
       // 通过 id 查找项目并打开详情抽屉
@@ -1596,7 +1609,50 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
       if (proj) {
         setSelectedProject(proj);
         setProjectDrawerOpen(true);
+      } else {
+        toast.info('未在当前项目列表中找到该项目');
       }
+    }
+  };
+
+  /** v20.8.1：底部跑马灯风险预警下钻 */
+  const handleTickerEntityClick = async (item: TickerItem) => {
+    if (!item.entityType || item.entityId == null) return;
+
+    if (item.entityType === 'project') {
+      const cached = projects.find(p => p.id === item.entityId);
+      if (cached) {
+        setSelectedProject(cached);
+        setProjectDrawerOpen(true);
+        return;
+      }
+
+      try {
+        const resp = await fetch(`/api/projects/${item.entityId}`);
+        const result = await resp.json();
+        if (result.success && result.data) {
+          setSelectedProject(result.data);
+          setProjectDrawerOpen(true);
+        } else {
+          toast.error(result.error || '项目详情加载失败');
+        }
+      } catch {
+        toast.error('项目详情加载失败，请稍后重试');
+      }
+      return;
+    }
+
+    try {
+      const resp = await fetch(`/api/tasks/${item.entityId}`);
+      const result = await resp.json();
+      if (result.success && result.data) {
+        setSelectedTaskForDrawer(result.data);
+        setTaskDrawerOpen(true);
+      } else {
+        toast.error(result.error || '任务详情加载失败');
+      }
+    } catch {
+      toast.error('任务详情加载失败，请稍后重试');
     }
   };
 
@@ -1900,8 +1956,8 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
     <div
       className={
         isKioskMode
-          ? 'screen-surface fixed inset-0 z-[100] h-screen w-screen overflow-hidden bg-gradient-to-br from-slate-950 via-slate-900 to-slate-800 text-slate-200 flex flex-col'
-          : 'screen-surface h-screen w-screen overflow-hidden bg-gradient-to-br from-slate-950 via-slate-900 to-slate-800 text-slate-200 flex flex-col'
+          ? 'screen-surface fixed inset-0 z-[100] h-screen w-full max-w-full overflow-hidden bg-gradient-to-br from-slate-950 via-slate-900 to-slate-800 text-slate-200 flex flex-col'
+          : 'screen-surface h-screen w-full max-w-full overflow-hidden bg-gradient-to-br from-slate-950 via-slate-900 to-slate-800 text-slate-200 flex flex-col'
       }
     >
       <DashboardHeader
@@ -1936,6 +1992,7 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
         onRiskClick={handleRiskClick}
         onOpenMeeting={handleOpenMeetingModal}
         onTaskClick={handleTaskListTaskClick}
+        onTickerEntityClick={handleTickerEntityClick}
       />
 
       {/* ============================================================ */}
@@ -1956,7 +2013,7 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
 
       {/* AI Diagnostic Panel */}
       <div
-        className={`fixed top-0 right-0 w-[600px] h-full bg-gradient-to-b from-slate-900 via-slate-800 to-slate-900 border-l-2 border-cyan-400 z-50 transition-all duration-500 ease-out overflow-y-auto shadow-2xl shadow-blue-900/50 ${
+        className={`fixed top-0 right-0 w-[600px] max-w-[100vw] h-full bg-gradient-to-b from-slate-900 via-slate-800 to-slate-900 border-l-2 border-cyan-400 z-50 transition-all duration-500 ease-out overflow-y-auto shadow-2xl shadow-blue-900/50 ${
           aiPanelOpen ? 'right-0' : 'right-[-600px]'
         }`}
       >
@@ -2783,7 +2840,7 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
           </div>
         </>
       )}
-    <div className="text-[10px] text-slate-600 text-center py-2">森宇集团 · 项目指挥大屏 · System v20.8.0</div>
+    <div className="text-[10px] text-slate-600 text-center py-2">森宇集团 · 项目指挥大屏 · System v20.8.1</div>
     </div>
   );
 }

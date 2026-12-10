@@ -2903,7 +2903,7 @@ function WeeklyReportManager({
   const inputClass = "bg-white border border-slate-200 rounded-lg px-3 py-2 text-slate-700 text-sm placeholder:text-slate-400 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/20 transition-colors";
 
   return (
-    <div className="px-6 pb-4">
+    <div className="px-4 md:px-6 pb-4">
       <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm">
         {/* Header */}
         <button
@@ -3551,7 +3551,7 @@ export default function ProjectManager() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-700">
+    <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-slate-50 text-slate-700">
       {/* ── 侧边栏 ── */}
       <Sidebar
         activePage={activePage}
@@ -3575,7 +3575,7 @@ export default function ProjectManager() {
       {/* ============================================================ */}
       {/* Toolbar */}
       {/* ============================================================ */}
-      <div className="px-4 md:px-6 py-3 md:py-4 bg-white border-b border-slate-200 shadow-sm">
+      <div className="py-3 pl-14 pr-4 md:px-6 md:py-4 bg-white border-b border-slate-200 shadow-sm">
         <div className="flex items-center gap-2 flex-wrap">
           {/* 搜索框 */}
           <div className="relative flex-1 min-w-[200px]">
@@ -3622,7 +3622,7 @@ export default function ProjectManager() {
       {/* ============================================================ */}
       {/* 个人数据看板 */}
       {/* ============================================================ */}
-      <div className="px-6 pb-4 space-y-4">
+      <div className="px-4 md:px-6 pb-4 space-y-4">
         {/* 公告横幅 */}
         {announcements.length > 0 ? (
           (() => {
@@ -3649,7 +3649,7 @@ export default function ProjectManager() {
         )}
 
         {/* 数据卡片 */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
           {/* 卡片一：我的项目 */}
           <div className="saas-card p-4">
             <div className="flex items-center gap-3 mb-3">
@@ -3750,7 +3750,7 @@ export default function ProjectManager() {
       {/* ============================================================ */}
       {/* Project Table */}
       {/* ============================================================ */}
-      <div className="px-6 pb-6">
+      <div className="px-4 md:px-6 pb-6">
         <div className="saas-panel overflow-hidden">
           {loading ? (
             <div className="flex items-center justify-center py-20">

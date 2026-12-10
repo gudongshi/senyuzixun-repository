@@ -24,6 +24,7 @@ import type {
   RiskAlertLike,
   TaskRow,
 } from './types';
+import type { TickerItem } from '../../mock/tickerData';
 
 interface DashboardCommandLayoutProps {
   mode: DashboardCenterMode;
@@ -44,6 +45,8 @@ interface DashboardCommandLayoutProps {
   onRiskClick: (type: 'task' | 'project', filter: 'high' | 'all') => void;
   onOpenMeeting: () => void;
   onTaskClick: (task: TaskRow) => void;
+  /** v20.8.1：跑马灯风险预警下钻（任务/项目详情） */
+  onTickerEntityClick?: (item: TickerItem) => void;
 }
 
 /**
@@ -78,6 +81,7 @@ export default function DashboardCommandLayout({
   onRiskClick,
   onOpenMeeting,
   onTaskClick,
+  onTickerEntityClick,
 }: DashboardCommandLayoutProps) {
   const taskSnapshot = useTaskSnapshot();
 
@@ -154,14 +158,14 @@ export default function DashboardCommandLayout({
 
   return (
     <div className="relative z-[1] flex min-h-0 flex-1 flex-col">
-      <main className="min-h-0 flex-1 overflow-y-auto p-2 md:p-3 lg:overflow-hidden">
-        {/* 严格 20% / 60% / 20%：10 栅格 */}
-        <div className="grid min-h-0 grid-cols-1 gap-2.5 lg:h-full lg:grid-cols-10 lg:gap-3">
-          <aside className="order-2 h-[540px] min-h-0 lg:order-1 lg:col-span-2 lg:h-auto">
+      <main className="min-h-0 w-full max-w-full flex-1 overflow-y-auto overflow-x-hidden p-2 md:p-3 lg:overflow-hidden">
+        {/* 严格 20% / 60% / 20%；< lg 时单列上下堆叠 */}
+        <div className="grid min-h-0 w-full min-w-0 grid-cols-1 gap-2.5 lg:h-full lg:grid-cols-10 lg:gap-3">
+          <aside className="order-2 h-[540px] w-full min-w-0 max-w-full lg:order-1 lg:col-span-2 lg:h-auto">
             {leftPanel}
           </aside>
 
-          <section className="order-1 h-[480px] min-h-0 min-w-0 lg:order-2 lg:col-span-6 lg:h-auto">
+          <section className="order-1 h-[480px] w-full min-w-0 max-w-full lg:order-2 lg:col-span-6 lg:h-auto">
             {mode === 'project' ? (
               <CenterMapChart />
             ) : (
@@ -174,13 +178,13 @@ export default function DashboardCommandLayout({
             )}
           </section>
 
-          <aside className="order-3 h-[480px] min-h-0 lg:col-span-2 lg:h-auto">
+          <aside className="order-3 h-[480px] w-full min-w-0 max-w-full lg:col-span-2 lg:h-auto">
             {rightPanel}
           </aside>
         </div>
       </main>
 
-      <BottomTicker />
+      <BottomTicker onEntityClick={onTickerEntityClick} />
     </div>
   );
 }

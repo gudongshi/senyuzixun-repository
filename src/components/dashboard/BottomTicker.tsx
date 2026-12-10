@@ -53,15 +53,28 @@ const TYPE_META: Record<
 interface BottomTickerProps {
   /** 接口不可用时的兜底数据；默认使用本地 Mock */
   items?: TickerItem[];
+  /** v20.8.1：点击带业务实体关联的风险预警时下钻详情 */
+  onEntityClick?: (item: TickerItem) => void;
 }
 
-function TickerEntry({ item }: { item: TickerItem }) {
+function TickerEntry({
+  item,
+  onEntityClick,
+}: {
+  item: TickerItem;
+  onEntityClick?: (item: TickerItem) => void;
+}) {
   const meta = TYPE_META[item.type];
   const Icon = meta.icon;
   const isHighRisk = item.type === 'risk' && item.level === 'high';
+  const clickable =
+    item.type === 'risk' &&
+    !!item.entityType &&
+    item.entityId != null &&
+    !!onEntityClick;
 
-  return (
-    <div className="flex shrink-0 items-center gap-2 px-5 whitespace-nowrap">
+  const content = (
+    <>
       <span
         className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${meta.labelClass} ${
           isHighRisk ? 'animate-pulse' : ''
@@ -73,6 +86,27 @@ function TickerEntry({ item }: { item: TickerItem }) {
       <span className={`text-[12px] ${meta.textClass}`}>{item.text}</span>
       <span className="text-[10px] text-slate-500">{item.time}</span>
       <span className={`h-3 w-px ${meta.dotClass} opacity-30`} />
+    </>
+  );
+
+  if (clickable) {
+    return (
+      <button
+        type="button"
+        onClick={() => onEntityClick?.(item)}
+        data-entity-type={item.entityType}
+        data-entity-id={item.entityId}
+        title="点击查看关联详情"
+        className="flex shrink-0 items-center gap-2 whitespace-nowrap px-5 text-left transition-colors hover:bg-red-500/10 focus-visible:bg-red-500/10 focus-visible:outline-none"
+      >
+        {content}
+      </button>
+    );
+  }
+
+  return (
+    <div className="flex shrink-0 items-center gap-2 px-5 whitespace-nowrap">
+      {content}
     </div>
   );
 }
@@ -91,6 +125,7 @@ function TickerEntry({ item }: { item: TickerItem }) {
  */
 export default function BottomTicker({
   items: fallbackItems = TICKER_ITEMS,
+  onEntityClick,
 }: BottomTickerProps) {
   const [items, setItems] = useState<TickerItem[]>(fallbackItems);
   const activeRequestRef = useRef<AbortController | null>(null);
@@ -138,7 +173,7 @@ export default function BottomTicker({
   const duration = Math.max(42, loopItems.length * 7);
 
   return (
-    <footer className="relative z-10 flex h-10 shrink-0 items-center overflow-hidden border-t border-cyan-500/20 bg-slate-950/90">
+    <footer className="relative z-10 flex h-10 w-full max-w-full shrink-0 items-center overflow-hidden border-t border-cyan-500/20 bg-slate-950/90">
       <div className="relative z-10 flex h-full shrink-0 items-center gap-2 border-r border-cyan-500/25 bg-gradient-to-r from-cyan-950/80 to-slate-950/80 px-3 md:px-4">
         <span className="relative flex h-2 w-2">
           <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-60" />
@@ -161,7 +196,11 @@ export default function BottomTicker({
               aria-hidden={copy === 1}
             >
               {loopItems.map((item) => (
-                <TickerEntry key={`${copy}-${item.id}`} item={item} />
+                <TickerEntry
+                  key={`${copy}-${item.id}`}
+                  item={item}
+                  onEntityClick={onEntityClick}
+                />
               ))}
             </div>
           ))}

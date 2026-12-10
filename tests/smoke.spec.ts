@@ -734,6 +734,365 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     console.log('✅ 冒烟测试通过：核心聚合布局、项目/任务切换、底部跑马灯、Kiosk 正常');
   });
 
+  test('指挥大屏 → 跑马灯风险预警下钻任务/项目 + 项目总表行点击', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+    await page.setViewportSize({ width: 1920, height: 1080 });
+
+    const drillProject = {
+      id: 42,
+      projectName: '跑马灯下钻项目',
+      contractNumber: 'HT-DRILL-42',
+      serviceCategory: '项目管理',
+      projectStatus: '进行中',
+      projectLeader: '王五',
+      currentProgress: 35,
+      taskCount: 1,
+    };
+
+    await page.route(/\/api\/projects\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [
+            drillProject,
+            {
+              id: 43,
+              projectName: '普通测试项目',
+              contractNumber: 'HT-DRILL-43',
+              projectStatus: '进行中',
+              projectLeader: '赵六',
+              currentProgress: 60,
+              taskCount: 0,
+            },
+          ],
+          pagination: { page: 1, limit: 20, total: 2, totalPages: 1 },
+        }),
+      })
+    );
+
+    await page.route('**/api/projects/42/weekly-reports', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: [] }),
+      })
+    );
+
+    await page.route('**/api/projects/42', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: drillProject }),
+      })
+    );
+
+    await page.route('**/api/ai/project-analysis/42', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: {
+            riskScore: 20,
+            riskLevel: '低风险',
+            riskAlerts: [],
+            suggestions: [],
+            analysisSummary: '测试分析',
+            analyzedAt: '2026-12-10T00:00:00Z',
+          },
+        }),
+      })
+    );
+
+    await page.route('**/api/tasks/77', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: {
+            id: 77,
+            '任务名称': '跑马灯下钻任务',
+            '任务分类': '项目管理',
+            '状态': '进行中',
+            '风险等级': '高风险',
+            '当前进度(%)': 30,
+            '所属项目': '跑马灯下钻项目',
+            '责任人': '王五',
+          },
+        }),
+      })
+    );
+
+    await page.route(/\/api\/task-progress\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: [] }),
+      })
+    );
+
+    await page.route('**/api/dashboard/realtime-feed', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [
+            {
+              id: 'risk-task-77',
+              type: 'risk',
+              label: '实时风险预警',
+              text: '跑马灯任务风险：进度滞后，请负责人跟进。',
+              time: '10:01',
+              level: 'high',
+              entityType: 'task',
+              entityId: 77,
+            },
+            {
+              id: 'risk-project-42',
+              type: 'risk',
+              label: '实时风险预警',
+              text: '跑马灯项目风险：回款率低于 50%。',
+              time: '10:02',
+              level: 'high',
+              entityType: 'project',
+              entityId: 42,
+            },
+            {
+              id: 'notice-test',
+              type: 'notice',
+              label: '工作台公告',
+              text: '下钻联动测试公告',
+              time: '10:03',
+            },
+          ],
+        }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/', { waitUntil: 'domcontentloaded' });
+    await expect(
+      page.getByRole('heading', { name: /森宇集团·项目作战管控指挥大屏/ })
+    ).toBeVisible({ timeout: 20000 });
+
+    // 固定跑马灯动画，避免 CSS 位移动画导致点击稳定性检查超时
+    await page.addStyleTag({ content: '.ticker-track { animation: none !important; }' });
+    await expect(
+      page.getByText('跑马灯任务风险：进度滞后，请负责人跟进。').first()
+    ).toBeVisible({ timeout: 15000 });
+
+    // 1) 点击关联任务的实时风险预警 → 任务详情抽屉
+    await page.locator('[data-entity-type="task"]').first().click();
+    await expect(page.getByRole('button', { name: '关闭任务详情' })).toBeVisible({
+      timeout: 10000,
+    });
+    await expect(page.getByText('跑马灯下钻任务').first()).toBeVisible({ timeout: 10000 });
+    await page.screenshot({ path: 'test-results/smoke-ticker-task-drilldown.png' });
+    await page.getByRole('button', { name: '关闭任务详情' }).click();
+
+    // 2) 点击关联项目的实时风险预警 → 项目详情抽屉
+    await page.locator('[data-entity-type="project"]').first().click();
+    const projectDrawer = page
+      .locator('div.fixed.top-0.right-0')
+      .filter({ hasText: '跑马灯下钻项目' })
+      .last();
+    await expect(projectDrawer.getByText('合同编号: HT-DRILL-42')).toBeVisible({
+      timeout: 10000,
+    });
+    await expect(projectDrawer.getByText('王五').first()).toBeVisible({
+      timeout: 10000,
+    });
+    await page.screenshot({ path: 'test-results/smoke-ticker-project-drilldown.png' });
+    await projectDrawer.locator('button').first().click();
+    await expect(projectDrawer.getByText('合同编号: HT-DRILL-42')).toHaveCount(0, {
+      timeout: 5000,
+    });
+
+    // 3) 点击左侧「项目总表」任意一行 → 打开该项目详情
+    const projectRow = page.locator('tr[data-project-id="42"]').first();
+    await expect(projectRow).toBeVisible({ timeout: 15000 });
+    await projectRow.click();
+    await expect(
+      page
+        .locator('div.fixed.top-0.right-0')
+        .filter({ hasText: '跑马灯下钻项目' })
+        .last()
+        .getByText('合同编号: HT-DRILL-42')
+    ).toBeVisible({ timeout: 10000 });
+
+    console.log('✅ 冒烟测试通过：跑马灯风险下钻 + 项目总表行点击正常');
+  });
+
+  test('指挥大屏 → 移动端 390px 单列堆叠且无横向滚动', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+    await page.setViewportSize({ width: 390, height: 844 });
+
+    await page.route(/\/api\/projects\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [
+            {
+              id: 51,
+              projectName: '移动端测试项目',
+              projectStatus: '进行中',
+              projectLeader: '张三',
+              currentProgress: 45,
+            },
+          ],
+          pagination: { page: 1, limit: 20, total: 1, totalPages: 1 },
+        }),
+      })
+    );
+
+    await page.route(/\/api\/tasks\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [],
+          pagination: { page: 1, total: 0, totalPages: 0 },
+        }),
+      })
+    );
+
+    await page.route('**/api/dashboard/realtime-feed', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [
+            {
+              id: 'notice-mobile',
+              type: 'notice',
+              label: '工作台公告',
+              text: '移动端布局测试公告',
+              time: '10:03',
+            },
+          ],
+        }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/', { waitUntil: 'domcontentloaded' });
+    await expect(page.getByText('项目总表')).toBeVisible({ timeout: 20000 });
+
+    // 三块面板单列堆叠：地图 → 左侧面板 → 右侧面板
+    const mapBox = await page
+      .locator('section')
+      .filter({ hasText: '天津项目作战地图' })
+      .first()
+      .boundingBox();
+    const leftBox = await page
+      .locator('section')
+      .filter({ hasText: '项目总表' })
+      .first()
+      .boundingBox();
+    const rightBox = await page
+      .locator('section')
+      .filter({ hasText: 'CEO 驾驶舱' })
+      .first()
+      .boundingBox();
+
+    expect(mapBox).not.toBeNull();
+    expect(leftBox).not.toBeNull();
+    expect(rightBox).not.toBeNull();
+    if (mapBox && leftBox && rightBox) {
+      expect(Math.abs(leftBox.x - mapBox.x)).toBeLessThanOrEqual(1);
+      expect(Math.abs(rightBox.x - mapBox.x)).toBeLessThanOrEqual(1);
+      expect(leftBox.y).toBeGreaterThan(mapBox.y + 100);
+      expect(rightBox.y).toBeGreaterThan(leftBox.y + 100);
+    }
+
+    const overflow = await page.evaluate(() => {
+      const main = document.querySelector('main');
+      return {
+        docScrollWidth: document.documentElement.scrollWidth,
+        bodyScrollWidth: document.body.scrollWidth,
+        innerWidth: window.innerWidth,
+        mainScrollWidth: main?.scrollWidth ?? 0,
+        mainClientWidth: main?.clientWidth ?? 0,
+      };
+    });
+    expect(overflow.docScrollWidth).toBeLessThanOrEqual(overflow.innerWidth + 1);
+    expect(overflow.bodyScrollWidth).toBeLessThanOrEqual(overflow.innerWidth + 1);
+    expect(overflow.mainScrollWidth).toBeLessThanOrEqual(overflow.mainClientWidth + 1);
+
+    await page.screenshot({ path: 'test-results/smoke-dashboard-mobile.png' });
+    console.log('✅ 冒烟测试通过：大屏移动端单列堆叠且无横向滚动');
+  });
+
+  test('员工工作台 → 移动端 390px 卡片单列且无横向滚动', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+    await page.setViewportSize({ width: 390, height: 844 });
+
+    await page.route(/\/api\/projects\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [
+            {
+              id: 61,
+              projectName: '工作台移动端项目',
+              contractNumber: 'HT-M-61',
+              serviceCategory: '项目管理',
+              projectStatus: '进行中',
+              projectLeader: '张三',
+              currentProgress: 55,
+              taskCount: 0,
+            },
+          ],
+          pagination: { page: 1, limit: 20, total: 1, totalPages: 1 },
+        }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/project-manager', {
+      waitUntil: 'domcontentloaded',
+    });
+    await expect(page.getByRole('heading', { name: '我的项目' })).toBeVisible({
+      timeout: 20000,
+    });
+
+    // 移动端汉堡菜单可见，卡片单列上下堆叠
+    await expect(page.getByRole('button', { name: '打开菜单' })).toBeVisible();
+    const cards = page.locator('.saas-card');
+    const firstBox = await cards.nth(0).boundingBox();
+    const secondBox = await cards.nth(1).boundingBox();
+    expect(firstBox).not.toBeNull();
+    expect(secondBox).not.toBeNull();
+    if (firstBox && secondBox) {
+      expect(Math.abs(firstBox.x - secondBox.x)).toBeLessThanOrEqual(1);
+      expect(secondBox.y).toBeGreaterThan(firstBox.y + 40);
+    }
+
+    const overflow = await page.evaluate(() => ({
+      docScrollWidth: document.documentElement.scrollWidth,
+      bodyScrollWidth: document.body.scrollWidth,
+      innerWidth: window.innerWidth,
+    }));
+    expect(overflow.docScrollWidth).toBeLessThanOrEqual(overflow.innerWidth + 1);
+    expect(overflow.bodyScrollWidth).toBeLessThanOrEqual(overflow.innerWidth + 1);
+
+    await page.screenshot({ path: 'test-results/smoke-workbench-mobile.png' });
+    console.log('✅ 冒烟测试通过：员工工作台移动端单列且无横向滚动');
+  });
+
   test('指挥大屏 Header 窄屏 → 更多菜单收纳经营看板 / 工作台 / 退出登录', async ({ page }) => {
     await page.context().addCookies([
       { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
@@ -772,8 +1131,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     const homeNav = page.getByRole('button', { name: '工作台首页' });
     await expect(homeNav).toHaveCSS('background-color', 'rgb(239, 246, 255)'); // blue-50
 
-    // v20.8.0 版本号
-    await expect(page.getByText('System v20.8.0')).toBeVisible();
+    // v20.8.1 版本号
+    await expect(page.getByText('System v20.8.1')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();

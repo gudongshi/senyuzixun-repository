@@ -128,6 +128,7 @@ export default function TaskDetailDrawer({ open, onClose, task }: TaskDetailDraw
         right: 0,
         bottom: 0,
         width: '700px',
+        maxWidth: '100vw',
         backgroundColor: '#1e293b',
         borderLeft: '2px solid #00f2ff',
         boxShadow: '-5px 0 30px rgba(0, 242, 255, 0.3)',
@@ -152,6 +153,7 @@ export default function TaskDetailDrawer({ open, onClose, task }: TaskDetailDraw
         <h2 style={{ fontSize: '20px', fontWeight: 'bold', color: '#00f2ff' }}>任务详情</h2>
         <button
           onClick={onClose}
+          aria-label="关闭任务详情"
           style={{
             width: '40px',
             height: '40px',
@@ -190,7 +192,7 @@ export default function TaskDetailDrawer({ open, onClose, task }: TaskDetailDraw
           </div>
 
           {/* 核心信息网格 */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '16px' }}>
             <div style={{ background: 'rgba(51, 65, 85, 0.5)', borderRadius: '12px', padding: '16px' }}>
               <div style={{ fontSize: '12px', color: '#94a3b8', marginBottom: '8px' }}>📊 当前进度</div>
               <div style={{ fontSize: '28px', fontWeight: 'bold', color: '#00f2ff' }}>{progress}%</div>
@@ -215,7 +217,7 @@ export default function TaskDetailDrawer({ open, onClose, task }: TaskDetailDraw
           </div>
 
           {/* 信息行 */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '16px' }}>
             <div style={{ background: 'rgba(51, 65, 85, 0.5)', borderRadius: '12px', padding: '16px' }}>
               <div style={{ fontSize: '12px', color: '#94a3b8', marginBottom: '8px' }}>👤 责任人</div>
               <div style={{ fontSize: '14px', color: '#fff' }}>{responsible}</div>
@@ -236,7 +238,7 @@ export default function TaskDetailDrawer({ open, onClose, task }: TaskDetailDraw
             </div>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '16px' }}>
             <div style={{ background: 'rgba(51, 65, 85, 0.5)', borderRadius: '12px', padding: '16px' }}>
               <div style={{ fontSize: '12px', color: '#94a3b8', marginBottom: '8px' }}>🏷️ 任务分类</div>
               <div style={{ fontSize: '14px', color: '#fff' }}>{taskCategory}</div>
@@ -248,7 +250,7 @@ export default function TaskDetailDrawer({ open, onClose, task }: TaskDetailDraw
           </div>
 
           {/* 计划时间 */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '16px' }}>
             <div style={{ background: 'rgba(51, 65, 85, 0.5)', borderRadius: '12px', padding: '16px' }}>
               <div style={{ fontSize: '12px', color: '#94a3b8', marginBottom: '8px' }}>📅 计划开始时间</div>
               <div style={{ fontSize: '14px', color: '#fff' }}>{formatDate(planStart)}</div>
@@ -260,7 +262,7 @@ export default function TaskDetailDrawer({ open, onClose, task }: TaskDetailDraw
           </div>
 
           {/* 实际时间 */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '16px' }}>
             <div style={{ background: 'rgba(51, 65, 85, 0.5)', borderRadius: '12px', padding: '16px' }}>
               <div style={{ fontSize: '12px', color: '#94a3b8', marginBottom: '8px' }}>✅ 实际开始时间</div>
               <div style={{ fontSize: '14px', color: '#fff' }}>{formatDate(actualStart)}</div>

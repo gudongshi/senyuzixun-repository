@@ -409,7 +409,7 @@ export default function CenterMapChart() {
   }, [filteredPoints, selected]);
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-cyan-500/15 bg-slate-900/30 backdrop-blur-sm">
+    <div className="flex h-full w-full min-w-0 max-w-full flex-col overflow-hidden rounded-2xl border border-cyan-500/15 bg-slate-900/30 backdrop-blur-sm">
       <div className="flex shrink-0 items-center justify-between gap-3 border-b border-cyan-500/10 px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">
           <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-cyan-500/25 bg-cyan-500/10 text-cyan-300">
