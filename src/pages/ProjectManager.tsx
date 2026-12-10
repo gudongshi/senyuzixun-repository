@@ -3401,6 +3401,87 @@ export default function ProjectManager() {
           aiText = aiText.replace(/\[ACTION:OPEN_TASK:.*?\]/g, '').trim();
         }
 
+        // v20.11.0：OPEN_PROJECT —— 按项目名搜索并打开项目详情
+        const projectMatches = [...aiText.matchAll(/\[ACTION:OPEN_PROJECT:(.+?)\]/g)];
+        if (projectMatches.length > 0) {
+          setChatOpen(false);
+
+          for (const match of projectMatches) {
+            const projectName = match[1].trim();
+            if (!projectName) continue;
+
+            toast.info(`正在为您打开项目：${projectName}`);
+
+            try {
+              const resp = await fetch(
+                `/api/projects?search=${encodeURIComponent(projectName)}&page=1&limit=20`,
+              );
+              const data = await resp.json();
+              const rows =
+                data.success && Array.isArray(data.data) ? data.data : [];
+
+              if (rows.length === 0) {
+                toast.error(`未找到项目：${projectName}`);
+                continue;
+              }
+
+              const exact = rows.find(
+                (item: any) => item.projectName === projectName,
+              );
+              const target = exact || rows[0];
+              console.log(
+                `🤖 [工作台] 成功解析动作：打开项目详情 ${target.projectName || projectName}`,
+              );
+              // 项目抽屉关闭后自动恢复聊天
+              wasAiTriggered.current = true;
+              handleView(target);
+              break;
+            } catch (err: any) {
+              console.error('❌ [工作台] 打开项目失败:', err?.message || err);
+              toast.error(`打开项目失败：${projectName}`);
+            }
+          }
+        }
+
+        // v20.11.0：NAVIGATE —— 页面跳转（合同台账 / 企业知识库）
+        const navigateMatches = [...aiText.matchAll(/\[ACTION:NAVIGATE:(.+?)\]/g)];
+        if (navigateMatches.length > 0) {
+          const NAVIGATE_PAGE_MAP: Record<
+            string,
+            { page: PageKey; label: string }
+          > = {
+            contract: { page: 'contractLedger', label: '合同台账' },
+            contracts: { page: 'contractLedger', label: '合同台账' },
+            contractledger: { page: 'contractLedger', label: '合同台账' },
+            ledger: { page: 'contractLedger', label: '合同台账' },
+            knowledge: { page: 'knowledgeBase', label: '企业知识库' },
+            knowledgebase: { page: 'knowledgeBase', label: '企业知识库' },
+            kb: { page: 'knowledgeBase', label: '企业知识库' },
+          };
+
+          setChatOpen(false);
+
+          for (const match of navigateMatches) {
+            const rawTarget = match[1].trim();
+            const config = NAVIGATE_PAGE_MAP[rawTarget.toLowerCase()];
+
+            if (!config) {
+              toast.error(`暂不支持跳转：${rawTarget}`);
+              continue;
+            }
+
+            toast.info(`正在为您打开${config.label}...`);
+            console.log(
+              `🤖 [工作台] 成功解析动作：跳转 ${config.page}（${rawTarget}）`,
+            );
+            navigateTo(config.page);
+            break;
+          }
+        }
+
+        // 统一清除所有隐藏动作标记，避免出现在 AI 气泡中
+        aiText = aiText.replace(/\[ACTION:[^\]]*\]/g, '').trim();
+
         if (aiText) {
           setChatMessages(prev => [...prev, { role: 'ai', content: aiText }]);
         }
@@ -4041,7 +4122,15 @@ export default function ProjectManager() {
       <ProjectDetailDrawer
         open={detailDrawerOpen}
         project={selectedProject}
-        onClose={() => { setDetailDrawerOpen(false); setSelectedProject(null); }}
+        onClose={() => {
+          setDetailDrawerOpen(false);
+          setSelectedProject(null);
+          // AI 触发的项目详情关闭后，自动恢复聊天窗口
+          if (wasAiTriggered.current) {
+            setChatOpen(true);
+            wasAiTriggered.current = false;
+          }
+        }}
         onEdit={() => selectedProject && handleEdit(selectedProject)}
         onEditWithBidding={() => selectedProject && handleEditWithBidding(selectedProject)}
         onWeeklyReport={() => {

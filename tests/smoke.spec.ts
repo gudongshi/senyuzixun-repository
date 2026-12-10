@@ -1469,8 +1469,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     const homeNav = page.getByRole('button', { name: '工作台首页' });
     await expect(homeNav).toHaveCSS('background-color', 'rgb(239, 246, 255)'); // blue-50
 
-    // v20.10.1 版本号
-    await expect(page.getByText('System v20.10.1')).toBeVisible();
+    // v20.11.0 版本号
+    await expect(page.getByText('System v20.11.0')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
@@ -1787,6 +1787,155 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
 
     await page.screenshot({ path: 'test-results/smoke-wbs-editable.png' });
     console.log('✅ 冒烟测试通过：详情 WBS 只读、操作列 WBS 入口可编辑、甘特图切换正常');
+  });
+
+  test('员工工作台 AI 助手 → 自然语言打开项目 / 跳转合同台账与知识库', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+    await page.setViewportSize({ width: 1920, height: 1080 });
+
+    const aiProject = {
+      id: 101,
+      projectName: '滨海测试项目',
+      contractNumber: 'HT-AI-101',
+      serviceCategory: '项目管理',
+      projectStatus: '进行中',
+      projectLeader: '张三',
+      currentProgress: 50,
+      taskCount: 0,
+    };
+
+    await page.route(/\/api\/projects\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [aiProject],
+          pagination: { page: 1, limit: 20, total: 1, totalPages: 1 },
+        }),
+      })
+    );
+
+    await page.route('**/api/projects/101/weekly-reports', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: [] }),
+      })
+    );
+
+    await page.route('**/api/projects/101/bidding-info', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: null }),
+      })
+    );
+
+    await page.route('**/api/projects/101', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: aiProject }),
+      })
+    );
+
+    // 按用户问题返回带隐藏动作标记的 AI 回复
+    await page.route('**/api/ai/knowledge-chat', async (route) => {
+      const body = route.request().postDataJSON() as { question?: string };
+      const question = body?.question || '';
+      let answer = '收到。';
+
+      if (question.includes('滨海') || question.includes('项目')) {
+        answer = '好的，正在为您打开。\n[ACTION:OPEN_PROJECT:滨海测试项目]';
+      } else if (question.includes('合同')) {
+        answer = '正在为您打开合同台账。\n[ACTION:NAVIGATE:contract]';
+      } else if (question.includes('知识库')) {
+        answer = '正在为您打开知识库。\n[ACTION:NAVIGATE:knowledge]';
+      }
+
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: { answer },
+        }),
+      });
+    });
+
+    await page.goto('http://localhost:5173/project-manager', {
+      waitUntil: 'domcontentloaded',
+    });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+
+    const chatInput = page.getByPlaceholder('输入你的问题...');
+    const activePageValue = () =>
+      page.evaluate(() => sessionStorage.getItem('activePage'));
+
+    // 1) 打开项目详情
+    await page.getByTitle('AI 智能助手').click();
+    await expect(page.getByText(/森宇专属智能助手/)).toBeVisible({
+      timeout: 10000,
+    });
+    await chatInput.fill('打开滨海测试项目');
+    await chatInput.press('Enter');
+
+    await expect(
+      page.getByText('正在为您打开项目：滨海测试项目')
+    ).toBeVisible({ timeout: 10000 });
+
+    const projectDrawer = page
+      .locator('div.fixed.top-0.right-0')
+      .filter({ hasText: '滨海测试项目' })
+      .last();
+    await expect(projectDrawer.getByText('合同编号: HT-AI-101')).toBeVisible({
+      timeout: 10000,
+    });
+    // 隐藏动作标记不得出现在页面中
+    await expect(page.getByText('[ACTION:OPEN_PROJECT:')).toHaveCount(0);
+    await page.screenshot({
+      path: 'test-results/smoke-ai-assistant-open-project.png',
+    });
+
+    // 关闭项目抽屉 → 自动恢复 AI 聊天，且气泡中无动作标记
+    await projectDrawer.locator('button').first().click();
+    await expect(page.getByText(/森宇专属智能助手/)).toBeVisible({
+      timeout: 5000,
+    });
+    await expect(page.getByText('好的，正在为您打开。').first()).toBeVisible();
+    await expect(page.getByText('[ACTION:OPEN_PROJECT:')).toHaveCount(0);
+
+    // 2) 跳转合同台账
+    await chatInput.fill('打开合同台账');
+    await chatInput.press('Enter');
+    await expect(
+      page.getByText('正在为您打开合同台账...')
+    ).toBeVisible({ timeout: 10000 });
+    await expect.poll(activePageValue).toBe('contractLedger');
+
+    // 3) 返回首页后跳转企业知识库
+    await page.getByRole('button', { name: '工作台首页' }).click();
+    await page.getByTitle('AI 智能助手').waitFor({
+      state: 'visible',
+      timeout: 10000,
+    });
+    await page.getByTitle('AI 智能助手').click();
+    await chatInput.fill('打开企业知识库');
+    await chatInput.press('Enter');
+    await expect(
+      page.getByText('正在为您打开企业知识库...')
+    ).toBeVisible({ timeout: 10000 });
+    await expect.poll(activePageValue).toBe('knowledgeBase');
+    await expect(page.getByText('[ACTION:NAVIGATE:')).toHaveCount(0);
+
+    await page.screenshot({
+      path: 'test-results/smoke-ai-assistant-actions.png',
+    });
+
+    console.log('✅ 冒烟测试通过：AI 助手自然语言打开项目 / 跳转合同台账 / 跳转知识库');
   });
 
   test('项目详情 → 无 WBS 数据时导出报告给出容错提示', async ({ page }) => {
