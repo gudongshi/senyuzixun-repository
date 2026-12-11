@@ -6667,6 +6667,15 @@ app.post('/api/ai/knowledge-chat', authMiddleware, async (req, res) => {
       return res.status(400).json({ success: false, error: '问题不能为空' });
     }
 
+    // v20.11.2：最近 6 轮对话，用于识别“企业/个人”这类续答
+    const history = Array.isArray(req.body.history)
+      ? req.body.history.slice(-6)
+      : [];
+    const historyStr = history
+      .filter((m) => m && typeof m.content === 'string' && m.content.trim())
+      .map((m) => `${m.role === 'ai' ? '助手' : '用户'}：${m.content.trim().slice(0, 500)}`)
+      .join('\n');
+
     console.log(`📋 AI 知识库问答收到问题 [mode=${mode || 'dashboard'}]:`, question.slice(0, 100));
 
     // 查库：如果问题涉及任务，拉取未完成任务列表
@@ -6733,6 +6742,9 @@ app.post('/api/ai/knowledge-chat', authMiddleware, async (req, res) => {
 如果用户说“打开知识库”（未明确说明“企业”还是“个人”），因为系统同时包含“企业知识库”和“个人知识库”，你必须直接在回答中询问用户：“请问您是要打开企业知识库还是个人知识库？”，绝对不要输出任何 [ACTION:NAVIGATE:...] 标记。
 只有当用户明确说出“企业知识库”或“个人知识库”时，才允许输出对应路由键的跳转指令。
 
+【极其重要：多轮对话中断规则】
+如果上一轮对话中，你因为歧义询问了用户“要打开企业还是个人”，而这一轮用户直接回答了“个人”、“个人的”或“企业”、“企业的”，你必须直接输出对应的跳转指令（个人 → [ACTION:NAVIGATE:myfiles]，企业 → [ACTION:NAVIGATE:knowledge]），绝对不准再次反问！只有在用户第一次给出模糊指令时才允许反问。
+
 【隐藏标记纪律（极其重要）】
 1. 不要向用户解释这些标记，不要在正文中重复标记。
 2. 只能使用上方白名单中逐字列出的路由键，不得发明新键、不得使用同义词或拼写变体、不得根据模糊语义胡乱匹配。
@@ -6756,6 +6768,9 @@ ${taskDataStr || '暂无任务数据'}
 1. 绝对不准输出你的分析过程和判断逻辑！
 2. 如果用户查询任务列表，请直接给出最终的清单。
 3. 必须使用 Markdown 格式！请用 "1. " 或 "- " 进行分行列表，每条任务单独一行，适当使用加粗。如果不使用分行，用户将无法阅读！
+【最近对话上下文】
+${historyStr || '（无）'}
+
 用户问题：${question}`;
     } else {
       // 大屏模式（默认）：保留所有高管动作
@@ -6786,6 +6801,9 @@ ${taskDataStr || '暂无任务数据'}
 1. 绝对不准输出你的分析过程和判断逻辑！不要解释"状态不为进行中且进度未达100%"这种废话。
 2. 如果用户查询任务列表，请直接给出最终的清单。
 3. 必须使用 Markdown 格式！请用 "1. " 或 "- " 进行分行列表，每条任务单独一行，适当使用加粗。如果不使用分行，用户将无法阅读！
+【最近对话上下文】
+${historyStr || '（无）'}
+
 用户问题：${question}`;
     }
 

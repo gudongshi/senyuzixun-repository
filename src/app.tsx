@@ -8,6 +8,8 @@ import KnowledgeBase from './pages/KnowledgeBase';
 import MyFiles from './pages/MyFiles';
 import OAApproval from './pages/OAApproval';
 import { AuthGate, useAuthUser } from './components/AuthGate';
+import GlobalAiAssistant from './components/ai/GlobalAiAssistant';
+import { AppNavigationProvider } from './contexts/AppNavigationContext';
 
 /**
  * App 入口 (v18.0 RBAC)
@@ -78,7 +80,11 @@ const App = () => {
   return (
     <BrowserRouter>
       <AuthGate loginError={loginError}>
-        <AppRoutes />
+        <AppNavigationProvider>
+          {/* v20.11.2：全局 AI 悬浮球，挂在路由布局层，所有功能页可用 */}
+          <GlobalAiAssistant />
+          <AppRoutes />
+        </AppNavigationProvider>
       </AuthGate>
     </BrowserRouter>
   );

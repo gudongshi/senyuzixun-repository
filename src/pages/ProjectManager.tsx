@@ -4,10 +4,10 @@ import { rateLimitedAI } from '../utils/rateLimiter';
 import {
   Plus, Search, RefreshCw, Eye, Edit, Trash2, X, FileText, Lock,
   LogOut, LayoutDashboard, Building2, ChevronLeft, ChevronRight,
-  Loader2, AlertTriangle, TrendingUp, Bot, Users, DollarSign,
-  Send, ShieldCheck, Globe, Settings, Printer, GitBranch, Download
+  Loader2, AlertTriangle, TrendingUp, Bot, DollarSign,
+  ShieldCheck, Globe, Settings, Printer, GitBranch, Download
 } from 'lucide-react';
-import Sidebar, { type PageKey } from '../components/layout/Sidebar';
+import Sidebar from '../components/layout/Sidebar';
 import SiteHubManager from '../components/site/SiteHubManager';
 import PrintAllocation from '../components/print/PrintAllocation';
 import KnowledgeBase from './KnowledgeBase';
@@ -26,6 +26,11 @@ import CompanySettings from '../components/CompanySettings';
 import ProjectWbsTree from '../components/wbs/ProjectWbsTree';
 import { useProjectWbsStatus } from '../hooks/useProjectWbsStatus';
 import { exportProjectReport } from '../utils/exportProjectReport';
+import { useAppNavigation } from '../contexts/AppNavigationContext';
+import {
+  openGlobalAiAssistant,
+  suppressGlobalAiAssistant,
+} from '../components/ai/GlobalAiAssistant';
 
 // ============================================================
 // 类型定义
@@ -163,11 +168,6 @@ interface UserInfo {
   /** v18.8 基础数据管理（修改在职人数），仅超级管理员可授予 */
   can_admin_basic_data?: boolean;
   roles?: { dashboard?: boolean; [key: string]: any };
-}
-
-interface ChatMessage {
-  role: 'user' | 'ai';
-  content: string;
 }
 
 // ============================================================
@@ -3259,26 +3259,14 @@ export default function ProjectManager() {
   // ── 合同台账 → 新建项目关联 ──
   const [pendingContractId, setPendingContractId] = useState<string | null>(null);
 
-  // ---- 侧边栏导航（F5 刷新保持当前页）----
-  const [activePage, setActivePage] = useState<PageKey>(() => {
-    const saved = sessionStorage.getItem('activePage');
-    console.log('🔄 [Router] 初始化读取 sessionStorage:', saved);
-    return (saved as PageKey) || 'home';
-  });
+  // ---- 全局导航（与 GlobalAiAssistant 共享 activePage / navigateTo）----
+  const {
+    activePage,
+    navigateTo,
+    pendingAiAction,
+    setPendingAiAction,
+  } = useAppNavigation();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-
-  // 导航时同步到 sessionStorage
-  const navigateTo = useCallback((page: PageKey) => {
-    // v16.5: 上传中拦截 — 全局标记 + 确认弹窗
-    if ((window as any).__isUploading) {
-      const confirmed = window.confirm('⚠️ 文件正在上传中，切换页面会导致上传中断，是否确定离开？');
-      if (!confirmed) return;
-      (window as any).__isUploading = false;
-    }
-    console.log('🔄 [Router] 导航到:', page);
-    sessionStorage.setItem('activePage', page);
-    setActivePage(page);
-  }, []);
 
   // 挂载后打印当前页面（方便 F12 确认）
   useEffect(() => {
@@ -3292,20 +3280,11 @@ export default function ProjectManager() {
   const [qualSearched, setQualSearched] = useState(false);  // 是否已执行过搜索
   const [qualAiLoading, setQualAiLoading] = useState(false); // 是否正在 AI 搜索
 
-  // ---- AI 智能问答助手 ----
-  const [chatOpen, setChatOpen] = useState(false);
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
-  const [chatInput, setChatInput] = useState('');
-  const [chatLoading, setChatLoading] = useState(false);
-  const [loadingText, setLoadingText] = useState('AI 正在理解您的问题...');
-  const [chatHistory, setChatHistory] = useState<string[]>([]);
-  const [historyIndex, setHistoryIndex] = useState<number>(-1);
-  const chatMessagesEndRef = useRef<HTMLDivElement>(null);
-
-  // AI 触发标记：任务面板关闭后自动恢复聊天窗口
+  // ---- AI 助手已抽离为全局组件（GlobalAiAssistant），这里只保留联动状态 ----
+  // AI 触发标记：任务/项目面板关闭后自动恢复聊天窗口
   const wasAiTriggered = useRef<boolean>(false);
 
-  // 任务详情抽屉（AI 触发 OPEN_TASK 时使用）
+  // 任务详情抽屉（全局 AI 触发 OPEN_TASK 时使用）
   const [taskDrawerOpen, setTaskDrawerOpen] = useState(false);
   const [selectedTaskForDrawer, setSelectedTaskForDrawer] = useState<any>(null);
 
@@ -3331,244 +3310,6 @@ export default function ProjectManager() {
       .catch(() => {});
   }, []);
 
-  // ---- AI 智能问答：发送消息 ----
-  const handleSendChat = useCallback(async () => {
-    const question = chatInput.trim();
-    if (!question || chatLoading) return;
-
-    setChatHistory(prev => [question, ...prev.filter(q => q !== question)]);
-    setHistoryIndex(-1);
-
-    const userMsg: ChatMessage = { role: 'user', content: question };
-    setChatMessages(prev => [...prev, userMsg]);
-    setChatInput('');
-    setChatLoading(true);
-    setLoadingText('🤔 AI 正在理解您的问题...');
-
-    const loadingTimer = setInterval(() => {
-      setLoadingText(prev => {
-        if (prev.includes('理解')) return '📊 正在检索数据库...';
-        if (prev.includes('检索')) return '📝 正在生成分析报告...';
-        return prev;
-      });
-    }, 1500);
-
-    try {
-      const resp = await fetch('/api/ai/knowledge-chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question, mode: 'workspace' }),
-      });
-      const result = await resp.json();
-
-      if (result.success) {
-        let aiText = result.data.answer;
-        console.log('🔍 [工作台] 前端已收到 AI 回复:', aiText);
-
-        // OPEN_KPI —— 工作台不支持效能面板，强制覆盖为警告
-        const kpiMatch = aiText.match(/\[ACTION:OPEN_KPI:(.*?)\]/);
-        if (kpiMatch) {
-          aiText = '⚠️ 您当前处于员工工作台，无权限访问人员效能面板。如需查阅，请前往指挥大屏。';
-        }
-
-        // OPEN_OVERVIEW —— 工作台不支持经营总看板，强制覆盖为警告
-        if (aiText.includes('[ACTION:OPEN_OVERVIEW]')) {
-          aiText = '⚠️ 您当前处于员工工作台，无权限访问经营总看板。如需查阅，请前往指挥大屏。';
-        }
-
-        // OPEN_TASK —— 打开任务详情
-        const taskMatch = aiText.match(/\[ACTION:OPEN_TASK:(.*?)\]/);
-        if (taskMatch) {
-          const taskName = taskMatch[1].trim();
-          console.log(`🤖 [工作台] 成功解析动作：打开任务详情 ${taskName}`);
-
-          // 标记 AI 触发了面板，关闭后需恢复聊天
-          wasAiTriggered.current = true;
-          setChatOpen(false);
-
-          fetch(`/api/tasks?search=${encodeURIComponent(taskName)}`)
-            .then(res => res.json())
-            .then(data => {
-              if (data.success && data.data && data.data.length > 0) {
-                const targetTask = data.data.find((t: any) => t['任务名称'] === taskName) || data.data[0];
-                setSelectedTaskForDrawer(targetTask);
-                setTaskDrawerOpen(true);
-              } else {
-                toast.error(`未找到任务：${taskName}`);
-              }
-            });
-
-          aiText = aiText.replace(/\[ACTION:OPEN_TASK:.*?\]/g, '').trim();
-        }
-
-        // v20.11.0：OPEN_PROJECT —— 按项目名搜索并打开项目详情
-        const projectMatches = [...aiText.matchAll(/\[ACTION:OPEN_PROJECT:(.+?)\]/g)];
-        if (projectMatches.length > 0) {
-          setChatOpen(false);
-
-          for (const match of projectMatches) {
-            const projectName = match[1].trim();
-            if (!projectName) continue;
-
-            toast.info(`正在为您打开项目：${projectName}`);
-
-            try {
-              const resp = await fetch(
-                `/api/projects?search=${encodeURIComponent(projectName)}&page=1&limit=20`,
-              );
-              const data = await resp.json();
-              const rows =
-                data.success && Array.isArray(data.data) ? data.data : [];
-
-              if (rows.length === 0) {
-                toast.error(`未找到项目：${projectName}`);
-                continue;
-              }
-
-              const exact = rows.find(
-                (item: any) => item.projectName === projectName,
-              );
-              const target = exact || rows[0];
-              console.log(
-                `🤖 [工作台] 成功解析动作：打开项目详情 ${target.projectName || projectName}`,
-              );
-              // 项目抽屉关闭后自动恢复聊天
-              wasAiTriggered.current = true;
-              handleView(target);
-              break;
-            } catch (err: any) {
-              console.error('❌ [工作台] 打开项目失败:', err?.message || err);
-              toast.error(`打开项目失败：${projectName}`);
-            }
-          }
-        }
-
-        // v20.11.1：NAVIGATE —— 页面跳转（仅接受下列白名单路由键）
-        const navigateMatches = [...aiText.matchAll(/\[ACTION:NAVIGATE:(.+?)\]/g)];
-        if (navigateMatches.length > 0) {
-          const NAVIGATE_PAGE_MAP: Record<
-            string,
-            { page: PageKey; label: string }
-          > = {
-            // 工作台首页
-            home: { page: 'home', label: '工作台首页' },
-            dashboard: { page: 'home', label: '工作台首页' },
-            workspace: { page: 'home', label: '工作台首页' },
-            工作台: { page: 'home', label: '工作台首页' },
-            工作台首页: { page: 'home', label: '工作台首页' },
-
-            // 人员资质
-            qualifications: { page: 'qualifications', label: '人员资质' },
-            qualification: { page: 'qualifications', label: '人员资质' },
-            personnel: { page: 'qualifications', label: '人员资质' },
-            人员资质: { page: 'qualifications', label: '人员资质' },
-
-            // 官网管理
-            sitehub: { page: 'siteHub', label: '官网管理' },
-            website: { page: 'siteHub', label: '官网管理' },
-            site: { page: 'siteHub', label: '官网管理' },
-            官网管理: { page: 'siteHub', label: '官网管理' },
-
-            // 打印分摊
-            print: { page: 'print', label: '打印分摊' },
-            printdist: { page: 'print', label: '打印分摊' },
-            printdistribution: { page: 'print', label: '打印分摊' },
-            printing: { page: 'print', label: '打印分摊' },
-            打印分摊: { page: 'print', label: '打印分摊' },
-
-            // 企业知识库
-            knowledge: { page: 'knowledgeBase', label: '企业知识库' },
-            knowledgebase: { page: 'knowledgeBase', label: '企业知识库' },
-            enterpriseknowledge: { page: 'knowledgeBase', label: '企业知识库' },
-            kb: { page: 'knowledgeBase', label: '企业知识库' },
-            企业知识库: { page: 'knowledgeBase', label: '企业知识库' },
-
-            // 个人知识库
-            myfiles: { page: 'myFiles', label: '个人知识库' },
-            personalfiles: { page: 'myFiles', label: '个人知识库' },
-            personalknowledge: { page: 'myFiles', label: '个人知识库' },
-            personalknowledgebase: { page: 'myFiles', label: '个人知识库' },
-            个人知识库: { page: 'myFiles', label: '个人知识库' },
-
-            // OA 审批
-            oa: { page: 'oaApproval', label: 'OA 审批' },
-            oaapproval: { page: 'oaApproval', label: 'OA 审批' },
-            approval: { page: 'oaApproval', label: 'OA 审批' },
-            审批: { page: 'oaApproval', label: 'OA 审批' },
-            oa审批: { page: 'oaApproval', label: 'OA 审批' },
-
-            // 发票提取器
-            invoice: { page: 'invoiceExtractor', label: '发票提取器' },
-            invoiceextractor: { page: 'invoiceExtractor', label: '发票提取器' },
-            发票提取器: { page: 'invoiceExtractor', label: '发票提取器' },
-
-            // 合同提取
-            contractextractor: { page: 'contractExtractor', label: '合同提取' },
-            extractor: { page: 'contractExtractor', label: '合同提取' },
-            合同提取: { page: 'contractExtractor', label: '合同提取' },
-
-            // 合同台账
-            contract: { page: 'contractLedger', label: '合同台账' },
-            contracts: { page: 'contractLedger', label: '合同台账' },
-            contractledger: { page: 'contractLedger', label: '合同台账' },
-            ledger: { page: 'contractLedger', label: '合同台账' },
-            合同台账: { page: 'contractLedger', label: '合同台账' },
-
-            // 系统设置
-            settings: { page: 'settings', label: '系统设置' },
-            system: { page: 'settings', label: '系统设置' },
-            系统设置: { page: 'settings', label: '系统设置' },
-          };
-
-          setChatOpen(false);
-
-          for (const match of navigateMatches) {
-            const rawTarget = match[1].trim();
-            // 兼容大小写、空格、下划线与连字符（如 OA_Approval / print-dist）
-            const normalizedKey = rawTarget
-              .toLowerCase()
-              .replace(/[\s_-]/g, '');
-            const config =
-              NAVIGATE_PAGE_MAP[normalizedKey] || NAVIGATE_PAGE_MAP[rawTarget];
-
-            if (!config) {
-              toast.error(`暂不支持跳转：${rawTarget}`);
-              continue;
-            }
-
-            toast.info(`正在为您打开${config.label}...`);
-            console.log(
-              `🤖 [工作台] 成功解析动作：跳转 ${config.page}（${rawTarget}）`,
-            );
-            navigateTo(config.page);
-            break;
-          }
-        }
-
-        // 统一清除所有隐藏动作标记，避免出现在 AI 气泡中
-        aiText = aiText.replace(/\[ACTION:[^\]]*\]/g, '').trim();
-
-        if (aiText) {
-          setChatMessages(prev => [...prev, { role: 'ai', content: aiText }]);
-        }
-      } else {
-        setChatMessages(prev => [...prev, { role: 'ai', content: '抱歉，AI 回答暂时不可用，请稍后重试。' }]);
-      }
-    } catch (err: any) {
-      console.error('❌ [工作台] AI 问答请求失败:', err.message);
-      setChatMessages(prev => [...prev, { role: 'ai', content: '网络错误，请稍后重试。' }]);
-    } finally {
-      clearInterval(loadingTimer);
-      setChatLoading(false);
-    }
-  }, [chatInput, chatLoading]);
-
-  // 聊天消息自动滚动到底部
-  useEffect(() => {
-    if (chatOpen) {
-      chatMessagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-    }
-  }, [chatMessages, chatOpen]);
 
   // 获取项目列表
   const fetchProjects = useCallback(async (page = 1) => {
@@ -3628,7 +3369,7 @@ export default function ProjectManager() {
     setEditingProject(null);
     setAutoOpenBidding(false);
     setFormModalOpen(true);
-    setActivePage('home');
+    navigateTo('home');
   };
 
   // 打开编辑弹窗
@@ -3667,6 +3408,30 @@ export default function ProjectManager() {
       setWeeklyReportModalOpen(true);
     }
   };
+
+  // ---- 接收全局 AI 下发的 OPEN_PROJECT / OPEN_TASK 动作 ----
+  useEffect(() => {
+    if (!pendingAiAction) return;
+
+    if (pendingAiAction.type === 'openProject') {
+      wasAiTriggered.current = true;
+      handleView(pendingAiAction.project);
+    } else if (pendingAiAction.type === 'openTask') {
+      wasAiTriggered.current = true;
+      setSelectedTaskForDrawer(pendingAiAction.task);
+      setTaskDrawerOpen(true);
+    }
+
+    setPendingAiAction(null);
+    // handleView 为稳定的 UI 打开动作，不需要加入依赖
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingAiAction, setPendingAiAction]);
+
+  // ---- 全屏周报弹窗打开时，临时隐藏全局 AI 悬浮球 ----
+  useEffect(() => {
+    suppressGlobalAiAssistant(weeklyReportModalOpen);
+    return () => suppressGlobalAiAssistant(false);
+  }, [weeklyReportModalOpen]);
 
   // 打开删除确认
   const handleDeleteClick = (project: Project) => {
@@ -3978,7 +3743,7 @@ export default function ProjectManager() {
             className="saas-card group p-4 cursor-pointer"
             onClick={() => {
               console.log('🤖 用户点击 AI 智能助理卡片');
-              setChatOpen(true);
+              openGlobalAiAssistant();
             }}
           >
             <div className="flex items-center gap-3 mb-3">
@@ -4193,7 +3958,7 @@ export default function ProjectManager() {
           setSelectedProject(null);
           // AI 触发的项目详情关闭后，自动恢复聊天窗口
           if (wasAiTriggered.current) {
-            setChatOpen(true);
+            openGlobalAiAssistant();
             wasAiTriggered.current = false;
           }
         }}
@@ -4234,161 +3999,6 @@ export default function ProjectManager() {
         onCancel={() => { setDeleteConfirmOpen(false); setDeletingProject(null); }}
         loading={deleting}
       />
-
-      {/* ============================================================ */}
-      {/* AI 智能问答助手 —— 悬浮球 + 聊天面板 */}
-      {/* ============================================================ */}
-
-      {/* AI 悬浮球 —— 弹窗/面板打开时隐身 */}
-      <button
-        onClick={() => setChatOpen(true)}
-        className={`fixed z-[9999] w-14 h-14 rounded-full bg-gradient-to-br from-cyan-500 to-blue-700 shadow-lg shadow-blue-500/40 flex items-center justify-center transition-all duration-300 hover:scale-110 hover:shadow-blue-500/60 group bottom-20 right-8 ${
-          chatOpen || weeklyReportModalOpen ? 'opacity-0 pointer-events-none' : 'opacity-100'
-        }`}
-        title="AI 智能助手"
-      >
-        <span className="absolute inset-0 rounded-full bg-cyan-400/30 animate-ping [animation-duration:3s]" />
-        <Bot className="size-7 text-white relative z-10" />
-        <span className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-emerald-400 border-2 border-white animate-pulse" />
-      </button>
-
-      {/* Chat Panel */}
-      {chatOpen && (
-        <>
-          {/* Overlay */}
-          <div
-            className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-40"
-            onClick={() => setChatOpen(false)}
-          />
-
-          {/* Panel */}
-          <div className="fixed bottom-24 right-8 w-[420px] max-w-[90vw] h-[600px] max-h-[70vh] bg-white border border-slate-200 rounded-2xl z-50 shadow-2xl shadow-slate-900/10 flex flex-col overflow-hidden animate-in slide-in-from-bottom-4 duration-300">
-            {/* Header */}
-            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 bg-slate-50 shrink-0">
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-cyan-500 to-blue-700 flex items-center justify-center">
-                  <Bot className="size-4 text-white" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900 leading-tight">
-                    🤖 森宇专属智能助手
-                  </h3>
-                  <p className="text-[10px] text-slate-500">Powered by 通义千问</p>
-                </div>
-              </div>
-              <button
-                onClick={() => setChatOpen(false)}
-                className="w-7 h-7 rounded-full border border-slate-200 text-slate-500 hover:text-slate-900 hover:border-slate-300 transition-all duration-200 flex items-center justify-center"
-              >
-                <X size={14} />
-              </button>
-            </div>
-
-            {/* Messages */}
-            <div className="flex-1 overflow-y-auto p-4 space-y-3 scrollbar-thin scrollbar-thumb-slate-300 scrollbar-track-transparent">
-              {chatMessages.length === 0 ? (
-                <div className="flex flex-col items-center justify-center h-full text-center">
-                  <Bot className="size-10 text-slate-300 mb-2" />
-                  <p className="text-slate-500 text-sm">我是你的专属智能助手</p>
-                  <p className="text-slate-400 text-xs mt-1">可以问我关于公司、项目或系统的问题</p>
-                </div>
-              ) : (
-                chatMessages.map((msg, idx) => (
-                  <div
-                    key={idx}
-                    className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
-                  >
-                    {msg.role === 'ai' && (
-                      <div className="w-7 h-7 rounded-full bg-gradient-to-br from-cyan-500 to-blue-700 flex items-center justify-center shrink-0 mr-2 mt-1">
-                        <Bot className="size-3.5 text-white" />
-                      </div>
-                    )}
-                    <div
-                      className={`max-w-[80%] px-3.5 py-2.5 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap break-words ${
-                        msg.role === 'user'
-                          ? 'bg-blue-600 text-white rounded-br-md'
-                          : 'bg-slate-50 text-slate-800 rounded-bl-md border border-slate-200'
-                      }`}
-                    >
-                      {msg.content}
-                    </div>
-                    {msg.role === 'user' && (
-                      <div className="w-7 h-7 rounded-full bg-slate-200 flex items-center justify-center shrink-0 ml-2 mt-1">
-                        <Users className="size-3.5 text-slate-600" />
-                      </div>
-                    )}
-                  </div>
-                ))
-              )}
-              {chatLoading && (
-                <div className="flex items-center gap-2 text-slate-500 text-xs pl-9 animate-pulse">
-                  <Loader2 className="size-3 animate-spin" />
-                  <span>{loadingText}</span>
-                </div>
-              )}
-              <div ref={chatMessagesEndRef} />
-            </div>
-
-            {/* 免责声明 */}
-            <div className="text-[10px] text-slate-400 text-center pb-2">
-              本回答基于系统检索生成，以现行规范原文与公司正式制度为准，关键决策须人工复核。
-            </div>
-
-            {/* Input */}
-            <div className="px-4 py-3 border-t border-slate-200 bg-slate-50 shrink-0">
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={chatInput}
-                  onChange={(e) => setChatInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
-                      e.preventDefault();
-                      handleSendChat();
-                      return;
-                    }
-                    if (e.key === 'ArrowUp') {
-                      e.preventDefault();
-                      if (historyIndex < chatHistory.length - 1) {
-                        const nextIdx = historyIndex + 1;
-                        setHistoryIndex(nextIdx);
-                        setChatInput(chatHistory[nextIdx]);
-                      }
-                      return;
-                    }
-                    if (e.key === 'ArrowDown') {
-                      e.preventDefault();
-                      if (historyIndex > 0) {
-                        const nextIdx = historyIndex - 1;
-                        setHistoryIndex(nextIdx);
-                        setChatInput(chatHistory[nextIdx]);
-                      } else if (historyIndex === 0) {
-                        setHistoryIndex(-1);
-                        setChatInput('');
-                      }
-                      return;
-                    }
-                  }}
-                  placeholder="输入你的问题..."
-                  disabled={chatLoading}
-                  className="flex-1 px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/20 transition-all disabled:opacity-50"
-                />
-                <button
-                  onClick={handleSendChat}
-                  disabled={!chatInput.trim() || chatLoading}
-                  className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 hover:bg-blue-700 transition-all disabled:opacity-40 disabled:cursor-not-allowed"
-                >
-                  {chatLoading ? (
-                    <Loader2 className="size-4 animate-spin" />
-                  ) : (
-                    <Send className="size-4" />
-                  )}
-                </button>
-              </div>
-            </div>
-          </div>
-        </>
-      )}
 
       {/* ============================================================ */}
       {/* 人员资质查询弹窗 */}
@@ -4577,7 +4187,7 @@ export default function ProjectManager() {
           setSelectedTaskForDrawer(null);
           // AI 触发的任务面板关闭后，自动恢复聊天窗口
           if (wasAiTriggered.current) {
-            setChatOpen(true);
+            openGlobalAiAssistant();
             wasAiTriggered.current = false;
           }
         }}

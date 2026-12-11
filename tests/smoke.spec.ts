@@ -1469,8 +1469,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     const homeNav = page.getByRole('button', { name: '工作台首页' });
     await expect(homeNav).toHaveCSS('background-color', 'rgb(239, 246, 255)'); // blue-50
 
-    // v20.11.1 版本号
-    await expect(page.getByText('System v20.11.1')).toBeVisible();
+    // v20.11.2 版本号
+    await expect(page.getByText('System v20.11.2')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
@@ -1880,6 +1880,15 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByText(/森宇专属智能助手/)).toBeVisible({
       timeout: 10000,
     });
+    // v20.11.2：面板打开后输入框自动聚焦
+    await expect(chatInput).toBeFocused();
+
+    // v20.11.2：普通回答结束后，焦点自动回到输入框
+    await chatInput.fill('你好');
+    await chatInput.press('Enter');
+    await expect(page.getByText('收到。')).toBeVisible({ timeout: 10000 });
+    await expect(chatInput).toBeFocused();
+
     await chatInput.fill('打开滨海测试项目');
     await chatInput.press('Enter');
 
@@ -1936,6 +1945,31 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     });
 
     console.log('✅ 冒烟测试通过：AI 助手自然语言打开项目 / 跳转合同台账 / 跳转知识库');
+  });
+
+  test('全局 AI 悬浮球 → 非工作台路由仍可见且自动聚焦', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    // /clients 是独立路由（不经过 ProjectManager 的工作台布局）
+    await page.goto('http://localhost:5173/clients', {
+      waitUntil: 'domcontentloaded',
+    });
+
+    const ball = page.getByTitle('AI 智能助手');
+    await expect(ball).toBeVisible({ timeout: 15000 });
+
+    await ball.click();
+    const input = page.getByPlaceholder('输入你的问题...');
+    await expect(input).toBeVisible({ timeout: 10000 });
+    await expect(input).toBeFocused();
+
+    await page.screenshot({
+      path: 'test-results/smoke-global-ai-assistant.png',
+    });
+
+    console.log('✅ 冒烟测试通过：全局 AI 悬浮球在独立路由可用且输入框自动聚焦');
   });
 
   test('项目详情 → 无 WBS 数据时导出报告给出容错提示', async ({ page }) => {
