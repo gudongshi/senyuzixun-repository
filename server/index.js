@@ -2873,7 +2873,9 @@ async function recalculateProjectAnalysis(projectId, projectOverride = null) {
     .from('weekly_reports')
     .select('monthly_completed_value, monthly_direct_cost, monthly_dept_cost, monthly_company_cost, monthly_external_payment, monthly_tax, monthly_received_amount')
     .eq('project_id', projectId)
-    .eq('report_type', 'monthly');
+    .eq('report_type', 'monthly')
+    // v20.12.0：只有审批通过（历史数据为 null）的月报才计入分析快照
+    .or('approval_status.eq.approved,approval_status.is.null');
 
   if (reportsError) throw reportsError;
 
@@ -4136,6 +4138,11 @@ const WEEKLY_REPORT_FIELD_MAP_TO_DB = {
   depositReturned: 'deposit_returned',
   progressNodes: 'progress_nodes',
   externalPaymentRatio: 'external_payment_ratio',
+  // v20.12.0：审批流
+  approvalStatus: 'approval_status',
+  approverId: 'approver_id',
+  rejectReason: 'reject_reason',
+  approvedAt: 'approved_at',
 };
 
 const WEEKLY_REPORT_FIELD_MAP_FROM_DB = {
@@ -4174,6 +4181,11 @@ const WEEKLY_REPORT_FIELD_MAP_FROM_DB = {
   deposit_returned: 'depositReturned',
   progress_nodes: 'progressNodes',
   external_payment_ratio: 'externalPaymentRatio',
+  // v20.12.0：审批流
+  approval_status: 'approvalStatus',
+  approver_id: 'approverId',
+  reject_reason: 'rejectReason',
+  approved_at: 'approvedAt',
 };
 
 // 财务专用字段（仅财务接口可更新）
@@ -4186,6 +4198,11 @@ const FINANCIAL_FIELDS = [
 // 周报表单允许填报人维护“本月成本/税金”；累计财务字段仍只允许财务批量接口更新
 const REPORT_FORM_READONLY_FINANCIAL_FIELDS = [
   'cumulativeDirectCost', 'cumulativeDeptCost', 'cumulativeCompanyCost', 'cumulativeTax',
+];
+
+// v20.12.0：审批字段只能由审批接口修改，普通编辑接口禁止写入
+const REPORT_APPROVAL_PROTECTED_FIELDS = [
+  'approvalStatus', 'approverId', 'rejectReason', 'approvedAt',
 ];
 
 // 周报请求 → 数据库记录
@@ -4244,6 +4261,86 @@ async function projectHasWbsNodes(projectId) {
     console.warn('⚠️ 检查项目 WBS 节点异常，按无 WBS 处理:', err.message);
     return false;
   }
+}
+
+// ============================================================
+// v20.12.0：周报审批流辅助函数
+// ============================================================
+function normalizePersonName(name) {
+  return String(name || '').replace(/（企业）|\(企业\)/g, '').trim();
+}
+
+/** 超级管理员 / 系统管理员视为“管理员”，提交即自动通过 */
+function isReportAdmin(req) {
+  return !!req.user && (req.user.role === 'super_admin' || req.user.role === 'sys_admin');
+}
+
+/** 当前登录人是否为项目负责人（含实际项目负责人） */
+function isProjectLeaderUser(req, project) {
+  const userName = normalizePersonName(req.user?.name);
+  if (!userName || !project) return false;
+
+  return ['项目负责人', '实际项目负责人'].some((field) => {
+    const leader = normalizePersonName(project[field]);
+    if (!leader) return false;
+    return (
+      leader === userName ||
+      leader.includes(userName) ||
+      userName.includes(leader)
+    );
+  });
+}
+
+/**
+ * 审批通过后，把周报中的进度/最近周报日期同步到项目主表。
+ * WBS 项目仍以 WBS 汇总进度为准，不覆盖“当前进度”。
+ */
+async function applyApprovedReportToProject(report, project) {
+  const projectId = report.project_id;
+  const rawProgress = report.current_progress;
+  const hasProgress =
+    rawProgress !== undefined && rawProgress !== null && rawProgress !== '';
+  const parsedProgress = hasProgress ? Number(rawProgress) : null;
+
+  const projectHasWbs = await projectHasWbsNodes(projectId);
+  const projectUpdate = {};
+  let wbsProgressIgnored = false;
+
+  if (hasProgress && Number.isFinite(parsedProgress)) {
+    if (projectHasWbs) {
+      wbsProgressIgnored = true;
+      console.log(
+        `🛡️ 项目 ${projectId} 已配置 WBS，忽略审批周报进度 ${parsedProgress}%，以 WBS 汇总为准`,
+      );
+    } else {
+      projectUpdate['当前进度'] = parsedProgress;
+    }
+  }
+
+  const existingLastDate = project?.['最近周报日期']
+    ? String(project['最近周报日期']).slice(0, 10)
+    : '';
+  const nextReportDate = String(report.report_date || '').slice(0, 10);
+  if (nextReportDate && (!existingLastDate || nextReportDate >= existingLastDate)) {
+    projectUpdate['最近周报日期'] = nextReportDate;
+  }
+
+  if (Object.keys(projectUpdate).length > 0) {
+    const { error } = await supabase
+      .from('projects')
+      .update(projectUpdate)
+      .eq('id', projectId)
+      .neq('项目状态', '已删除');
+    if (error) throw error;
+  }
+
+  console.log(
+    `✅ 审批通过后项目主表已同步: projectId=${projectId}, ` +
+    `进度=${projectUpdate['当前进度'] ?? (wbsProgressIgnored ? 'WBS 汇总托管' : '未变更')}, ` +
+    `最近周报日期=${projectUpdate['最近周报日期'] ?? '未变更'}`,
+  );
+
+  return { wbsProgressIgnored, projectUpdate };
 }
 
 // ============================================================
@@ -4335,6 +4432,17 @@ app.post('/api/weekly-reports', authMiddleware, async (req, res) => {
 
     const record = mapWeeklyReportToDb(req.body);
 
+    // v20.12.0：管理员提交直接通过；普通员工提交进入待审批，且暂不更新项目进度
+    const autoApproved = isReportAdmin(req);
+    const approvalStatus = autoApproved ? 'approved' : 'pending';
+    const submitterId = String(
+      req.user?.id ?? req.user?.user_id ?? req.user?.name ?? '',
+    );
+    record.approval_status = approvalStatus;
+    record.approver_id = autoApproved ? submitterId : null;
+    record.reject_reason = null;
+    record.approved_at = autoApproved ? new Date().toISOString() : null;
+
     const { data, error } = await supabase
       .from('weekly_reports')
       .insert(record)
@@ -4346,63 +4454,49 @@ app.post('/api/weekly-reports', authMiddleware, async (req, res) => {
       return res.status(500).json({ success: false, error: error.message });
     }
 
-    // 回写项目主表：最近报告日期只前进、不回退
-    // 若项目已配置 WBS，则忽略前端进度，以 WBS 触发器汇总值为准
-    const projectHasWbs = await projectHasWbsNodes(projectId);
-    const projectUpdate = {};
-    let wbsProgressIgnored = false;
+    const mappedReport = mapWeeklyReportFromDb(data);
 
-    if (hasProgress) {
-      if (projectHasWbs) {
-        wbsProgressIgnored = true;
-        console.log(
-          `🛡️ 项目 ${projectId} 已配置 WBS，忽略周报进度 ${parsedProgress}%，以 WBS 汇总为准`
-        );
-      } else {
-        projectUpdate['当前进度'] = parsedProgress;
-      }
-    }
-
-    const existingLastDate = project['最近周报日期']
-      ? String(project['最近周报日期']).slice(0, 10)
-      : '';
-    const nextReportDate = String(reportDate).slice(0, 10);
-    if (!existingLastDate || nextReportDate >= existingLastDate) {
-      projectUpdate['最近周报日期'] = nextReportDate;
-    }
-
-    if (Object.keys(projectUpdate).length > 0) {
-      const { error: projectUpdateError } = await supabase
-        .from('projects')
-        .update(projectUpdate)
-        .eq('id', projectId)
-        .neq('项目状态', '已删除');
-
-      if (projectUpdateError) {
-        console.error(`❌ 周报已创建，但同步项目主表失败 (projectId=${projectId}):`, projectUpdateError);
-        return res.status(201).json({
-          success: true,
-          data: mapWeeklyReportFromDb(data),
-          warning: wbsProgressIgnored
-            ? '周报已保存；项目已启用 WBS，进度不会覆盖项目主表；但最近周报日期同步失败，请联系管理员'
-            : '周报已保存，但项目进度同步失败，请联系管理员',
-        });
-      }
-
+    // 待审批：只保存周报本身，绝不触碰项目进度 / 最近周报日期 / 分析快照
+    if (approvalStatus === 'pending') {
       console.log(
-        `✅ 项目主表已同步: projectId=${projectId}, ` +
-        `进度=${projectUpdate['当前进度'] ?? (wbsProgressIgnored ? 'WBS 汇总托管' : '未变更')}, ` +
-        `最近周报日期=${projectUpdate['最近周报日期'] ?? '未变更'}`
+        `📥 周报已提交待审批: id=${data.id}, projectId=${projectId}, createdBy=${createdBy}`,
       );
+      return res.status(201).json({
+        success: true,
+        data: mappedReport,
+        approvalStatus,
+        message: '周报已提交，等待领导审批',
+      });
     }
 
-    // 周报新增后重算项目分析快照（读取最新的项目当前进度）
+    // 自动通过（管理员本人提交）：沿用原有项目主表同步逻辑
+    let wbsProgressIgnored = false;
+    try {
+      const applied = await applyApprovedReportToProject(data, project);
+      wbsProgressIgnored = applied.wbsProgressIgnored;
+    } catch (projectUpdateError) {
+      console.error(
+        `❌ 周报已创建，但同步项目主表失败 (projectId=${projectId}):`,
+        projectUpdateError,
+      );
+      return res.status(201).json({
+        success: true,
+        data: mappedReport,
+        approvalStatus,
+        warning: wbsProgressIgnored
+          ? '周报已保存；项目已启用 WBS，进度不会覆盖项目主表；但最近周报日期同步失败，请联系管理员'
+          : '周报已保存，但项目进度同步失败，请联系管理员',
+      });
+    }
+
+    // 仅审批通过后才重算项目分析快照
     void scheduleProjectAnalysis(projectId);
 
-    console.log('✅ 周报创建成功:', data.id, '项目ID:', projectId);
+    console.log('✅ 周报创建成功（自动通过）:', data.id, '项目ID:', projectId);
     res.status(201).json({
       success: true,
-      data: mapWeeklyReportFromDb(data),
+      approvalStatus,
+      data: mappedReport,
       ...(wbsProgressIgnored
         ? {
             warning:
@@ -4452,6 +4546,278 @@ app.get('/api/weekly-reports', authMiddleware, async (req, res) => {
     });
   } catch (err) {
     console.error('❌ 获取周报列表异常:', err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// ============================================================
+// v20.12.0 接口 2.1：GET /api/weekly-reports/pending - 待审批列表
+// 必须定义在 /:id 之前，避免 "pending" 被当作 id
+// ============================================================
+app.get('/api/weekly-reports/pending', authMiddleware, async (req, res) => {
+  try {
+    const page = Math.max(parseInt(req.query.page) || 1, 1);
+    const limit = Math.min(Math.max(parseInt(req.query.limit) || 20, 1), 100);
+    const offset = (page - 1) * limit;
+    const admin = isReportAdmin(req);
+
+    let allowedProjectIds = null;
+    if (!admin) {
+      const userName = normalizePersonName(req.user?.name);
+      if (!userName) {
+        return res.json({
+          success: true,
+          data: [],
+          total: 0,
+          pagination: { page, limit, total: 0, totalPages: 0 },
+        });
+      }
+
+      const { data: projects, error: projectsError } = await supabase
+        .from('projects')
+        .select('id, 项目负责人, 实际项目负责人')
+        .neq('项目状态', '已删除');
+      if (projectsError) throw projectsError;
+
+      allowedProjectIds = (projects || [])
+        .filter((project) => {
+          const leaders = [
+            normalizePersonName(project['项目负责人']),
+            normalizePersonName(project['实际项目负责人']),
+          ];
+          return leaders.some(
+            (leader) =>
+              leader &&
+              (leader === userName ||
+                leader.includes(userName) ||
+                userName.includes(leader)),
+          );
+        })
+        .map((project) => project.id);
+
+      if (allowedProjectIds.length === 0) {
+        return res.json({
+          success: true,
+          data: [],
+          total: 0,
+          pagination: { page, limit, total: 0, totalPages: 0 },
+        });
+      }
+    }
+
+    let query = supabase
+      .from('weekly_reports')
+      .select('*', { count: 'exact' })
+      .eq('approval_status', 'pending');
+
+    if (allowedProjectIds) {
+      query = query.in('project_id', allowedProjectIds);
+    }
+
+    const { data, error, count } = await query
+      .order('report_date', { ascending: false })
+      .range(offset, offset + limit - 1);
+
+    if (error) {
+      const message = /approval_status|column .* does not exist/i.test(
+        error.message || '',
+      )
+        ? '周报审批字段尚未初始化，请先在 Supabase 执行 v20.12.0 迁移 SQL'
+        : error.message;
+      throw new Error(message);
+    }
+
+    const projectIds = [...new Set((data || []).map((report) => report.project_id))];
+    const projectMap = new Map();
+    if (projectIds.length > 0) {
+      const { data: projects, error: projectError } = await supabase
+        .from('projects')
+        .select('id, 项目名称, 项目负责人, 实际项目负责人')
+        .in('id', projectIds);
+
+      if (projectError) {
+        console.warn('⚠️ 待审批列表补充项目信息失败:', projectError.message);
+      } else {
+        (projects || []).forEach((project) => projectMap.set(project.id, project));
+      }
+    }
+
+    const list = (data || []).map((report) => {
+      const project = projectMap.get(report.project_id);
+      return {
+        ...mapWeeklyReportFromDb(report),
+        projectName: project?.['项目名称'] || '',
+        projectLeader:
+          project?.['实际项目负责人'] || project?.['项目负责人'] || '',
+      };
+    });
+
+    res.json({
+      success: true,
+      data: list,
+      total: count || 0,
+      pagination: {
+        page,
+        limit,
+        total: count || 0,
+        totalPages: Math.ceil((count || 0) / limit),
+      },
+    });
+  } catch (err) {
+    console.error('❌ 获取待审批周报失败:', err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// ============================================================
+// v20.12.0 接口 2.2：POST /api/weekly-reports/:id/approve - 审批通过/驳回
+// ============================================================
+app.post('/api/weekly-reports/:id/approve', authMiddleware, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const action = req.body?.action;
+    const reason = String(req.body?.reason || '').trim();
+
+    if (!['approve', 'reject'].includes(action)) {
+      return res.status(400).json({
+        success: false,
+        error: "action 必须为 'approve' 或 'reject'",
+      });
+    }
+
+    const { data: report, error: findError } = await supabase
+      .from('weekly_reports')
+      .select('*')
+      .eq('id', id)
+      .single();
+
+    if (findError) {
+      if (findError.code === 'PGRST116') {
+        return res.status(404).json({ success: false, error: '周报不存在' });
+      }
+      throw findError;
+    }
+
+    if (report.approval_status !== 'pending') {
+      return res.status(409).json({
+        success: false,
+        error: '该周报已处理，无需重复审批',
+      });
+    }
+
+    const { data: project, error: projectError } = await supabase
+      .from('projects')
+      .select('*')
+      .eq('id', report.project_id)
+      .single();
+
+    if (projectError || !project) {
+      return res.status(404).json({
+        success: false,
+        error: '关联项目不存在，无法审批',
+      });
+    }
+
+    if (!isReportAdmin(req) && !isProjectLeaderUser(req, project)) {
+      return res.status(403).json({
+        success: false,
+        error: '仅项目负责人或管理员可以审批',
+      });
+    }
+
+    const approverId = String(
+      req.user?.id ?? req.user?.user_id ?? req.user?.name ?? '',
+    );
+
+    if (action === 'reject') {
+      if (!reason) {
+        return res.status(400).json({
+          success: false,
+          error: '驳回时必须填写驳回原因',
+        });
+      }
+
+      const { data: updated, error: updateError } = await supabase
+        .from('weekly_reports')
+        .update({
+          approval_status: 'rejected',
+          approver_id: approverId,
+          reject_reason: reason,
+          approved_at: null,
+        })
+        .eq('id', id)
+        .select()
+        .single();
+      if (updateError) throw updateError;
+
+      console.log(
+        `❌ 周报已驳回: id=${id}, approver=${req.user?.name || approverId}, reason=${reason}`,
+      );
+      return res.json({
+        success: true,
+        data: mapWeeklyReportFromDb(updated),
+        approvalStatus: 'rejected',
+        message: '已驳回，项目进度未变更',
+      });
+    }
+
+    // 通过：先落审批状态，再同步项目主表（重复点击会命中上面的 409）
+    const { data: updated, error: updateError } = await supabase
+      .from('weekly_reports')
+      .update({
+        approval_status: 'approved',
+        approver_id: approverId,
+        reject_reason: null,
+        approved_at: new Date().toISOString(),
+      })
+      .eq('id', id)
+      .select()
+      .single();
+    if (updateError) throw updateError;
+
+    let wbsProgressIgnored = false;
+    try {
+      const applied = await applyApprovedReportToProject(updated, project);
+      wbsProgressIgnored = applied.wbsProgressIgnored;
+    } catch (projectUpdateError) {
+      console.error(
+        `❌ 审批已通过，但项目主表同步失败 (projectId=${report.project_id}):`,
+        projectUpdateError,
+      );
+      // 回滚审批状态，保证“项目未更新”与“周报未通过”一致，允许重新审批
+      const { error: rollbackError } = await supabase
+        .from('weekly_reports')
+        .update({
+          approval_status: 'pending',
+          approver_id: null,
+          approved_at: null,
+        })
+        .eq('id', id);
+      if (rollbackError) {
+        console.error('❌ 审批状态回滚失败:', rollbackError.message);
+      }
+      return res.status(500).json({
+        success: false,
+        error: `项目进度同步失败，审批未生效：${projectUpdateError.message}`,
+        data: { ...mapWeeklyReportFromDb(updated), approvalStatus: 'pending' },
+      });
+    }
+
+    // 审批通过后才重算分析快照
+    void scheduleProjectAnalysis(report.project_id);
+    console.log(
+      `✅ 周报审批通过: id=${id}, approver=${req.user?.name || approverId}, projectId=${report.project_id}`,
+    );
+
+    res.json({
+      success: true,
+      data: mapWeeklyReportFromDb(updated),
+      approvalStatus: 'approved',
+      wbsProgressIgnored,
+      message: '审批通过，项目进度已更新',
+    });
+  } catch (err) {
+    console.error('❌ 审批周报异常:', err);
     res.status(500).json({ success: false, error: err.message });
   }
 });
@@ -4516,7 +4882,10 @@ app.put('/api/weekly-reports/:id', authMiddleware, async (req, res) => {
     // 仅过滤累计财务字段；本月成本/税金允许周报表单填报人修改
     const safeBody = {};
     for (const [key, value] of Object.entries(req.body)) {
-      if (!REPORT_FORM_READONLY_FINANCIAL_FIELDS.includes(key)) {
+      if (
+        !REPORT_FORM_READONLY_FINANCIAL_FIELDS.includes(key) &&
+        !REPORT_APPROVAL_PROTECTED_FIELDS.includes(key)
+      ) {
         safeBody[key] = value;
       }
     }
@@ -6716,6 +7085,7 @@ app.post('/api/ai/knowledge-chat', authMiddleware, async (req, res) => {
 3. 当用户要求打开某个功能页面时，只能在回答末尾附加下方【路由键白名单】中明确列出的隐藏标记：
 【路由键白名单（只能原样输出，绝对不能自己发明、改写或胡乱匹配）】
 - 工作台首页 → [ACTION:NAVIGATE:home]
+- 待办审批 → [ACTION:NAVIGATE:reportapproval]
 - 人员资质 → [ACTION:NAVIGATE:qualifications]
 - 官网管理 → [ACTION:NAVIGATE:sitehub]
 - 打印分摊 → [ACTION:NAVIGATE:print]

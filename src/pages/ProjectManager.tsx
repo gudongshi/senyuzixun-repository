@@ -13,6 +13,8 @@ import PrintAllocation from '../components/print/PrintAllocation';
 import KnowledgeBase from './KnowledgeBase';
 import MyFiles from './MyFiles';
 import OAApproval from './OAApproval';
+import ReportApproval from './ReportApproval';
+import ApprovalBadge from '../components/weekly-report/ApprovalBadge';
 import InvoiceExtractor from './InvoiceExtractor';
 import ContractExtractor from './ContractExtractor';
 import ContractLedger from './ContractLedger';
@@ -82,6 +84,8 @@ interface WeeklyReport {
   issuesEncountered: string;
   nextWeekPlan: string;
   riskSelfAssessment: string;
+  approvalStatus?: string | null;
+  rejectReason?: string | null;
   createdAt: string;
 }
 
@@ -122,6 +126,10 @@ interface WeeklyReportFull {
   depositReturned: number | null;
   progressNodes: any | null;
   externalPaymentRatio: number | null;
+  approvalStatus?: string | null;
+  approverId?: string | null;
+  rejectReason?: string | null;
+  approvedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -1565,7 +1573,12 @@ function WeeklyReportModal({
         throw new Error(result.error || '提交失败');
       }
 
-      toast.success('周报提交成功');
+      const approvalStatus = result.approvalStatus ?? result.data?.approvalStatus;
+      toast.success(
+        approvalStatus === 'pending'
+          ? '周报已提交，等待领导审批'
+          : '周报提交成功',
+      );
       onSuccess();
       onClose();
     } catch (err: any) {
@@ -2273,7 +2286,10 @@ function ProjectDetailDrawer({
                 {weeklyReports.map((report) => (
                   <div key={report.id} className="bg-white border border-slate-200 rounded-xl p-4">
                     <div className="flex justify-between items-center mb-3">
-                      <span className="text-slate-900 font-semibold text-sm">{report.reportDate}</span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-slate-900 font-semibold text-sm">{report.reportDate}</span>
+                        <ApprovalBadge status={report.approvalStatus} />
+                      </div>
                       <div className="flex items-center gap-3">
                         <span className="text-slate-500 text-xs">进度: {report.currentProgress ?? 0}%</span>
                         {report.riskSelfAssessment && (
@@ -2306,6 +2322,12 @@ function ProjectDetailDrawer({
                         <div>
                           <span className="text-blue-500">下周计划：</span>
                           <p className="text-slate-500 mt-0.5">{report.nextWeekPlan}</p>
+                        </div>
+                      )}
+                      {report.approvalStatus === 'rejected' && report.rejectReason && (
+                        <div>
+                          <span className="text-red-500">驳回原因：</span>
+                          <p className="text-red-600 mt-0.5">{report.rejectReason}</p>
                         </div>
                       )}
                     </div>
@@ -2708,7 +2730,14 @@ function WeeklyReportFormModal({
       const result = await resp.json();
       if (!resp.ok || !result.success) throw new Error(result.error || '操作失败');
 
-      toast.success(isEdit ? '周报更新成功' : '周报创建成功');
+      const approvalStatus = result.approvalStatus ?? result.data?.approvalStatus;
+      toast.success(
+        approvalStatus === 'pending'
+          ? '周报已提交，等待领导审批'
+          : isEdit
+            ? '周报更新成功'
+            : '周报创建成功',
+      );
       onSuccess();
       onClose();
     } catch (err: any) {
@@ -3091,6 +3120,7 @@ function WeeklyReportManager({
                           <th className="text-left px-4 py-2.5 text-slate-600 text-xs font-semibold">类型</th>
                           <th className="text-left px-4 py-2.5 text-slate-600 text-xs font-semibold">进度</th>
                           <th className="text-left px-4 py-2.5 text-slate-600 text-xs font-semibold">本周总结</th>
+                          <th className="text-left px-4 py-2.5 text-slate-600 text-xs font-semibold">审批状态</th>
                           <th className="text-right px-4 py-2.5 text-slate-600 text-xs font-semibold">操作</th>
                         </tr>
                       </thead>
@@ -3105,6 +3135,9 @@ function WeeklyReportManager({
                             </td>
                             <td className="px-4 py-2.5 text-slate-700 text-sm">{r.currentProgress ?? '-'}%</td>
                             <td className="px-4 py-2.5 text-slate-600 text-sm max-w-[200px] truncate">{r.weeklySummary || '-'}</td>
+                            <td className="px-4 py-2.5">
+                              <ApprovalBadge status={r.approvalStatus} />
+                            </td>
                             <td className="px-4 py-2.5">
                               <div className="flex items-center justify-end gap-1">
                                 <button onClick={() => handleView(r)} className="p-1.5 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-colors" title="查看"><Eye size={14} /></button>
@@ -3124,9 +3157,12 @@ function WeeklyReportManager({
                       <div key={r.id} className="bg-white border border-slate-200 rounded-xl p-4 space-y-2.5 shadow-sm">
                         <div className="flex items-center justify-between">
                           <span className="text-slate-900 text-sm font-medium">{r.reportDate}</span>
-                          <span className={`px-2 py-0.5 rounded border text-xs ${r.reportType === 'monthly' ? 'bg-purple-50 text-purple-700 border-purple-200' : 'bg-cyan-50 text-cyan-700 border-cyan-200'}`}>
-                            {r.reportType === 'monthly' ? '月报' : '周报'}
-                          </span>
+                          <div className="flex items-center gap-2">
+                            <ApprovalBadge status={r.approvalStatus} />
+                            <span className={`px-2 py-0.5 rounded border text-xs ${r.reportType === 'monthly' ? 'bg-purple-50 text-purple-700 border-purple-200' : 'bg-cyan-50 text-cyan-700 border-cyan-200'}`}>
+                              {r.reportType === 'monthly' ? '月报' : '周报'}
+                            </span>
+                          </div>
                         </div>
                         <div className="flex items-center gap-2 text-xs text-slate-600">
                           <span>进度</span>
@@ -3228,6 +3264,8 @@ export default function ProjectManager() {
 
   // 数据状态
   const [projects, setProjects] = useState<Project[]>([]);
+  // v20.12.0：侧边栏待审批角标
+  const [pendingApprovalCount, setPendingApprovalCount] = useState(0);
   const [pagination, setPagination] = useState<Pagination>({ page: 1, limit: PAGE_SIZE, total: 0, totalPages: 0 });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -3340,11 +3378,30 @@ export default function ProjectManager() {
     }
   }, [search, filterStatus, filterCategory]);
 
+  // v20.12.0：拉取待审批数量（侧边栏红色角标）
+  const fetchPendingApprovalCount = useCallback(async () => {
+    try {
+      const resp = await fetch('/api/weekly-reports/pending?limit=1');
+      const result = await resp.json();
+      if (resp.ok && result.success) {
+        setPendingApprovalCount(result.total ?? (result.data?.length || 0));
+      }
+    } catch (err) {
+      console.warn('获取待审批数量失败:', err);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchPendingApprovalCount();
+  }, [fetchPendingApprovalCount]);
+
   // 周报/月报提交成功：立即刷新工作台项目列表，进度条和“最近周报”无需 F5
   const handleReportSubmitted = useCallback(() => {
     console.log('📋 周报提交成功，立即刷新项目列表');
     fetchProjects(pagination.page);
-  }, [fetchProjects, pagination.page]);
+    // 新提交可能进入待审批，刷新侧边栏角标
+    fetchPendingApprovalCount();
+  }, [fetchProjects, fetchPendingApprovalCount, pagination.page]);
 
   useEffect(() => {
     fetchProjects(1);
@@ -3609,6 +3666,7 @@ export default function ProjectManager() {
         onLogout={handleLogout}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed(c => !c)}
+        pendingApprovalCount={pendingApprovalCount}
       />
 
       {/* ── 主内容区 ── */}
@@ -4201,6 +4259,15 @@ export default function ProjectManager() {
           open={staffQualManagerOpen}
           onClose={() => setStaffQualManagerOpen(false)}
         />
+
+        {/* ── 待办审批页面 v20.12.0 ── */}
+        {activePage === 'reportApproval' && (
+          <div className="p-4 md:p-6 max-w-7xl mx-auto">
+            <ErrorBoundary fallbackLabel="待办审批">
+              <ReportApproval onCountChange={setPendingApprovalCount} />
+            </ErrorBoundary>
+          </div>
+        )}
 
         {/* ── 官网管理页面 ── */}
         {activePage === 'siteHub' && (

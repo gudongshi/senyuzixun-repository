@@ -1469,8 +1469,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     const homeNav = page.getByRole('button', { name: '工作台首页' });
     await expect(homeNav).toHaveCSS('background-color', 'rgb(239, 246, 255)'); // blue-50
 
-    // v20.11.3 版本号
-    await expect(page.getByText('System v20.11.3')).toBeVisible();
+    // v20.12.0 版本号
+    await expect(page.getByText('System v20.12.0')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
@@ -1970,6 +1970,102 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     });
 
     console.log('✅ 冒烟测试通过：全局 AI 悬浮球在独立路由可用且输入框自动聚焦');
+  });
+
+  test('周报审批流 → 待办列表 / 详情 / 驳回校验 / 通过后移除', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    const pendingReport = {
+      id: 9001,
+      projectId: 101,
+      projectName: '审批流测试项目',
+      projectLeader: '张三',
+      reportDate: '2026-12-11',
+      reportType: 'weekly',
+      createdBy: '李四',
+      currentProgress: 66,
+      weeklySummary: '完成主体结构验收',
+      issuesEncountered: '材料到货延迟',
+      nextWeekPlan: '推进二次结构',
+      riskSelfAssessment: '中',
+      approvalStatus: 'pending',
+      createdAt: '2026-12-11T01:00:00.000Z',
+    };
+
+    let approved = false;
+    let approvePayload: any = null;
+
+    await page.route('**/api/weekly-reports/pending*', route => {
+      const list = approved ? [] : [pendingReport];
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: list,
+          total: list.length,
+          pagination: { page: 1, limit: 100, total: list.length, totalPages: 1 },
+        }),
+      });
+    });
+
+    await page.route(/\/api\/weekly-reports\/\d+\/approve$/, route => {
+      approvePayload = route.request().postDataJSON();
+      approved = true;
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: { ...pendingReport, approvalStatus: 'approved' },
+          approvalStatus: 'approved',
+          message: '审批通过，项目进度已更新',
+        }),
+      });
+    });
+
+    await page.goto('http://localhost:5173/project-manager', {
+      waitUntil: 'domcontentloaded',
+    });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+
+    // 侧边栏入口 + 红色数字角标
+    const sidebar = page.locator('aside').first();
+    const navItem = sidebar.getByRole('button', { name: /待办审批/ });
+    await expect(navItem).toBeVisible();
+    await expect(navItem.getByText('1')).toBeVisible();
+
+    await navItem.click();
+    await expect(page.getByText('审批流测试项目').first()).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText('待审批').first()).toBeVisible();
+
+    const row = page.locator('tbody tr').filter({ hasText: '审批流测试项目' });
+
+    // 驳回：未填写原因时必须拦截
+    await row.getByRole('button', { name: '驳回' }).click();
+    await expect(page.getByRole('heading', { name: '驳回周报' })).toBeVisible();
+    await page.getByRole('button', { name: '确认驳回' }).click();
+    await expect(page.getByText('请填写驳回原因')).toBeVisible();
+    await page.getByRole('button', { name: '取消' }).click();
+
+    // 查看详情
+    await row.getByTitle('查看详情').click();
+    await expect(page.getByRole('heading', { name: '审批流测试项目' })).toBeVisible();
+    await expect(page.getByText('完成主体结构验收').last()).toBeVisible();
+    await page.getByRole('button', { name: '关闭' }).click();
+
+    // 通过
+    await row.getByRole('button', { name: '通过' }).click();
+    await expect.poll(() => approvePayload?.action).toBe('approve');
+    await expect(page.getByText('暂无待审批周报')).toBeVisible({ timeout: 10000 });
+
+    await page.screenshot({
+      path: 'test-results/smoke-report-approval.png',
+    });
+
+    console.log('✅ 冒烟测试通过：周报审批列表、详情、驳回校验与通过后移除');
   });
 
   test('项目详情 → 无 WBS 数据时导出报告给出容错提示', async ({ page }) => {

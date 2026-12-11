@@ -1,13 +1,13 @@
 ﻿import { useState, type ReactNode } from 'react';
 import {
   LayoutDashboard, ClipboardList, ShieldCheck, Globe, Settings,
-  Menu, X, LogOut, ChevronLeft, Printer, BookOpen, FolderOpen, Receipt, FileText, FileSpreadsheet,
+  Menu, X, LogOut, ChevronLeft, Printer, BookOpen, FolderOpen, Receipt, FileText, FileSpreadsheet, Inbox,
 } from 'lucide-react';
 
 // ============================================================
 // 类型
 // ============================================================
-export type PageKey = 'home' | 'qualifications' | 'siteHub' | 'print' | 'knowledgeBase' | 'myFiles' | 'oaApproval' | 'invoiceExtractor' | 'contractExtractor' | 'contractLedger' | 'settings';
+export type PageKey = 'home' | 'reportApproval' | 'qualifications' | 'siteHub' | 'print' | 'knowledgeBase' | 'myFiles' | 'oaApproval' | 'invoiceExtractor' | 'contractExtractor' | 'contractLedger' | 'settings';
 
 export interface NavItem {
   key: PageKey;
@@ -18,6 +18,7 @@ export interface NavItem {
 
 export const NAV_ITEMS: NavItem[] = [
   { key: 'home',        label: '工作台首页',   icon: LayoutDashboard },
+  { key: 'reportApproval', label: '📥 待办审批', icon: Inbox },
   { key: 'qualifications', label: '人员资质',  icon: ShieldCheck },
   { key: 'siteHub',     label: '官网管理',     icon: Globe },
   { key: 'print',       label: '🖨️ 打印分摊', icon: Printer },
@@ -53,6 +54,8 @@ interface SidebarProps {
   onLogout: () => void;
   collapsed: boolean;
   onToggleCollapse: () => void;
+  /** v20.12.0：待审批周报数量角标 */
+  pendingApprovalCount?: number;
 }
 
 /**
@@ -93,6 +96,7 @@ export default function Sidebar({
   onLogout,
   collapsed,
   onToggleCollapse,
+  pendingApprovalCount = 0,
 }: SidebarProps) {
   const visibleItems = getVisibleNavItems(userRole, moduleAdminFlags);
 
@@ -130,6 +134,10 @@ export default function Sidebar({
         <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
           {visibleItems.map((item) => {
             const isActive = activePage === item.key;
+            const badge =
+              item.key === 'reportApproval' && pendingApprovalCount > 0
+                ? String(pendingApprovalCount)
+                : item.badge;
             return (
               <button
                 key={item.key}
@@ -149,9 +157,9 @@ export default function Sidebar({
                 {!collapsed && (
                   <>
                     <span className="flex-1 text-left truncate">{item.label}</span>
-                    {item.badge && (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-slate-200 text-slate-800 font-semibold">
-                        {item.badge}
+                    {badge && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-red-100 text-red-600 font-semibold">
+                        {badge}
                       </span>
                     )}
                   </>
@@ -166,7 +174,7 @@ export default function Sidebar({
           {/* 底部：版本号
               ⚠️ 发版纪律：每次大的发版任务，必须顺手递增这里的版本号，
                  并保持与 package.json / README 等对外版本号一致。 */}
-          <div className="text-[10px] text-slate-400 text-center pb-1">System v20.11.3</div>
+          <div className="text-[10px] text-slate-400 text-center pb-1">System v20.12.0</div>
 
           {/* 折叠切换 */}
           <button
@@ -210,6 +218,7 @@ export default function Sidebar({
         userRole={userRole}
         moduleAdminFlags={moduleAdminFlags}
         onLogout={onLogout}
+        pendingApprovalCount={pendingApprovalCount}
       />
     </>
   );
@@ -226,6 +235,7 @@ function MobileSidebar({
   userRole,
   moduleAdminFlags,
   onLogout,
+  pendingApprovalCount = 0,
 }: Omit<SidebarProps, 'collapsed' | 'onToggleCollapse'>) {
   const [open, setOpen] = useState(false);
   const visibleItems = getVisibleNavItems(userRole, moduleAdminFlags);
@@ -278,6 +288,10 @@ function MobileSidebar({
         <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
           {visibleItems.map((item) => {
             const isActive = activePage === item.key;
+            const badge =
+              item.key === 'reportApproval' && pendingApprovalCount > 0
+                ? String(pendingApprovalCount)
+                : item.badge;
             return (
               <button
                 key={item.key}
@@ -292,7 +306,12 @@ function MobileSidebar({
                 `}
               >
                 <item.icon size={20} className={isActive ? 'text-blue-600' : 'text-slate-400'} />
-                <span>{item.label}</span>
+                <span className="flex-1 text-left">{item.label}</span>
+                {badge && (
+                  <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-red-100 text-red-600 font-semibold">
+                    {badge}
+                  </span>
+                )}
               </button>
             );
           })}

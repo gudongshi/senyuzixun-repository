@@ -10,6 +10,7 @@ import MobileDashboard from '../components/dashboard/MobileDashboard';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import type { TickerItem } from '../mock/tickerData';
 import { toast } from 'sonner';
+import ApprovalBadge from '../components/weekly-report/ApprovalBadge';
 
 // ============================================================
 // Mock Data（降级数据，API 失败时使用）
@@ -114,6 +115,8 @@ interface WeeklyReport {
   cumulativeInvoicedAmount: number | null;
   monthlyReceivedAmount: number | null;
   cumulativeReceivedAmount: number | null;
+  approvalStatus?: string | null;
+  rejectReason?: string | null;
   createdAt: string;
 }
 
@@ -453,6 +456,7 @@ function ProjectDetailDrawerSimple({
                         }`}>
                           {report.reportType === 'monthly' ? '月报' : '周报'}
                         </span>
+                        <ApprovalBadge status={report.approvalStatus} variant="dark" />
                       </div>
                       <div className="flex items-center gap-3">
                         <span className="text-slate-400 text-xs">进度: {report.currentProgress ?? 0}%</span>
@@ -486,6 +490,12 @@ function ProjectDetailDrawerSimple({
                         <div>
                           <span className="text-blue-500">下周计划：</span>
                           <p className="text-blue-300/80 mt-0.5">{report.nextWeekPlan}</p>
+                        </div>
+                      )}
+                      {report.approvalStatus === 'rejected' && report.rejectReason && (
+                        <div>
+                          <span className="text-red-400">驳回原因：</span>
+                          <p className="text-red-300/80 mt-0.5">{report.rejectReason}</p>
                         </div>
                       )}
                       {/* 月报数据 */}
@@ -2878,7 +2888,7 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
           </div>
         </>
       )}
-    <div className="text-[10px] text-slate-600 text-center py-2">森宇集团 · 项目指挥大屏 · System v20.11.3</div>
+    <div className="text-[10px] text-slate-600 text-center py-2">森宇集团 · 项目指挥大屏 · System v20.12.0</div>
     </div>
   );
 }
