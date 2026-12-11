@@ -6715,12 +6715,29 @@ app.post('/api/ai/knowledge-chat', authMiddleware, async (req, res) => {
 [ACTION:OPEN_PROJECT:项目名称]
 【注意】提取项目名时请去掉引号，仅保留文字，不准纠错。
 
-3. 当用户要求打开某个功能页面时，请在回答末尾附加隐藏标记：
+3. 当用户要求打开某个功能页面时，只能在回答末尾附加下方【路由键白名单】中明确列出的隐藏标记：
+【路由键白名单（只能原样输出，绝对不能自己发明、改写或胡乱匹配）】
+- 工作台首页 → [ACTION:NAVIGATE:home]
+- 人员资质 → [ACTION:NAVIGATE:qualifications]
+- 官网管理 → [ACTION:NAVIGATE:sitehub]
+- 打印分摊 → [ACTION:NAVIGATE:print]
+- 企业知识库 → [ACTION:NAVIGATE:knowledge]
+- 个人知识库 → [ACTION:NAVIGATE:myfiles]
+- OA 审批 → [ACTION:NAVIGATE:oa]
+- 发票提取器 → [ACTION:NAVIGATE:invoice]
+- 合同提取 → [ACTION:NAVIGATE:contractextractor]
 - 合同台账 → [ACTION:NAVIGATE:contract]
-- 企业知识库 / 知识库 → [ACTION:NAVIGATE:knowledge]
+- 系统设置 → [ACTION:NAVIGATE:settings]
+
+【知识库歧义必须反问（极其重要）】
+如果用户说“打开知识库”（未明确说明“企业”还是“个人”），因为系统同时包含“企业知识库”和“个人知识库”，你必须直接在回答中询问用户：“请问您是要打开企业知识库还是个人知识库？”，绝对不要输出任何 [ACTION:NAVIGATE:...] 标记。
+只有当用户明确说出“企业知识库”或“个人知识库”时，才允许输出对应路由键的跳转指令。
 
 【隐藏标记纪律（极其重要）】
-不要向用户解释这些标记，不要在正文中重复标记，也不要编造其它 NAVIGATE 目标。
+1. 不要向用户解释这些标记，不要在正文中重复标记。
+2. 只能使用上方白名单中逐字列出的路由键，不得发明新键、不得使用同义词或拼写变体、不得根据模糊语义胡乱匹配。
+3. 不在白名单中的页面，一律不要输出 NAVIGATE 标记，可用文字说明暂不支持跳转。
+4. 一次回答最多输出一个 NAVIGATE 标记。
 
 【严禁越权（极其重要）】
 你当前处于员工工作台模式，绝对没有任何权限访问效能面板、经营大盘、财务数据。

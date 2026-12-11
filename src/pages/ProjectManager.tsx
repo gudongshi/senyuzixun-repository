@@ -1575,17 +1575,17 @@ function WeeklyReportModal({
     }
   };
 
-  const inputClass = "w-full bg-slate-700/50 border border-slate-600 rounded-lg px-3 py-2 text-slate-200 text-sm focus:outline-none focus:border-cyan-500/50 focus:ring-1 focus:ring-cyan-500/30 transition-colors";
-  const labelClass = "block text-sm text-slate-400 mb-1";
+  const inputClass = "w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-slate-900 text-sm placeholder:text-slate-400 focus:outline-none focus:border-cyan-500/50 focus:ring-1 focus:ring-cyan-500/30 transition-colors";
+  const labelClass = "block text-sm text-slate-500 mb-1";
 
   return (
-    <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-[100] flex items-start justify-center pt-10 overflow-y-auto">
-      <div className="bg-slate-800 border border-blue-900/30 rounded-2xl w-full max-w-xl mx-4 shadow-2xl my-10">
-        <div className="flex justify-between items-center p-6 border-b border-blue-900/30">
-          <h2 className="text-xl font-bold text-slate-800">
+    <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-[100] flex items-start justify-center pt-10 overflow-y-auto">
+      <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-xl mx-4 shadow-2xl my-10">
+        <div className="flex justify-between items-center p-6 border-b border-slate-200">
+          <h2 className="text-xl font-bold text-slate-900">
             提交周报 — {projectName}
           </h2>
-          <button onClick={onClose} className="text-slate-400 hover:text-slate-800 transition-colors">
+          <button onClick={onClose} className="text-slate-500 hover:text-slate-900 transition-colors">
             <X size={22} />
           </button>
         </div>
@@ -1633,13 +1633,13 @@ function WeeklyReportModal({
             </select>
           </div>
 
-          <div className="flex justify-end gap-3 pt-4 border-t border-slate-700/50">
+          <div className="flex justify-end gap-3 pt-4 border-t border-slate-200">
             <button type="button" onClick={onClose}
-              className="px-5 py-2 rounded-lg border border-slate-600 text-slate-300 hover:bg-slate-700 transition-colors">
+              className="px-5 py-2 rounded-lg border border-slate-300 text-slate-600 hover:bg-slate-50 transition-colors">
               取消
             </button>
             <button type="submit" disabled={loading}
-              className="px-5 py-2 rounded-lg bg-slate-900 text-white hover:bg-slate-700 transition-all disabled:opacity-50 flex items-center gap-2">
+              className="px-5 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-700 transition-all disabled:opacity-50 flex items-center gap-2">
               {loading && <Loader2 className="size-4 animate-spin" />}
               提交周报
             </button>
@@ -2719,24 +2719,24 @@ function WeeklyReportFormModal({
   };
 
   const update = (f: string, v: string) => setForm(p => ({ ...p, [f]: v }));
-  const inputClass = "w-full bg-slate-700/50 border border-slate-600 rounded-lg px-3 py-2.5 text-slate-200 text-base focus:outline-none focus:border-cyan-500/50 focus:ring-1 focus:ring-cyan-500/30 transition-colors";
-  const readOnlyClass = "w-full bg-slate-700/20 border border-slate-600/50 rounded-lg px-3 py-2.5 text-slate-400 text-base cursor-not-allowed";
-  const labelClass = "block text-sm text-slate-400 mb-1";
-  const sectionClass = "border-t border-slate-700/50 pt-4";
-  const sectionTitleClass = "text-sm text-slate-200 font-semibold mb-3";
+  const inputClass = "w-full bg-white border border-slate-300 rounded-lg px-3 py-2.5 text-slate-900 text-base placeholder:text-slate-400 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/20 transition-colors";
+  const readOnlyClass = "w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2.5 text-slate-500 text-base cursor-not-allowed";
+  const labelClass = "block text-sm text-slate-500 mb-1";
+  const sectionClass = "border-t border-slate-200 pt-4";
+  const sectionTitleClass = "text-sm text-slate-900 font-semibold mb-3";
 
   return (
-    <div className="fixed inset-0 z-[9999] flex flex-col bg-slate-800 md:bg-slate-900/70 md:backdrop-blur-sm overflow-y-auto">
-      <div className="w-full h-full flex flex-col md:h-auto md:max-h-[85vh] md:w-[800px] md:m-auto md:rounded-2xl border border-blue-900/30 shadow-2xl bg-slate-800 overflow-hidden">
-        <div className="flex justify-between items-center p-6 border-b border-blue-900/30">
-          <h2 className="text-xl font-bold text-slate-200">{title}</h2>
-          <button onClick={onClose} className="text-slate-400 hover:text-slate-200 transition-colors"><X size={22} /></button>
+    <div className="fixed inset-0 z-[9999] flex flex-col bg-white md:bg-slate-900/40 md:backdrop-blur-sm overflow-y-auto">
+      <div className="w-full h-full flex flex-col md:h-auto md:max-h-[85vh] md:w-[800px] md:m-auto md:rounded-2xl border border-slate-200 shadow-2xl bg-white overflow-hidden">
+        <div className="flex justify-between items-center p-6 border-b border-slate-200">
+          <h2 className="text-xl font-bold text-slate-900">{title}</h2>
+          <button onClick={onClose} className="text-slate-500 hover:text-slate-900 transition-colors"><X size={22} /></button>
         </div>
 
         <form onSubmit={isView ? (e) => e.preventDefault() : handleSubmit} className="flex flex-col h-full min-h-0">
           <div className="flex-1 overflow-y-auto p-6 space-y-4">
           {wbsEnabled && (
-            <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-300">
+            <div className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-700">
               <AlertTriangle size={16} className="mt-0.5 shrink-0" />
               <span>
                 该项目已启用 WBS 进度汇总，周报中的进度将被忽略，项目进度以 WBS 自动汇总为准。
@@ -2753,12 +2753,12 @@ function WeeklyReportFormModal({
             <div>
               <label className={labelClass}>周报类型 <span className="text-red-400">*</span></label>
               <div className="flex gap-4 pt-2">
-                <label className="flex items-center gap-2 text-slate-300 text-sm">
+                <label className="flex items-center gap-2 text-slate-700 text-sm">
                   <input type="radio" value="weekly" checked={form.reportType === 'weekly'}
                     onChange={e => update('reportType', e.target.value)} disabled={isView || isEdit} />
                   周报
                 </label>
-                <label className="flex items-center gap-2 text-slate-300 text-sm">
+                <label className="flex items-center gap-2 text-slate-700 text-sm">
                   <input type="radio" value="monthly" checked={form.reportType === 'monthly'}
                     onChange={e => update('reportType', e.target.value)} disabled={isView || isEdit} />
                   月报
@@ -2848,9 +2848,9 @@ function WeeklyReportFormModal({
               <div className={sectionClass}>
                 <h3 className={sectionTitleClass}>
                   💰 成本与税金
-                  <span className="text-xs text-slate-200 font-normal ml-1">（本月实际发生额）</span>
+                  <span className="text-xs text-slate-500 font-normal ml-1">（本月实际发生额）</span>
                 </h3>
-                <p className="text-xs text-slate-400 mb-3">
+                <p className="text-xs text-slate-500 mb-3">
                   用于计算真实毛利润率；若本月产值为正但成本未录入，系统不会计算利润率。
                 </p>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -2895,14 +2895,14 @@ function WeeklyReportFormModal({
                       placeholder="请输入本月税金" />
                   </div>
                 </div>
-                <p className="text-xs text-amber-400/80 mt-2">
+                <p className="text-xs text-amber-600 mt-2">
                   若本月确实无成本发生，请填 0；但无成本的月份系统不会计算真实利润率。
                 </p>
               </div>
 
               {/* 累计财务字段（只读，财务部维护） */}
               <div className={sectionClass}>
-                <h3 className={sectionTitleClass}>🏦 累计财务字段 <span className="text-xs text-slate-200 font-normal">（财务部维护，不可编辑）</span></h3>
+                <h3 className={sectionTitleClass}>🏦 累计财务字段 <span className="text-xs text-slate-500 font-normal">（财务部维护，不可编辑）</span></h3>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div><label className={labelClass}>累计直接成本</label><input type="number" className={readOnlyClass} value={form.cumulativeDirectCost} readOnly disabled /></div>
                   <div><label className={labelClass}>累计部门管理成本</label><input type="number" className={readOnlyClass} value={form.cumulativeDeptCost} readOnly disabled /></div>
@@ -2915,10 +2915,10 @@ function WeeklyReportFormModal({
 
           </div>
           {!isView && (
-            <div className="shrink-0 flex justify-end gap-3 p-4 border-t border-slate-700/50 bg-slate-800/95 backdrop-blur-sm">
-              <button type="button" onClick={onClose} className="px-5 py-2.5 rounded-lg border border-slate-600 text-slate-300 hover:bg-slate-700 transition-colors">取消</button>
+            <div className="shrink-0 flex justify-end gap-3 p-4 border-t border-slate-200 bg-white/95 backdrop-blur-sm">
+              <button type="button" onClick={onClose} className="px-5 py-2.5 rounded-lg border border-slate-300 text-slate-600 hover:bg-slate-50 transition-colors">取消</button>
               <button type="submit" disabled={loading}
-                className="px-5 py-2.5 rounded-lg bg-slate-900 text-white hover:bg-slate-700 transition-all disabled:opacity-50 flex items-center gap-2">
+                className="px-5 py-2.5 rounded-lg bg-blue-600 text-white hover:bg-blue-700 transition-all disabled:opacity-50 flex items-center gap-2">
                 {loading && <Loader2 className="size-4 animate-spin" />}
                 {isEdit ? '保存修改' : '提交周报'}
               </button>
@@ -3443,27 +3443,93 @@ export default function ProjectManager() {
           }
         }
 
-        // v20.11.0：NAVIGATE —— 页面跳转（合同台账 / 企业知识库）
+        // v20.11.1：NAVIGATE —— 页面跳转（仅接受下列白名单路由键）
         const navigateMatches = [...aiText.matchAll(/\[ACTION:NAVIGATE:(.+?)\]/g)];
         if (navigateMatches.length > 0) {
           const NAVIGATE_PAGE_MAP: Record<
             string,
             { page: PageKey; label: string }
           > = {
+            // 工作台首页
+            home: { page: 'home', label: '工作台首页' },
+            dashboard: { page: 'home', label: '工作台首页' },
+            workspace: { page: 'home', label: '工作台首页' },
+            工作台: { page: 'home', label: '工作台首页' },
+            工作台首页: { page: 'home', label: '工作台首页' },
+
+            // 人员资质
+            qualifications: { page: 'qualifications', label: '人员资质' },
+            qualification: { page: 'qualifications', label: '人员资质' },
+            personnel: { page: 'qualifications', label: '人员资质' },
+            人员资质: { page: 'qualifications', label: '人员资质' },
+
+            // 官网管理
+            sitehub: { page: 'siteHub', label: '官网管理' },
+            website: { page: 'siteHub', label: '官网管理' },
+            site: { page: 'siteHub', label: '官网管理' },
+            官网管理: { page: 'siteHub', label: '官网管理' },
+
+            // 打印分摊
+            print: { page: 'print', label: '打印分摊' },
+            printdist: { page: 'print', label: '打印分摊' },
+            printdistribution: { page: 'print', label: '打印分摊' },
+            printing: { page: 'print', label: '打印分摊' },
+            打印分摊: { page: 'print', label: '打印分摊' },
+
+            // 企业知识库
+            knowledge: { page: 'knowledgeBase', label: '企业知识库' },
+            knowledgebase: { page: 'knowledgeBase', label: '企业知识库' },
+            enterpriseknowledge: { page: 'knowledgeBase', label: '企业知识库' },
+            kb: { page: 'knowledgeBase', label: '企业知识库' },
+            企业知识库: { page: 'knowledgeBase', label: '企业知识库' },
+
+            // 个人知识库
+            myfiles: { page: 'myFiles', label: '个人知识库' },
+            personalfiles: { page: 'myFiles', label: '个人知识库' },
+            personalknowledge: { page: 'myFiles', label: '个人知识库' },
+            personalknowledgebase: { page: 'myFiles', label: '个人知识库' },
+            个人知识库: { page: 'myFiles', label: '个人知识库' },
+
+            // OA 审批
+            oa: { page: 'oaApproval', label: 'OA 审批' },
+            oaapproval: { page: 'oaApproval', label: 'OA 审批' },
+            approval: { page: 'oaApproval', label: 'OA 审批' },
+            审批: { page: 'oaApproval', label: 'OA 审批' },
+            oa审批: { page: 'oaApproval', label: 'OA 审批' },
+
+            // 发票提取器
+            invoice: { page: 'invoiceExtractor', label: '发票提取器' },
+            invoiceextractor: { page: 'invoiceExtractor', label: '发票提取器' },
+            发票提取器: { page: 'invoiceExtractor', label: '发票提取器' },
+
+            // 合同提取
+            contractextractor: { page: 'contractExtractor', label: '合同提取' },
+            extractor: { page: 'contractExtractor', label: '合同提取' },
+            合同提取: { page: 'contractExtractor', label: '合同提取' },
+
+            // 合同台账
             contract: { page: 'contractLedger', label: '合同台账' },
             contracts: { page: 'contractLedger', label: '合同台账' },
             contractledger: { page: 'contractLedger', label: '合同台账' },
             ledger: { page: 'contractLedger', label: '合同台账' },
-            knowledge: { page: 'knowledgeBase', label: '企业知识库' },
-            knowledgebase: { page: 'knowledgeBase', label: '企业知识库' },
-            kb: { page: 'knowledgeBase', label: '企业知识库' },
+            合同台账: { page: 'contractLedger', label: '合同台账' },
+
+            // 系统设置
+            settings: { page: 'settings', label: '系统设置' },
+            system: { page: 'settings', label: '系统设置' },
+            系统设置: { page: 'settings', label: '系统设置' },
           };
 
           setChatOpen(false);
 
           for (const match of navigateMatches) {
             const rawTarget = match[1].trim();
-            const config = NAVIGATE_PAGE_MAP[rawTarget.toLowerCase()];
+            // 兼容大小写、空格、下划线与连字符（如 OA_Approval / print-dist）
+            const normalizedKey = rawTarget
+              .toLowerCase()
+              .replace(/[\s_-]/g, '');
+            const config =
+              NAVIGATE_PAGE_MAP[normalizedKey] || NAVIGATE_PAGE_MAP[rawTarget];
 
             if (!config) {
               toast.error(`暂不支持跳转：${rawTarget}`);
@@ -4183,7 +4249,7 @@ export default function ProjectManager() {
       >
         <span className="absolute inset-0 rounded-full bg-cyan-400/30 animate-ping [animation-duration:3s]" />
         <Bot className="size-7 text-white relative z-10" />
-        <span className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-emerald-400 border-2 border-slate-900 animate-pulse" />
+        <span className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-emerald-400 border-2 border-white animate-pulse" />
       </button>
 
       {/* Chat Panel */}
@@ -4191,40 +4257,40 @@ export default function ProjectManager() {
         <>
           {/* Overlay */}
           <div
-            className="fixed inset-0 bg-black/70 backdrop-blur-sm z-40"
+            className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-40"
             onClick={() => setChatOpen(false)}
           />
 
           {/* Panel */}
-          <div className="fixed bottom-24 right-8 w-[420px] max-w-[90vw] h-[600px] max-h-[70vh] bg-gradient-to-b from-slate-900 via-slate-800 to-slate-900 border border-cyan-500/30 rounded-2xl z-50 shadow-2xl shadow-blue-900/50 flex flex-col overflow-hidden animate-in slide-in-from-bottom-4 duration-300">
+          <div className="fixed bottom-24 right-8 w-[420px] max-w-[90vw] h-[600px] max-h-[70vh] bg-white border border-slate-200 rounded-2xl z-50 shadow-2xl shadow-slate-900/10 flex flex-col overflow-hidden animate-in slide-in-from-bottom-4 duration-300">
             {/* Header */}
-            <div className="flex items-center justify-between px-5 py-3.5 border-b border-cyan-500/30 bg-slate-800/50 shrink-0">
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 bg-slate-50 shrink-0">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-cyan-500 to-blue-700 flex items-center justify-center">
                   <Bot className="size-4 text-white" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-slate-800 leading-tight">
+                  <h3 className="text-sm font-bold text-slate-900 leading-tight">
                     🤖 森宇专属智能助手
                   </h3>
-                  <p className="text-[10px] text-slate-400">Powered by 通义千问</p>
+                  <p className="text-[10px] text-slate-500">Powered by 通义千问</p>
                 </div>
               </div>
               <button
                 onClick={() => setChatOpen(false)}
-                className="w-7 h-7 rounded-full border border-slate-600/50 text-slate-400 hover:text-slate-800 hover:border-cyan-400/50 transition-all duration-200 flex items-center justify-center"
+                className="w-7 h-7 rounded-full border border-slate-200 text-slate-500 hover:text-slate-900 hover:border-slate-300 transition-all duration-200 flex items-center justify-center"
               >
                 <X size={14} />
               </button>
             </div>
 
             {/* Messages */}
-            <div className="flex-1 overflow-y-auto p-4 space-y-3 scrollbar-thin scrollbar-thumb-slate-700 scrollbar-track-transparent">
+            <div className="flex-1 overflow-y-auto p-4 space-y-3 scrollbar-thin scrollbar-thumb-slate-300 scrollbar-track-transparent">
               {chatMessages.length === 0 ? (
                 <div className="flex flex-col items-center justify-center h-full text-center">
-                  <Bot className="size-10 text-slate-600 mb-2" />
-                  <p className="text-slate-400 text-sm">我是你的专属智能助手</p>
-                  <p className="text-slate-600 text-xs mt-1">可以问我关于公司、项目或系统的问题</p>
+                  <Bot className="size-10 text-slate-300 mb-2" />
+                  <p className="text-slate-500 text-sm">我是你的专属智能助手</p>
+                  <p className="text-slate-400 text-xs mt-1">可以问我关于公司、项目或系统的问题</p>
                 </div>
               ) : (
                 chatMessages.map((msg, idx) => (
@@ -4240,22 +4306,22 @@ export default function ProjectManager() {
                     <div
                       className={`max-w-[80%] px-3.5 py-2.5 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap break-words ${
                         msg.role === 'user'
-                          ? 'bg-slate-900 text-white rounded-br-md'
-                          : 'bg-slate-700/60 text-slate-200 rounded-bl-md border border-slate-600/30'
+                          ? 'bg-blue-600 text-white rounded-br-md'
+                          : 'bg-slate-50 text-slate-800 rounded-bl-md border border-slate-200'
                       }`}
                     >
                       {msg.content}
                     </div>
                     {msg.role === 'user' && (
-                      <div className="w-7 h-7 rounded-full bg-slate-600 flex items-center justify-center shrink-0 ml-2 mt-1">
-                        <Users className="size-3.5 text-slate-700" />
+                      <div className="w-7 h-7 rounded-full bg-slate-200 flex items-center justify-center shrink-0 ml-2 mt-1">
+                        <Users className="size-3.5 text-slate-600" />
                       </div>
                     )}
                   </div>
                 ))
               )}
               {chatLoading && (
-                <div className="flex items-center gap-2 text-slate-400 text-xs pl-9 animate-pulse">
+                <div className="flex items-center gap-2 text-slate-500 text-xs pl-9 animate-pulse">
                   <Loader2 className="size-3 animate-spin" />
                   <span>{loadingText}</span>
                 </div>
@@ -4269,7 +4335,7 @@ export default function ProjectManager() {
             </div>
 
             {/* Input */}
-            <div className="px-4 py-3 border-t border-slate-700/50 bg-slate-800/60 shrink-0">
+            <div className="px-4 py-3 border-t border-slate-200 bg-slate-50 shrink-0">
               <div className="flex items-center gap-2">
                 <input
                   type="text"
@@ -4305,12 +4371,12 @@ export default function ProjectManager() {
                   }}
                   placeholder="输入你的问题..."
                   disabled={chatLoading}
-                  className="flex-1 px-3.5 py-2 bg-slate-700/50 border border-slate-600/50 rounded-xl text-sm text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-500/50 focus:ring-1 focus:ring-cyan-500/30 transition-all disabled:opacity-50"
+                  className="flex-1 px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/20 transition-all disabled:opacity-50"
                 />
                 <button
                   onClick={handleSendChat}
                   disabled={!chatInput.trim() || chatLoading}
-                  className="w-9 h-9 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0 hover:from-cyan-500 hover:to-blue-500 transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+                  className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 hover:bg-blue-700 transition-all disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   {chatLoading ? (
                     <Loader2 className="size-4 animate-spin" />
