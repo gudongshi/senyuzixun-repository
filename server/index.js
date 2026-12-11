@@ -133,13 +133,8 @@ async function callRiskAnalysis(taskData) {
     console.error('   响应状态:', error.response?.status);
     console.error('   响应数据:', JSON.stringify(error.response?.data || '无响应数据').slice(0, 500));
     if (error.code) console.error('   错误代码:', error.code);
-    return {
-      riskScore: 0,
-      riskLevel: '未评估',
-      riskAlerts: ['AI 分析暂时不可用'],
-      suggestions: [],
-      analysisSummary: '分析失败，请稍后重试'
-    };
+    // v20.11.3：不再伪造“未评估”结果，交由调用方计入失败并保留上一次真实风险数据
+    throw new Error(`任务风险 AI 分析失败: ${error.message}`);
   }
 }
 
@@ -3133,23 +3128,17 @@ async function triggerProjectAIAnalysis(projectId) {
 - 其他情况适当调整。
 请务必只返回纯 JSON，不要包含其他解释文字。`;
 
-    // 5. 调用 AI 分析
+    // 5. 调用 AI 分析（v20.11.3：失败直接抛出，不再伪造“未评估”结果）
     let aiResult;
     try {
       aiResult = await callAI(prompt);
       console.log(`✅ AI 分析完成: ${projectName}, 风险等级=${aiResult.riskLevel}, 评分=${aiResult.riskScore}`);
     } catch (aiErr) {
       console.error(`❌ AI 调用失败 (${projectName}):`, aiErr.message);
-      aiResult = {
-        riskScore: 0,
-        riskLevel: '未评估',
-        riskAlerts: ['AI 分析暂时不可用'],
-        suggestions: [],
-        analysisSummary: 'AI 分析失败，请稍后重试'
-      };
+      throw new Error(`AI 分析失败 (${projectName}): ${aiErr.message}`);
     }
 
-    // 6. 存储 AI 分析结果到 projects 表
+    // 6. 仅在 AI 分析成功后才存储结果（失败时保留上一次 ai_analyzed_at）
     const analyzedAt = new Date().toISOString();
     const { error: updateError } = await supabase
       .from('projects')
@@ -3161,10 +3150,10 @@ async function triggerProjectAIAnalysis(projectId) {
 
     if (updateError) {
       console.error(`❌ 存储 AI 分析结果失败 (${projectName}):`, updateError.message);
-    } else {
-      console.log(`✅ AI 分析结果已存储: ${projectName}, ai_analyzed_at=${analyzedAt}`);
+      throw new Error(`存储 AI 分析结果失败 (${projectName}): ${updateError.message}`);
     }
 
+    console.log(`✅ AI 分析结果已存储: ${projectName}, ai_analyzed_at=${analyzedAt}`);
     return { success: true, data: { ...aiResult, analyzedAt } };
   } catch (err) {
     console.error(`❌ AI 项目分析异常 (projectId=${projectId}):`, err.message);
@@ -10521,111 +10510,205 @@ cron.schedule('0 0 1 * *', async () => {
 });
 
 // ============================================================
-// 定时任务：每天早上 8:30 全量风险分析
+// v20.11.3：每日风险分析工作流（节点化 + 防重叠锁 + 北京时间）
 // ============================================================
-cron.schedule('30 8 * * *', async () => {
-  console.log('⏰ 定时任务启动：全量风险分析');
+let isDailyWorkflowRunning = false;
 
-  // ============================================================
-  // 1. 任务系统全量分析
-  // ============================================================
+/**
+ * 节点 1：全量任务风险分析
+ * 逐个任务调用 AI，单条失败不会阻断后续任务。
+ */
+async function nodeAnalyzeAllTasks() {
+  console.log('[Workflow Node] 1/4 开始：全量任务风险分析');
+  let successCount = 0;
+  let failCount = 0;
+
   try {
     const { data: tasks, error } = await supabase
       .from('tasks')
       .select('id');
     if (error) throw error;
-    console.log(`📋 任务系统分析：共 ${tasks.length} 个任务需要分析`);
-    let taskSuccessCount = 0;
-    let taskFailCount = 0;
-    for (const task of tasks) {
+
+    const taskList = tasks || [];
+    console.log(`📋 任务系统分析：共 ${taskList.length} 个任务需要分析`);
+
+    for (const task of taskList) {
       try {
         const { data: taskDetail } = await supabase
           .from('tasks')
           .select('*')
           .eq('id', task.id)
           .single();
-        if (taskDetail) {
-          const { data: milestones } = await supabase
-            .from('task_milestones')
-            .select('*')
-            .eq('task_id', task.id);
-          taskDetail.milestones = milestones;
-          const result = await callRiskAnalysis(taskDetail);
-          await supabase
-            .from('tasks')
-            .update({
-              risk_score: result.riskScore,
-              '风险等级': result.riskLevel,
-              risk_alerts: result.riskAlerts,
-              risk_analysis_updated_at: new Date().toISOString()
-            })
-            .eq('id', task.id);
-          taskSuccessCount++;
-          console.log(`✅ 任务 ${task.id} 分析完成，风险等级: ${result.riskLevel}`);
-          await new Promise(resolve => setTimeout(resolve, 1500)); // 延迟1.5秒，避免 429 限流
+
+        if (!taskDetail) {
+          failCount++;
+          console.warn(`⚠️ 任务 ${task.id} 不存在，跳过`);
+          continue;
         }
+
+        const { data: milestones } = await supabase
+          .from('task_milestones')
+          .select('*')
+          .eq('task_id', task.id);
+        taskDetail.milestones = milestones;
+
+        const result = await callRiskAnalysis(taskDetail);
+
+        const { error: updateError } = await supabase
+          .from('tasks')
+          .update({
+            risk_score: result.riskScore,
+            '风险等级': result.riskLevel,
+            risk_alerts: result.riskAlerts,
+            risk_analysis_updated_at: new Date().toISOString()
+          })
+          .eq('id', task.id);
+        if (updateError) throw updateError;
+
+        successCount++;
+        console.log(`✅ 任务 ${task.id} 分析完成，风险等级: ${result.riskLevel}`);
+        await new Promise(resolve => setTimeout(resolve, 1500)); // 延迟1.5秒，避免 429 限流
       } catch (err) {
-        taskFailCount++;
+        failCount++;
         console.error(`❌ 任务 ${task.id} 分析失败:`, err.message);
       }
     }
-    console.log(`✅ 任务系统完成：成功 ${taskSuccessCount}，失败 ${taskFailCount}`);
-    // 更新整体风险指数
-    await updateOverallRiskIndex();
   } catch (err) {
-    console.error('❌ 任务系统分析阶段失败:', err);
+    console.error('❌ [Workflow Node] 任务系统分析阶段失败:', err);
   }
 
-  // ============================================================
-  // 2. 项目系统全量分析
-  // ============================================================
+  console.log(`✅ [Workflow Node] 1/4 完成：成功 ${successCount}，失败 ${failCount}`);
+  return { successCount, failCount };
+}
+
+/**
+ * 节点 2：全量项目 AI 风险分析
+ * 逐个项目调用 AI，单条失败计入 failCount，不阻断后续项目。
+ */
+async function nodeAnalyzeAllProjects() {
+  console.log('[Workflow Node] 2/4 开始：全量项目 AI 风险分析');
+  let successCount = 0;
+  let failCount = 0;
+
   try {
-    const { data: projects, error: projectError } = await supabase
+    const { data: projects, error } = await supabase
       .from('projects')
       .select('id')
       .neq('项目状态', '已删除');
-
-    if (projectError) throw projectError;
+    if (error) throw error;
 
     const projectList = projects || [];
     const totalProjects = projectList.length;
     console.log(`📋 项目系统分析：共 ${totalProjects} 个项目需要分析`);
 
-    let projectSuccessCount = 0;
-    let projectFailCount = 0;
-
     for (let i = 0; i < projectList.length; i++) {
       const project = projectList[i];
       const index = i + 1;
+
       try {
         const result = await triggerProjectAIAnalysis(project.id);
         if (result.success && result.data) {
-          projectSuccessCount++;
+          successCount++;
           console.log(`🤖 项目分析 (${index}/${totalProjects}): projectId=${project.id} → 风险等级: ${result.data.riskLevel}`);
         } else {
-          projectFailCount++;
+          failCount++;
           console.warn(`⚠️ 项目分析 (${index}/${totalProjects}): projectId=${project.id} → 失败: ${result.error || '未知错误'}`);
         }
       } catch (err) {
-        projectFailCount++;
+        failCount++;
         console.error(`❌ 项目分析 (${index}/${totalProjects}): projectId=${project.id} → 异常: ${err.message}`);
       }
-      // 延迟1.5秒，避免 429 限流
+
       if (i < projectList.length - 1) {
         await new Promise(resolve => setTimeout(resolve, 1500));
       }
     }
-
-    console.log(`✅ 项目系统完成：成功 ${projectSuccessCount}，失败 ${projectFailCount}`);
-
-    // 更新整体项目健康度
-    await updateOverallProjectHealth();
   } catch (err) {
-    console.error('❌ 项目系统分析阶段失败:', err);
+    console.error('❌ [Workflow Node] 项目系统分析阶段失败:', err);
   }
 
-  console.log('✅ 定时任务全部完成');
-});
+  console.log(`✅ [Workflow Node] 2/4 完成：成功 ${successCount}，失败 ${failCount}`);
+  return { successCount, failCount };
+}
+
+/**
+ * 节点 3：刷新整体风险指数与项目健康度
+ */
+async function nodeUpdateOverallIndexes() {
+  console.log('[Workflow Node] 3/4 开始：刷新整体风险指数与项目健康度');
+
+  try {
+    await updateOverallRiskIndex();
+    await updateOverallProjectHealth();
+    console.log('✅ [Workflow Node] 3/4 完成：整体指数已刷新');
+    return { success: true };
+  } catch (err) {
+    console.error('❌ [Workflow Node] 整体指数刷新失败:', err);
+    return { success: false, error: err.message };
+  }
+}
+
+/**
+ * 节点 4：钉钉通知（占位节点）
+ */
+async function nodeNotifyDingTalk(summary) {
+  console.log('[Workflow Node] 准备发送钉钉通知...');
+  const taskFailCount = summary?.tasks?.failCount || 0;
+  const projectFailCount = summary?.projects?.failCount || 0;
+  console.log(
+    `[Workflow Node] 通知摘要：任务失败 ${taskFailCount} 个，项目失败 ${projectFailCount} 个`,
+  );
+  // TODO(v20.11.x)：接入 sendDingTalkMessage()，将 summary 汇总为 Markdown 推送
+  return { success: true };
+}
+
+/**
+ * 每日风险分析总调度：按顺序串行执行 4 个节点
+ */
+async function runDailyRiskWorkflow() {
+  if (isDailyWorkflowRunning) {
+    console.warn('⚠️ [Workflow] 上一次每日风险分析仍在运行，本次跳过');
+    return;
+  }
+
+  isDailyWorkflowRunning = true;
+  const startedAt = new Date().toISOString();
+  const summary = {
+    startedAt,
+    tasks: null,
+    projects: null,
+    overall: null,
+    notification: null,
+    success: false,
+  };
+
+  try {
+    summary.tasks = await nodeAnalyzeAllTasks();
+    summary.projects = await nodeAnalyzeAllProjects();
+    summary.overall = await nodeUpdateOverallIndexes();
+    summary.notification = await nodeNotifyDingTalk(summary);
+    summary.success = true;
+  } catch (err) {
+    summary.error = err.message;
+    console.error('❌ [Workflow] 每日风险分析工作流异常:', err);
+  } finally {
+    summary.finishedAt = new Date().toISOString();
+    isDailyWorkflowRunning = false;
+    console.log('✅ [Workflow] 每日风险分析工作流结束:', JSON.stringify(summary));
+  }
+}
+
+// ============================================================
+// 定时任务：每天北京时间 08:30 触发全量风险分析工作流
+// ============================================================
+cron.schedule(
+  '30 8 * * *',
+  async () => {
+    console.log('⏰ 定时任务启动：全量风险分析');
+    await runDailyRiskWorkflow();
+  },
+  { scheduled: true, timezone: 'Asia/Shanghai', noOverlap: true },
+);
 
 // ============================================================
 // 周报提交提醒（每周五 16:00）
