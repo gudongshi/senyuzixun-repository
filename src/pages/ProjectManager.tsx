@@ -15,6 +15,7 @@ import MyFiles from './MyFiles';
 import OAApproval from './OAApproval';
 import ReportApproval from './ReportApproval';
 import ApprovalBadge from '../components/weekly-report/ApprovalBadge';
+import ApproverSelect from '../components/weekly-report/ApproverSelect';
 import InvoiceExtractor from './InvoiceExtractor';
 import ContractExtractor from './ContractExtractor';
 import ContractLedger from './ContractLedger';
@@ -1520,6 +1521,7 @@ function WeeklyReportModal({
     issuesEncountered: '',
     nextWeekPlan: '',
     riskSelfAssessment: '',
+    approverId: '',
   });
 
   useEffect(() => {
@@ -1531,6 +1533,7 @@ function WeeklyReportModal({
         issuesEncountered: '',
         nextWeekPlan: '',
         riskSelfAssessment: '',
+        approverId: '',
       });
     }
   }, [open]);
@@ -1542,6 +1545,11 @@ function WeeklyReportModal({
 
     if (!form.reportDate || form.currentProgress === '' || !form.weeklySummary) {
       toast.error('请填写周报日期、当前进度和本周工作总结');
+      return;
+    }
+
+    if (!form.approverId) {
+      toast.error('请选择审批人');
       return;
     }
 
@@ -1560,6 +1568,7 @@ function WeeklyReportModal({
         issuesEncountered: form.issuesEncountered || undefined,
         nextWeekPlan: form.nextWeekPlan || undefined,
         riskSelfAssessment: form.riskSelfAssessment || undefined,
+        approverId: form.approverId,
       };
 
       const resp = await fetch(`/api/projects/${projectId}/weekly-report`, {
@@ -1576,7 +1585,7 @@ function WeeklyReportModal({
       const approvalStatus = result.approvalStatus ?? result.data?.approvalStatus;
       toast.success(
         approvalStatus === 'pending'
-          ? '周报已提交，等待领导审批'
+          ? '周报已提交，等待审批人处理'
           : '周报提交成功',
       );
       onSuccess();
@@ -1616,6 +1625,14 @@ function WeeklyReportModal({
                 onChange={e => setForm(prev => ({ ...prev, currentProgress: e.target.value }))}
                 placeholder="0-100" />
             </div>
+          </div>
+          <div>
+            <label className={labelClass}>审批人 <span className="text-red-400">*</span></label>
+            <ApproverSelect
+              projectId={projectId}
+              value={form.approverId}
+              onChange={id => setForm(prev => ({ ...prev, approverId: id }))}
+            />
           </div>
           <div>
             <label className={labelClass}>本周工作总结 <span className="text-red-400">*</span></label>
@@ -2544,6 +2561,7 @@ function WeeklyReportFormModal({
     issuesEncountered: '',
     nextWeekPlan: '',
     riskSelfAssessment: '低',
+    approverId: '',
     weekNumber: '',
     monthlyCompletedValue: '',
     cumulativeCompletedValue: '',
@@ -2592,6 +2610,7 @@ function WeeklyReportFormModal({
           issuesEncountered: report.issuesEncountered || '',
           nextWeekPlan: report.nextWeekPlan || '',
           riskSelfAssessment: report.riskSelfAssessment || '低',
+          approverId: report.approverId ? String(report.approverId) : '',
           weekNumber: report.weekNumber?.toString() || '',
           monthlyCompletedValue: report.monthlyCompletedValue?.toString() || '',
           cumulativeCompletedValue: report.cumulativeCompletedValue?.toString() || '',
@@ -2627,6 +2646,7 @@ function WeeklyReportFormModal({
           issuesEncountered: '',
           nextWeekPlan: '',
           riskSelfAssessment: '低',
+          approverId: '',
           weekNumber: '',
           monthlyCompletedValue: '',
           cumulativeCompletedValue: '',
@@ -2669,6 +2689,12 @@ function WeeklyReportFormModal({
       toast.error('请填写本周总结');
       return;
     }
+
+    if (!isEdit && !form.approverId) {
+      toast.error('请选择审批人');
+      return;
+    }
+
     setLoading(true);
     try {
       const body: Record<string, unknown> = {
@@ -2683,6 +2709,10 @@ function WeeklyReportFormModal({
         nextWeekPlan: form.nextWeekPlan || null,
         riskSelfAssessment: form.riskSelfAssessment || null,
       };
+
+      if (!isEdit) {
+        body.approverId = form.approverId;
+      }
 
       if (form.reportType === 'monthly') {
         body.weekNumber = form.weekNumber ? parseInt(form.weekNumber) : null;
@@ -2733,7 +2763,7 @@ function WeeklyReportFormModal({
       const approvalStatus = result.approvalStatus ?? result.data?.approvalStatus;
       toast.success(
         approvalStatus === 'pending'
-          ? '周报已提交，等待领导审批'
+          ? '周报已提交，等待审批人处理'
           : isEdit
             ? '周报更新成功'
             : '周报创建成功',
@@ -2808,6 +2838,17 @@ function WeeklyReportFormModal({
               </select>
             </div>
           </div>
+          {!isView && (
+            <div>
+              <label className={labelClass}>审批人 <span className="text-red-400">*</span></label>
+              <ApproverSelect
+                projectId={projectId}
+                value={form.approverId}
+                onChange={id => update('approverId', id)}
+                disabled={isEdit}
+              />
+            </div>
+          )}
           <div>
             <label className={labelClass}>本周总结 <span className="text-red-400">*</span></label>
             <textarea className={isView ? readOnlyClass : inputClass} rows={3} value={form.weeklySummary}

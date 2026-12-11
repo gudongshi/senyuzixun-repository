@@ -37,10 +37,11 @@ const NAVIGATE_PAGE_MAP: Record<string, { page: PageKey; label: string }> = {
   工作台: { page: 'home', label: '工作台首页' },
   工作台首页: { page: 'home', label: '工作台首页' },
 
-  // 待办审批（v20.12.0）
-  reportapproval: { page: 'reportApproval', label: '待办审批' },
-  pendingapproval: { page: 'reportApproval', label: '待办审批' },
-  待办审批: { page: 'reportApproval', label: '待办审批' },
+  // 周报审批（v20.12.1）
+  reportapproval: { page: 'reportApproval', label: '周报审批' },
+  pendingapproval: { page: 'reportApproval', label: '周报审批' },
+  周报审批: { page: 'reportApproval', label: '周报审批' },
+  待办审批: { page: 'reportApproval', label: '周报审批' },
 
   // 人员资质
   qualifications: { page: 'qualifications', label: '人员资质' },

@@ -4270,25 +4270,60 @@ function normalizePersonName(name) {
   return String(name || '').replace(/（企业）|\(企业\)/g, '').trim();
 }
 
-/** 超级管理员 / 系统管理员视为“管理员”，提交即自动通过 */
-function isReportAdmin(req) {
-  return !!req.user && (req.user.role === 'super_admin' || req.user.role === 'sys_admin');
+/** 超级管理员 / 系统管理员具备全局审批资格 */
+function isAdminRole(role) {
+  return role === 'super_admin' || role === 'sys_admin';
 }
 
-/** 当前登录人是否为项目负责人（含实际项目负责人） */
-function isProjectLeaderUser(req, project) {
-  const userName = normalizePersonName(req.user?.name);
-  if (!userName || !project) return false;
+/** 姓名匹配（去掉“（企业）”后缀，兼容多人负责人字段） */
+function namesMatch(a, b) {
+  const left = normalizePersonName(a);
+  const right = normalizePersonName(b);
+  if (!left || !right) return false;
+  return (
+    left === right || left.includes(right) || right.includes(left)
+  );
+}
 
-  return ['项目负责人', '实际项目负责人'].some((field) => {
-    const leader = normalizePersonName(project[field]);
-    if (!leader) return false;
-    return (
-      leader === userName ||
-      leader.includes(userName) ||
-      userName.includes(leader)
-    );
-  });
+/** 指定姓名是否为项目负责人（含实际项目负责人） */
+function isProjectLeaderName(name, project) {
+  if (!normalizePersonName(name) || !project) return false;
+
+  return ['项目负责人', '实际项目负责人'].some((field) =>
+    namesMatch(name, project[field]),
+  );
+}
+
+/**
+ * 校验前端指定的审批人：
+ * 必须是启用账号，且为管理员或该项目负责人。
+ */
+async function resolveApprover(approverId, project) {
+  const id = String(approverId ?? '').trim();
+  if (!id) {
+    return { error: '请选择审批人' };
+  }
+
+  const { data: approver, error } = await supabase
+    .from('sys_users')
+    .select('id, name, role, status, user_id')
+    .eq('id', id)
+    .maybeSingle();
+
+  if (error) return { error: error.message };
+  if (!approver || approver.status !== 'active') {
+    return { error: '所选审批人不存在或已停用' };
+  }
+
+  const canApprove =
+    isAdminRole(approver.role) ||
+    isProjectLeaderName(approver.name, project);
+
+  if (!canApprove) {
+    return { error: '所选审批人不具备该项目审批权限' };
+  }
+
+  return { approver };
 }
 
 /**
@@ -4430,18 +4465,20 @@ app.post('/api/weekly-reports', authMiddleware, async (req, res) => {
       return res.status(400).json({ success: false, error: 'currentProgress 必须为 0-100 的数字' });
     }
 
-    const record = mapWeeklyReportToDb(req.body);
-
-    // v20.12.0：管理员提交直接通过；普通员工提交进入待审批，且暂不更新项目进度
-    const autoApproved = isReportAdmin(req);
-    const approvalStatus = autoApproved ? 'approved' : 'pending';
-    const submitterId = String(
-      req.user?.id ?? req.user?.user_id ?? req.user?.name ?? '',
+    // v20.12.1：强制指定审批人；无论提交人是谁，一律进入 pending
+    const { approver, error: approverError } = await resolveApprover(
+      req.body.approverId,
+      project,
     );
-    record.approval_status = approvalStatus;
-    record.approver_id = autoApproved ? submitterId : null;
+    if (approverError) {
+      return res.status(400).json({ success: false, error: approverError });
+    }
+
+    const record = mapWeeklyReportToDb(req.body);
+    record.approval_status = 'pending';
+    record.approver_id = String(approver.id);
     record.reject_reason = null;
-    record.approved_at = autoApproved ? new Date().toISOString() : null;
+    record.approved_at = null;
 
     const { data, error } = await supabase
       .from('weekly_reports')
@@ -4454,55 +4491,17 @@ app.post('/api/weekly-reports', authMiddleware, async (req, res) => {
       return res.status(500).json({ success: false, error: error.message });
     }
 
-    const mappedReport = mapWeeklyReportFromDb(data);
+    // 一律待审批：绝不触碰项目进度 / 最近周报日期 / 分析快照
+    console.log(
+      `📥 周报已提交待审批: id=${data.id}, projectId=${projectId}, ` +
+      `createdBy=${createdBy}, approver=${approver.name || approver.id}`,
+    );
 
-    // 待审批：只保存周报本身，绝不触碰项目进度 / 最近周报日期 / 分析快照
-    if (approvalStatus === 'pending') {
-      console.log(
-        `📥 周报已提交待审批: id=${data.id}, projectId=${projectId}, createdBy=${createdBy}`,
-      );
-      return res.status(201).json({
-        success: true,
-        data: mappedReport,
-        approvalStatus,
-        message: '周报已提交，等待领导审批',
-      });
-    }
-
-    // 自动通过（管理员本人提交）：沿用原有项目主表同步逻辑
-    let wbsProgressIgnored = false;
-    try {
-      const applied = await applyApprovedReportToProject(data, project);
-      wbsProgressIgnored = applied.wbsProgressIgnored;
-    } catch (projectUpdateError) {
-      console.error(
-        `❌ 周报已创建，但同步项目主表失败 (projectId=${projectId}):`,
-        projectUpdateError,
-      );
-      return res.status(201).json({
-        success: true,
-        data: mappedReport,
-        approvalStatus,
-        warning: wbsProgressIgnored
-          ? '周报已保存；项目已启用 WBS，进度不会覆盖项目主表；但最近周报日期同步失败，请联系管理员'
-          : '周报已保存，但项目进度同步失败，请联系管理员',
-      });
-    }
-
-    // 仅审批通过后才重算项目分析快照
-    void scheduleProjectAnalysis(projectId);
-
-    console.log('✅ 周报创建成功（自动通过）:', data.id, '项目ID:', projectId);
-    res.status(201).json({
+    return res.status(201).json({
       success: true,
-      approvalStatus,
-      data: mappedReport,
-      ...(wbsProgressIgnored
-        ? {
-            warning:
-              '该项目已启用 WBS，周报进度已保存到周报记录，但不会覆盖项目主表进度；项目进度以 WBS 自动汇总为准',
-          }
-        : {}),
+      data: mapWeeklyReportFromDb(data),
+      approvalStatus: 'pending',
+      message: '周报已提交，等待审批人处理',
     });
   } catch (err) {
     console.error('❌ 创建周报异常:', err);
@@ -4551,7 +4550,64 @@ app.get('/api/weekly-reports', authMiddleware, async (req, res) => {
 });
 
 // ============================================================
-// v20.12.0 接口 2.1：GET /api/weekly-reports/pending - 待审批列表
+// v20.12.1 接口 2.0：GET /api/weekly-reports/approvers - 可审批人员列表
+// 必须定义在 /:id 之前
+// ============================================================
+app.get('/api/weekly-reports/approvers', authMiddleware, async (req, res) => {
+  try {
+    const projectId = parseInt(req.query.projectId, 10);
+    let project = null;
+
+    if (projectId) {
+      const { data } = await supabase
+        .from('projects')
+        .select('项目负责人, 实际项目负责人')
+        .eq('id', projectId)
+        .maybeSingle();
+      project = data || null;
+    }
+
+    const { data: users, error } = await supabase
+      .from('sys_users')
+      .select('id, user_id, name, department, position, role, status')
+      .eq('status', 'active')
+      .order('id', { ascending: true });
+
+    if (error) throw error;
+
+    const resultMap = new Map();
+    (users || []).forEach((user) => {
+      const isLeader = isProjectLeaderName(user.name, project);
+      if (!isAdminRole(user.role) && !isLeader) return;
+
+      resultMap.set(String(user.id), {
+        id: String(user.id),
+        userId: user.user_id || '',
+        name: user.name || '',
+        department: user.department || '',
+        position: user.position || '',
+        role: user.role,
+        source: isLeader ? 'project_leader' : 'admin',
+      });
+    });
+
+    // 项目负责人优先，其余按姓名排序
+    const list = [...resultMap.values()].sort((a, b) => {
+      if (a.source !== b.source) {
+        return a.source === 'project_leader' ? -1 : 1;
+      }
+      return a.name.localeCompare(b.name, 'zh-CN');
+    });
+
+    res.json({ success: true, data: list });
+  } catch (err) {
+    console.error('❌ 获取周报审批人列表失败:', err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// ============================================================
+// v20.12.1 接口 2.1：GET /api/weekly-reports/pending - 指派给我的待审批
 // 必须定义在 /:id 之前，避免 "pending" 被当作 id
 // ============================================================
 app.get('/api/weekly-reports/pending', authMiddleware, async (req, res) => {
@@ -4559,67 +4615,28 @@ app.get('/api/weekly-reports/pending', authMiddleware, async (req, res) => {
     const page = Math.max(parseInt(req.query.page) || 1, 1);
     const limit = Math.min(Math.max(parseInt(req.query.limit) || 20, 1), 100);
     const offset = (page - 1) * limit;
-    const admin = isReportAdmin(req);
+    const currentUserId = String(req.user?.id ?? '').trim();
 
-    let allowedProjectIds = null;
-    if (!admin) {
-      const userName = normalizePersonName(req.user?.name);
-      if (!userName) {
-        return res.json({
-          success: true,
-          data: [],
-          total: 0,
-          pagination: { page, limit, total: 0, totalPages: 0 },
-        });
-      }
-
-      const { data: projects, error: projectsError } = await supabase
-        .from('projects')
-        .select('id, 项目负责人, 实际项目负责人')
-        .neq('项目状态', '已删除');
-      if (projectsError) throw projectsError;
-
-      allowedProjectIds = (projects || [])
-        .filter((project) => {
-          const leaders = [
-            normalizePersonName(project['项目负责人']),
-            normalizePersonName(project['实际项目负责人']),
-          ];
-          return leaders.some(
-            (leader) =>
-              leader &&
-              (leader === userName ||
-                leader.includes(userName) ||
-                userName.includes(leader)),
-          );
-        })
-        .map((project) => project.id);
-
-      if (allowedProjectIds.length === 0) {
-        return res.json({
-          success: true,
-          data: [],
-          total: 0,
-          pagination: { page, limit, total: 0, totalPages: 0 },
-        });
-      }
+    if (!currentUserId) {
+      return res.json({
+        success: true,
+        data: [],
+        total: 0,
+        pagination: { page, limit, total: 0, totalPages: 0 },
+      });
     }
 
-    let query = supabase
+    const { data, error, count } = await supabase
       .from('weekly_reports')
       .select('*', { count: 'exact' })
-      .eq('approval_status', 'pending');
-
-    if (allowedProjectIds) {
-      query = query.in('project_id', allowedProjectIds);
-    }
-
-    const { data, error, count } = await query
+      .eq('approval_status', 'pending')
+      // v20.12.1：只能看到指派给当前登录人的待审批记录
+      .eq('approver_id', currentUserId)
       .order('report_date', { ascending: false })
       .range(offset, offset + limit - 1);
 
     if (error) {
-      const message = /approval_status|column .* does not exist/i.test(
+      const message = /approval_status|approver_id|column .* does not exist/i.test(
         error.message || '',
       )
         ? '周报审批字段尚未初始化，请先在 Supabase 执行 v20.12.0 迁移 SQL'
@@ -4649,6 +4666,7 @@ app.get('/api/weekly-reports/pending', authMiddleware, async (req, res) => {
         projectName: project?.['项目名称'] || '',
         projectLeader:
           project?.['实际项目负责人'] || project?.['项目负责人'] || '',
+        approverName: req.user?.name || '',
       };
     });
 
@@ -4718,16 +4736,17 @@ app.post('/api/weekly-reports/:id/approve', authMiddleware, async (req, res) => 
       });
     }
 
-    if (!isReportAdmin(req) && !isProjectLeaderUser(req, project)) {
+    // v20.12.1：只有被指派的审批人本人可以处理
+    const currentUserId = String(req.user?.id ?? '').trim();
+    if (
+      !report.approver_id ||
+      String(report.approver_id) !== currentUserId
+    ) {
       return res.status(403).json({
         success: false,
-        error: '仅项目负责人或管理员可以审批',
+        error: '您不是该周报指定的审批人',
       });
     }
-
-    const approverId = String(
-      req.user?.id ?? req.user?.user_id ?? req.user?.name ?? '',
-    );
 
     if (action === 'reject') {
       if (!reason) {
@@ -4741,7 +4760,7 @@ app.post('/api/weekly-reports/:id/approve', authMiddleware, async (req, res) => 
         .from('weekly_reports')
         .update({
           approval_status: 'rejected',
-          approver_id: approverId,
+          approver_id: currentUserId,
           reject_reason: reason,
           approved_at: null,
         })
@@ -4751,7 +4770,7 @@ app.post('/api/weekly-reports/:id/approve', authMiddleware, async (req, res) => 
       if (updateError) throw updateError;
 
       console.log(
-        `❌ 周报已驳回: id=${id}, approver=${req.user?.name || approverId}, reason=${reason}`,
+        `❌ 周报已驳回: id=${id}, approver=${req.user?.name || currentUserId}, reason=${reason}`,
       );
       return res.json({
         success: true,
@@ -4766,7 +4785,7 @@ app.post('/api/weekly-reports/:id/approve', authMiddleware, async (req, res) => 
       .from('weekly_reports')
       .update({
         approval_status: 'approved',
-        approver_id: approverId,
+        approver_id: currentUserId,
         reject_reason: null,
         approved_at: new Date().toISOString(),
       })
@@ -4806,7 +4825,7 @@ app.post('/api/weekly-reports/:id/approve', authMiddleware, async (req, res) => 
     // 审批通过后才重算分析快照
     void scheduleProjectAnalysis(report.project_id);
     console.log(
-      `✅ 周报审批通过: id=${id}, approver=${req.user?.name || approverId}, projectId=${report.project_id}`,
+      `✅ 周报审批通过: id=${id}, approver=${req.user?.name || currentUserId}, projectId=${report.project_id}`,
     );
 
     res.json({
@@ -5727,12 +5746,49 @@ app.post('/api/projects/:id/weekly-report', authMiddleware, async (req, res) => 
     const projectName = project[FIELD_MAP_TO_DB.projectName] || '未知项目';
     console.log(`✅ 项目验证通过: ${projectName} (id=${id})`);
 
-    // 映射周报字段并插入
-    const weeklyReportRecord = mapWeeklyReportRequestToDb(req.body);
-    weeklyReportRecord.project_id = id;
+    // v20.12.1：强制指定审批人，统一写入 weekly_reports
+    const { approver, error: approverError } = await resolveApprover(
+      req.body.approverId,
+      project,
+    );
+    if (approverError) {
+      return res.status(400).json({ success: false, error: approverError });
+    }
+
+    const normalizedReportDate = String(reportDate).slice(0, 10);
+    const { data: existingReport, error: conflictError } = await supabase
+      .from('weekly_reports')
+      .select('id')
+      .eq('project_id', id)
+      .eq('report_date', normalizedReportDate)
+      .maybeSingle();
+
+    if (conflictError) throw conflictError;
+    if (existingReport) {
+      return res.status(409).json({
+        success: false,
+        error: '该项目在该日期已有周报记录，请勿重复提交',
+      });
+    }
+
+    const weeklyReportRecord = {
+      project_id: id,
+      report_date: normalizedReportDate,
+      report_type: req.body.reportType || 'weekly',
+      created_by: req.user?.name || req.body.createdBy || '',
+      current_progress: currentProgress,
+      weekly_summary: weeklySummary,
+      issues_encountered: req.body.issuesEncountered || null,
+      next_week_plan: req.body.nextWeekPlan || null,
+      risk_self_assessment: req.body.riskSelfAssessment || null,
+      approval_status: 'pending',
+      approver_id: String(approver.id),
+      reject_reason: null,
+      approved_at: null,
+    };
 
     const { data: inserted, error: insertError } = await supabase
-      .from('project_weekly_reports')
+      .from('weekly_reports')
       .insert(weeklyReportRecord)
       .select()
       .single();
@@ -5742,63 +5798,17 @@ app.post('/api/projects/:id/weekly-report', authMiddleware, async (req, res) => 
       return res.status(500).json({ success: false, error: insertError.message });
     }
 
-    console.log(`✅ 周报已插入: project=${projectName}, reportDate=${reportDate}`);
+    // 待审批：绝不更新项目进度 / 最近周报日期 / 分析快照
+    console.log(
+      `📥 周报已提交待审批: project=${projectName}, reportDate=${normalizedReportDate}, ` +
+      `approver=${approver.name || approver.id}`,
+    );
 
-    // 更新 projects 表的最近周报日期；
-    // 若项目已配置 WBS，则忽略前端进度，以 WBS 触发器汇总值为准
-    const projectHasWbs = await projectHasWbsNodes(id);
-    const wbsProgressIgnored = projectHasWbs;
-    const projectUpdate = {};
-
-    if (projectHasWbs) {
-      console.log(
-        `🛡️ 项目 ${id} 已配置 WBS，忽略周报进度 ${currentProgress}%，以 WBS 汇总为准`
-      );
-    } else {
-      projectUpdate[FIELD_MAP_TO_DB.currentProgress] = currentProgress;
-    }
-    projectUpdate[FIELD_MAP_TO_DB.lastWeeklyReportAt] = reportDate;
-
-    const { error: updateError } = await supabase
-      .from('projects')
-      .update(projectUpdate)
-      .eq('id', id);
-
-    if (updateError) {
-      console.error('⚠️ 更新项目进度/最近周报日期失败:', updateError);
-    } else {
-      console.log(
-        `✅ 项目主表已更新: ${projectName}, ` +
-        `进度=${wbsProgressIgnored ? 'WBS 汇总托管' : `${currentProgress}%`}, ` +
-        `最近周报日期=${reportDate}`
-      );
-    }
-
-    // 项目进度变化后重算分析快照
-    void scheduleProjectAnalysis(id);
-
-    // 异步触发 AI 项目分析（不阻塞响应）
-    triggerProjectAIAnalysis(id).then(result => {
-      console.log(`🤖 AI 分析触发结果: ${result.message}`);
-    }).catch(err => {
-      console.error(`❌ AI 分析触发异常 (project ${id}):`, err.message);
-    });
-
-    const warningParts = [];
-    if (wbsProgressIgnored) {
-      warningParts.push(
-        '该项目已启用 WBS，周报进度不会覆盖项目主表进度；项目进度以 WBS 自动汇总为准'
-      );
-    }
-    if (updateError) {
-      warningParts.push('项目主表最近周报日期同步失败，请联系管理员');
-    }
-
-    const responseData = mapWeeklyReportDbToResponse(inserted);
-    res.status(201).json({
+    return res.status(201).json({
       success: true,
-      data: responseData,
-      ...(warningParts.length > 0 ? { warning: warningParts.join('；') } : {}),
+      data: mapWeeklyReportFromDb(inserted),
+      approvalStatus: 'pending',
+      message: '周报已提交，等待审批人处理',
     });
   } catch (err) {
     console.error('❌ 提交周报异常:', err);
@@ -7085,7 +7095,7 @@ app.post('/api/ai/knowledge-chat', authMiddleware, async (req, res) => {
 3. 当用户要求打开某个功能页面时，只能在回答末尾附加下方【路由键白名单】中明确列出的隐藏标记：
 【路由键白名单（只能原样输出，绝对不能自己发明、改写或胡乱匹配）】
 - 工作台首页 → [ACTION:NAVIGATE:home]
-- 待办审批 → [ACTION:NAVIGATE:reportapproval]
+- 周报审批 → [ACTION:NAVIGATE:reportapproval]
 - 人员资质 → [ACTION:NAVIGATE:qualifications]
 - 官网管理 → [ACTION:NAVIGATE:sitehub]
 - 打印分摊 → [ACTION:NAVIGATE:print]

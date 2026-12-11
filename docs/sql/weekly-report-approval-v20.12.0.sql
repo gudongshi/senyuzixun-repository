@@ -60,6 +60,10 @@ CREATE INDEX IF NOT EXISTS idx_weekly_reports_approval_status
 CREATE INDEX IF NOT EXISTS idx_weekly_reports_project_date
   ON public.weekly_reports (project_id, report_date DESC);
 
+-- v20.12.1：审批人精准过滤
+CREATE INDEX IF NOT EXISTS idx_weekly_reports_approver_status
+  ON public.weekly_reports (approver_id, approval_status, report_date DESC);
+
 -- ------------------------------------------------------------
 -- 5. 校验（执行后应返回 4 列）
 -- ------------------------------------------------------------

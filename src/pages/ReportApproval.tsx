@@ -148,10 +148,10 @@ export default function ReportApproval({
         <div>
           <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
             <Inbox className="size-5 text-blue-600" />
-            待办审批
+            周报审批
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            审批通过后才会更新项目进度、最近周报日期与分析快照。
+            仅展示指派给您的待审批周报；审批通过后才会更新项目进度、最近周报日期与分析快照。
           </p>
         </div>
         <div className="flex items-center gap-2">

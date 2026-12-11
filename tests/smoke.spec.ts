@@ -1469,8 +1469,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     const homeNav = page.getByRole('button', { name: '工作台首页' });
     await expect(homeNav).toHaveCSS('background-color', 'rgb(239, 246, 255)'); // blue-50
 
-    // v20.12.0 版本号
-    await expect(page.getByText('System v20.12.0')).toBeVisible();
+    // v20.12.1 版本号
+    await expect(page.getByText('System v20.12.1')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
@@ -2033,7 +2033,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
 
     // 侧边栏入口 + 红色数字角标
     const sidebar = page.locator('aside').first();
-    const navItem = sidebar.getByRole('button', { name: /待办审批/ });
+    const navItem = sidebar.getByRole('button', { name: /周报审批/ });
     await expect(navItem).toBeVisible();
     await expect(navItem.getByText('1')).toBeVisible();
 
@@ -2195,6 +2195,25 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
       });
     });
 
+    await page.route('**/api/weekly-reports/approvers*', route =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [{
+            id: '1',
+            userId: 'leader-1',
+            name: '审批领导',
+            department: '管理部',
+            position: '经理',
+            role: 'sys_admin',
+            source: 'admin',
+          }],
+        }),
+      }),
+    );
+
     await page.route(/\/api\/weekly-reports(?:\?.*)?$/, (route) => {
       if (route.request().method() === 'POST') {
         reportPostCount++;
@@ -2239,6 +2258,10 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await page.locator('#weekly-report-manager select').first().selectOption('101');
     await page.getByRole('button', { name: '新建周报' }).click();
 
+    // v20.12.1：必须指定审批人
+    await page.getByTestId('approver-select').click();
+    await page.getByTestId('approver-option').first().click();
+
     await page.getByPlaceholder('请描述本周完成的主要工作').fill('自动刷新测试周报');
     await page.getByPlaceholder('0-100').fill('55');
     await page.locator('button[type="submit"]').filter({ hasText: '提交周报' }).click();
@@ -2282,6 +2305,25 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
       })
     );
 
+    await page.route('**/api/weekly-reports/approvers*', route =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [{
+            id: '1',
+            userId: 'leader-1',
+            name: '审批领导',
+            department: '管理部',
+            position: '经理',
+            role: 'sys_admin',
+            source: 'admin',
+          }],
+        }),
+      }),
+    );
+
     await page.route(/\/api\/weekly-reports(?:\?.*)?$/, (route) => {
       if (route.request().method() === 'POST') {
         postedReport = route.request().postDataJSON();
@@ -2309,6 +2351,10 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await page.locator('#weekly-report-manager select').first().selectOption('501');
     await page.getByRole('button', { name: '新建周报' }).click();
 
+    // v20.12.1：必须指定审批人
+    await page.getByTestId('approver-select').click();
+    await page.getByTestId('approver-option').first().click();
+
     // 切换为月报
     await page.locator('input[type="radio"][value="monthly"]').check();
     await expect(
@@ -2326,6 +2372,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await page.locator('button[type="submit"]').filter({ hasText: '提交周报' }).click();
 
     await expect.poll(() => postedReport).not.toBeNull();
+    expect(String(postedReport.approverId)).toBe('1');
     expect(postedReport.reportType).toBe('monthly');
     expect(Number(postedReport.monthlyDirectCost)).toBe(1000);
     expect(Number(postedReport.monthlyDeptCost)).toBe(200);
