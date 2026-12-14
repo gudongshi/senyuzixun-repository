@@ -11,6 +11,7 @@ import { useMediaQuery } from '../hooks/useMediaQuery';
 import type { TickerItem } from '../mock/tickerData';
 import { toast } from 'sonner';
 import ApprovalBadge from '../components/weekly-report/ApprovalBadge';
+import WeeklyReportDetailModal from '../components/weekly-report/WeeklyReportDetailModal';
 
 // ============================================================
 // Mock Data（降级数据，API 失败时使用）
@@ -115,7 +116,9 @@ interface WeeklyReport {
   cumulativeInvoicedAmount: number | null;
   monthlyReceivedAmount: number | null;
   cumulativeReceivedAmount: number | null;
+  createdBy?: string | null;
   approvalStatus?: string | null;
+  approvalChain?: unknown;
   rejectReason?: string | null;
   createdAt: string;
 }
@@ -211,6 +214,7 @@ function ProjectDetailDrawerSimple({
   const [loading, setLoading] = useState(true);
   const [weeklyReports, setWeeklyReports] = useState<WeeklyReport[]>([]);
   const [reportsLoading, setReportsLoading] = useState(false);
+  const [viewingReport, setViewingReport] = useState<WeeklyReport | null>(null);
   const [aiAnalysis, setAiAnalysis] = useState<AIAnalysis | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
 
@@ -445,7 +449,20 @@ function ProjectDetailDrawerSimple({
             ) : (
               <div className="space-y-4">
                 {weeklyReports.map((report) => (
-                  <div key={report.id} className="bg-slate-800/40 border border-blue-900/30 rounded-xl p-4">
+                  <div
+                    key={report.id}
+                    role="button"
+                    tabIndex={0}
+                    title="点击查看周报详情"
+                    onClick={() => setViewingReport(report)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        setViewingReport(report);
+                      }
+                    }}
+                    className="bg-slate-800/40 border border-blue-900/30 rounded-xl p-4 cursor-pointer transition-colors hover:border-cyan-500/50"
+                  >
                     <div className="flex justify-between items-center mb-3">
                       <div className="flex items-center gap-2">
                         <span className="text-cyan-400 font-semibold text-sm">{report.reportDate}</span>
@@ -616,6 +633,19 @@ function ProjectDetailDrawerSimple({
           )}
         </div>
       </div>
+
+      <WeeklyReportDetailModal
+        open={Boolean(viewingReport)}
+        report={
+          viewingReport
+            ? {
+                ...viewingReport,
+                projectName: project.projectName || '',
+              }
+            : null
+        }
+        onClose={() => setViewingReport(null)}
+      />
     </>
   );
 }
@@ -2888,7 +2918,7 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
           </div>
         </>
       )}
-    <div className="text-[10px] text-slate-600 text-center py-2">森宇集团 · 项目指挥大屏 · System v20.12.1</div>
+    <div className="text-[10px] text-slate-600 text-center py-2">森宇集团 · 项目指挥大屏 · System v20.12.2</div>
     </div>
   );
 }

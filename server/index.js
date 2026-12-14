@@ -4141,6 +4141,8 @@ const WEEKLY_REPORT_FIELD_MAP_TO_DB = {
   // v20.12.0：审批流
   approvalStatus: 'approval_status',
   approverId: 'approver_id',
+  // v20.12.2：多级审批链 JSONB
+  approvalChain: 'approval_chain',
   rejectReason: 'reject_reason',
   approvedAt: 'approved_at',
 };
@@ -4184,6 +4186,8 @@ const WEEKLY_REPORT_FIELD_MAP_FROM_DB = {
   // v20.12.0：审批流
   approval_status: 'approvalStatus',
   approver_id: 'approverId',
+  // v20.12.2：多级审批链 JSONB
+  approval_chain: 'approvalChain',
   reject_reason: 'rejectReason',
   approved_at: 'approvedAt',
 };
@@ -4202,7 +4206,9 @@ const REPORT_FORM_READONLY_FINANCIAL_FIELDS = [
 
 // v20.12.0：审批字段只能由审批接口修改，普通编辑接口禁止写入
 const REPORT_APPROVAL_PROTECTED_FIELDS = [
-  'approvalStatus', 'approverId', 'rejectReason', 'approvedAt',
+  'approvalStatus', 'approverId', 'approvalChain', 'rejectReason', 'approvedAt',
+  // 填报人由服务端根据登录态写入，编辑接口不得覆盖（否则「我的周报」会丢失归属）
+  'createdBy',
 ];
 
 // 周报请求 → 数据库记录
@@ -4294,36 +4300,210 @@ function isProjectLeaderName(name, project) {
   );
 }
 
-/**
- * 校验前端指定的审批人：
- * 必须是启用账号，且为管理员或该项目负责人。
- */
-async function resolveApprover(approverId, project) {
-  const id = String(approverId ?? '').trim();
-  if (!id) {
-    return { error: '请选择审批人' };
+// ============================================================
+// v20.12.2：多级自定义审批链
+// ============================================================
+const APPROVAL_CHAIN_MAX_LEVELS = 10;
+
+/** approval_chain 迁移 SQL 尚未执行时的识别 */
+function isMissingApprovalChainColumn(error) {
+  const message = `${error?.message || ''} ${error?.details || ''}`;
+  return (
+    error?.code === '42703' ||
+    error?.code === 'PGRST204' ||
+    /approval_chain|Could not find the 'approval_chain' column|column .*approval_chain.* does not exist/i.test(
+      message,
+    )
+  );
+}
+
+/** 解析数据库中的 approval_chain（保留节点状态） */
+function parseStoredApprovalChain(value) {
+  let raw = value;
+
+  if (typeof raw === 'string') {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      return [];
+    }
   }
 
-  const { data: approver, error } = await supabase
+  if (!Array.isArray(raw)) return [];
+
+  return raw
+    .map((node) => {
+      if (node === null || node === undefined) return null;
+
+      if (typeof node === 'string' || typeof node === 'number') {
+        return {
+          id: String(node),
+          name: '',
+          status: 'pending',
+          actedAt: null,
+          rejectReason: null,
+        };
+      }
+
+      if (typeof node !== 'object') return null;
+
+      const id = String(node.id ?? node.userId ?? node.user_id ?? '').trim();
+      if (!id) return null;
+
+      const rawStatus = String(node.status ?? 'pending');
+      const status = ['pending', 'approved', 'rejected', 'skipped'].includes(
+        rawStatus,
+      )
+        ? rawStatus
+        : 'pending';
+
+      return {
+        id,
+        name: String(node.name ?? node.approverName ?? '').trim(),
+        status,
+        actedAt: node.actedAt ?? node.approvedAt ?? null,
+        rejectReason: node.rejectReason ?? null,
+      };
+    })
+    .filter(Boolean);
+}
+
+/**
+ * 校验并标准化前端提交的审批链。
+ * 支持新字段 approvalChain（数组或 JSON 字符串），
+ * 也兼容旧字段 approverId（单级审批）。
+ */
+async function resolveApprovalChain(inputChain, fallbackApproverId) {
+  let ids = [];
+
+  if (Array.isArray(inputChain)) {
+    ids = inputChain
+      .map((node) =>
+        node && typeof node === 'object'
+          ? node.id ?? node.userId ?? node.user_id
+          : node,
+      )
+      .map((id) => String(id ?? '').trim())
+      .filter(Boolean);
+  } else if (typeof inputChain === 'string' && inputChain.trim()) {
+    ids = parseStoredApprovalChain(inputChain)
+      .map((node) => node.id)
+      .filter(Boolean);
+  }
+
+  if (ids.length === 0 && fallbackApproverId !== undefined && fallbackApproverId !== null) {
+    const fallbackId = String(fallbackApproverId).trim();
+    if (fallbackId) ids = [fallbackId];
+  }
+
+  if (ids.length === 0) {
+    return { error: '请至少选择一位审批人' };
+  }
+
+  if (ids.length > APPROVAL_CHAIN_MAX_LEVELS) {
+    return {
+      error: `审批流程最多支持 ${APPROVAL_CHAIN_MAX_LEVELS} 级`,
+    };
+  }
+
+  const seen = new Set();
+  for (const id of ids) {
+    if (seen.has(id)) {
+      return { error: '审批流程中不能重复选择同一审批人' };
+    }
+    seen.add(id);
+  }
+
+  const { data: users, error } = await supabase
     .from('sys_users')
-    .select('id, name, role, status, user_id')
-    .eq('id', id)
-    .maybeSingle();
+    .select('id, name, role, status, department, position')
+    .in('id', ids);
 
   if (error) return { error: error.message };
-  if (!approver || approver.status !== 'active') {
-    return { error: '所选审批人不存在或已停用' };
+
+  const userMap = new Map(
+    (users || []).map((user) => [String(user.id), user]),
+  );
+
+  const nodes = [];
+  for (let index = 0; index < ids.length; index += 1) {
+    const user = userMap.get(ids[index]);
+    if (!user || user.status !== 'active') {
+      return {
+        error: `第 ${index + 1} 级审批人不存在或已停用，请重新选择`,
+      };
+    }
+    nodes.push({
+      id: String(user.id),
+      name: user.name || '',
+      status: 'pending',
+    });
   }
 
-  const canApprove =
-    isAdminRole(approver.role) ||
-    isProjectLeaderName(approver.name, project);
+  return { nodes };
+}
 
-  if (!canApprove) {
-    return { error: '所选审批人不具备该项目审批权限' };
+/** 旧调用方的单级审批人校验入口 */
+async function resolveApprover(approverId) {
+  const { nodes, error } = await resolveApprovalChain([approverId]);
+  if (error) return { error };
+  return { approver: nodes[0] };
+}
+
+/** 写入周报；approval_chain 列尚未迁移时自动降级为单级审批 */
+async function insertWeeklyReport(record) {
+  let { data, error } = await supabase
+    .from('weekly_reports')
+    .insert(record)
+    .select()
+    .single();
+
+  let approvalChainPersisted = true;
+
+  if (error && isMissingApprovalChainColumn(error)) {
+    approvalChainPersisted = false;
+    const legacyRecord = { ...record };
+    delete legacyRecord.approval_chain;
+    const retry = await supabase
+      .from('weekly_reports')
+      .insert(legacyRecord)
+      .select()
+      .single();
+    data = retry.data;
+    error = retry.error;
+    if (!error) {
+      console.warn(
+        '⚠️ approval_chain 列不存在，已降级为单级审批。请执行 v20.12.2 迁移 SQL。',
+      );
+    }
   }
 
-  return { approver };
+  return { data, error, approvalChainPersisted };
+}
+
+/** 审批链的进度摘要，供列表/响应体复用 */
+function buildApprovalProgress(chainInput, approvalStatus) {
+  const chain = parseStoredApprovalChain(chainInput);
+  const approvedCount = chain.filter(
+    (node) => node.status === 'approved',
+  ).length;
+  const rejectedIndex = chain.findIndex(
+    (node) => node.status === 'rejected',
+  );
+  let currentIndex = chain.findIndex((node) => node.status === 'pending');
+  if (approvalStatus === 'approved') currentIndex = -1;
+  if (approvalStatus === 'rejected' && rejectedIndex >= 0) {
+    currentIndex = rejectedIndex;
+  }
+
+  return {
+    totalLevels: chain.length,
+    approvedCount,
+    currentLevel:
+      currentIndex >= 0 ? currentIndex + 1 : approvedCount,
+    currentApprover: currentIndex >= 0 ? chain[currentIndex] : null,
+    rejectedNode: rejectedIndex >= 0 ? chain[rejectedIndex] : null,
+  };
 }
 
 /**
@@ -4393,7 +4573,7 @@ app.post('/api/weekly-reports', authMiddleware, async (req, res) => {
     if (!businessType) missing.push('businessType');
     if (!reportDate) missing.push('reportDate');
     if (!reportType) missing.push('reportType');
-    if (!createdBy) missing.push('createdBy');
+    if (!createdBy && !req.user?.name) missing.push('createdBy');
     if (!weeklySummary) missing.push('weeklySummary');
 
     if (missing.length > 0) {
@@ -4465,26 +4645,23 @@ app.post('/api/weekly-reports', authMiddleware, async (req, res) => {
       return res.status(400).json({ success: false, error: 'currentProgress 必须为 0-100 的数字' });
     }
 
-    // v20.12.1：强制指定审批人；无论提交人是谁，一律进入 pending
-    const { approver, error: approverError } = await resolveApprover(
-      req.body.approverId,
-      project,
-    );
+    // v20.12.2：支持多级自定义审批链；approverId 继续作为单级兼容字段
+    const { nodes: approvalChain, error: approverError } =
+      await resolveApprovalChain(req.body.approvalChain, req.body.approverId);
     if (approverError) {
       return res.status(400).json({ success: false, error: approverError });
     }
 
     const record = mapWeeklyReportToDb(req.body);
+    record.created_by = req.user?.name || createdBy;
     record.approval_status = 'pending';
-    record.approver_id = String(approver.id);
+    record.approver_id = String(approvalChain[0].id);
+    record.approval_chain = approvalChain;
     record.reject_reason = null;
     record.approved_at = null;
 
-    const { data, error } = await supabase
-      .from('weekly_reports')
-      .insert(record)
-      .select()
-      .single();
+    const { data, error, approvalChainPersisted } =
+      await insertWeeklyReport(record);
 
     if (error) {
       console.error('❌ 创建周报失败:', error);
@@ -4494,14 +4671,20 @@ app.post('/api/weekly-reports', authMiddleware, async (req, res) => {
     // 一律待审批：绝不触碰项目进度 / 最近周报日期 / 分析快照
     console.log(
       `📥 周报已提交待审批: id=${data.id}, projectId=${projectId}, ` +
-      `createdBy=${createdBy}, approver=${approver.name || approver.id}`,
+      `createdBy=${record.created_by}, chain=${approvalChain
+        .map((node) => node.name || node.id)
+        .join(' → ')}`,
     );
 
     return res.status(201).json({
       success: true,
       data: mapWeeklyReportFromDb(data),
       approvalStatus: 'pending',
-      message: '周报已提交，等待审批人处理',
+      approvalChainPersisted,
+      message:
+        approvalChain.length > 1
+          ? `周报已提交，等待第 1 级审批人${approvalChain[0].name || ''}处理`
+          : '周报已提交，等待审批人处理',
     });
   } catch (err) {
     console.error('❌ 创建周报异常:', err);
@@ -4575,27 +4758,36 @@ app.get('/api/weekly-reports/approvers', authMiddleware, async (req, res) => {
 
     if (error) throw error;
 
+    // v20.12.2：不再只允许管理员/项目负责人，全量返回所有启用账号
     const resultMap = new Map();
     (users || []).forEach((user) => {
-      const isLeader = isProjectLeaderName(user.name, project);
-      if (!isAdminRole(user.role) && !isLeader) return;
+      const id = String(user.id ?? '').trim();
+      if (!id) return;
 
-      resultMap.set(String(user.id), {
-        id: String(user.id),
+      const isLeader = isProjectLeaderName(user.name, project);
+      const source = isLeader
+        ? 'project_leader'
+        : isAdminRole(user.role)
+          ? 'admin'
+          : 'user';
+
+      resultMap.set(id, {
+        id,
         userId: user.user_id || '',
         name: user.name || '',
         department: user.department || '',
         position: user.position || '',
-        role: user.role,
-        source: isLeader ? 'project_leader' : 'admin',
+        role: user.role || 'user',
+        source,
       });
     });
 
-    // 项目负责人优先，其余按姓名排序
+    // 项目负责人优先 → 管理员 → 普通员工，同级按姓名排序
+    const sourceWeight = { project_leader: 0, admin: 1, user: 2 };
     const list = [...resultMap.values()].sort((a, b) => {
-      if (a.source !== b.source) {
-        return a.source === 'project_leader' ? -1 : 1;
-      }
+      const weightDiff =
+        (sourceWeight[a.source] ?? 9) - (sourceWeight[b.source] ?? 9);
+      if (weightDiff !== 0) return weightDiff;
       return a.name.localeCompare(b.name, 'zh-CN');
     });
 
@@ -4661,12 +4853,18 @@ app.get('/api/weekly-reports/pending', authMiddleware, async (req, res) => {
 
     const list = (data || []).map((report) => {
       const project = projectMap.get(report.project_id);
+      const progress = buildApprovalProgress(
+        report.approval_chain,
+        report.approval_status,
+      );
       return {
         ...mapWeeklyReportFromDb(report),
         projectName: project?.['项目名称'] || '',
         projectLeader:
           project?.['实际项目负责人'] || project?.['项目负责人'] || '',
         approverName: req.user?.name || '',
+        currentLevel: progress.currentLevel,
+        totalLevels: progress.totalLevels,
       };
     });
 
@@ -4683,6 +4881,95 @@ app.get('/api/weekly-reports/pending', authMiddleware, async (req, res) => {
     });
   } catch (err) {
     console.error('❌ 获取待审批周报失败:', err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// ============================================================
+// v20.12.2 接口 2.15：GET /api/weekly-reports/mine - 我提交的周报
+// 必须定义在 /:id 之前，避免 "mine" 被当作 id
+// ============================================================
+app.get('/api/weekly-reports/mine', authMiddleware, async (req, res) => {
+  try {
+    const page = Math.max(parseInt(req.query.page) || 1, 1);
+    const limit = Math.min(Math.max(parseInt(req.query.limit) || 50, 1), 100);
+    const offset = (page - 1) * limit;
+
+    // created_by 历史/新数据都存姓名；同时兼容 userId / sys_users.id
+    const identities = [
+      req.user?.name,
+      req.user?.user_id,
+      req.user?.userId,
+      req.user?.id,
+    ]
+      .filter((value) => value !== undefined && value !== null)
+      .map((value) => String(value).trim())
+      .filter(Boolean);
+
+    const uniqueIdentities = [...new Set(identities)];
+    if (uniqueIdentities.length === 0) {
+      return res.json({
+        success: true,
+        data: [],
+        total: 0,
+        pagination: { page, limit, total: 0, totalPages: 0 },
+      });
+    }
+
+    const { data, error, count } = await supabase
+      .from('weekly_reports')
+      .select('*', { count: 'exact' })
+      .in('created_by', uniqueIdentities)
+      .order('created_at', { ascending: false })
+      .range(offset, offset + limit - 1);
+
+    if (error) throw error;
+
+    const projectIds = [...new Set((data || []).map((report) => report.project_id))];
+    const projectMap = new Map();
+    if (projectIds.length > 0) {
+      const { data: projects, error: projectError } = await supabase
+        .from('projects')
+        .select('id, 项目名称, 项目负责人, 实际项目负责人')
+        .in('id', projectIds);
+
+      if (projectError) {
+        console.warn('⚠️ 我的周报补充项目信息失败:', projectError.message);
+      } else {
+        (projects || []).forEach((project) => projectMap.set(project.id, project));
+      }
+    }
+
+    const list = (data || []).map((report) => {
+      const project = projectMap.get(report.project_id);
+      const progress = buildApprovalProgress(
+        report.approval_chain,
+        report.approval_status,
+      );
+      return {
+        ...mapWeeklyReportFromDb(report),
+        projectName: project?.['项目名称'] || '',
+        projectLeader:
+          project?.['实际项目负责人'] || project?.['项目负责人'] || '',
+        currentLevel: progress.currentLevel,
+        totalLevels: progress.totalLevels,
+        currentApproverName: progress.currentApprover?.name || '',
+      };
+    });
+
+    res.json({
+      success: true,
+      data: list,
+      total: count || 0,
+      pagination: {
+        page,
+        limit,
+        total: count || 0,
+        totalPages: Math.ceil((count || 0) / limit),
+      },
+    });
+  } catch (err) {
+    console.error('❌ 获取我的周报失败:', err);
     res.status(500).json({ success: false, error: err.message });
   }
 });
@@ -4748,6 +5035,41 @@ app.post('/api/weekly-reports/:id/approve', authMiddleware, async (req, res) => 
       });
     }
 
+    // v20.12.2：解析多级审批链，定位当前待办节点
+    const chain = parseStoredApprovalChain(report.approval_chain);
+    const now = new Date().toISOString();
+    let currentIndex = -1;
+
+    if (chain.length > 0) {
+      currentIndex = chain.findIndex(
+        (node) =>
+          String(node.id) === currentUserId && node.status === 'pending',
+      );
+      if (currentIndex < 0) {
+        return res.status(409).json({
+          success: false,
+          error: '审批流程状态异常：当前账号不在待审批节点中，请联系管理员',
+        });
+      }
+    }
+
+    // 更新时带上 approver_id + pending 双重条件，避免并发重复审批
+    const updateCurrentNode = async (patch) => {
+      const { data: rows, error: updateError } = await supabase
+        .from('weekly_reports')
+        .update(patch)
+        .eq('id', id)
+        .eq('approval_status', 'pending')
+        .eq('approver_id', currentUserId)
+        .select();
+
+      if (updateError) throw updateError;
+      if (!rows || rows.length === 0) {
+        return { conflict: true };
+      }
+      return { updated: rows[0] };
+    };
+
     if (action === 'reject') {
       if (!reason) {
         return res.status(400).json({
@@ -4756,43 +5078,114 @@ app.post('/api/weekly-reports/:id/approve', authMiddleware, async (req, res) => 
         });
       }
 
-      const { data: updated, error: updateError } = await supabase
-        .from('weekly_reports')
-        .update({
-          approval_status: 'rejected',
-          approver_id: currentUserId,
-          reject_reason: reason,
-          approved_at: null,
-        })
-        .eq('id', id)
-        .select()
-        .single();
-      if (updateError) throw updateError;
+      const rejectedChain =
+        chain.length > 0
+          ? chain.map((node, index) =>
+              index === currentIndex
+                ? {
+                    ...node,
+                    status: 'rejected',
+                    actedAt: now,
+                    rejectReason: reason,
+                  }
+                : node,
+            )
+          : undefined;
+
+      const patch = {
+        approval_status: 'rejected',
+        approver_id: currentUserId,
+        reject_reason: reason,
+        approved_at: null,
+      };
+      if (rejectedChain) patch.approval_chain = rejectedChain;
+
+      const { updated, conflict } = await updateCurrentNode(patch);
+      if (conflict) {
+        return res.status(409).json({
+          success: false,
+          error: '该周报已被处理，请刷新后重试',
+        });
+      }
 
       console.log(
-        `❌ 周报已驳回: id=${id}, approver=${req.user?.name || currentUserId}, reason=${reason}`,
+        `❌ 周报已驳回: id=${id}, level=${currentIndex + 1 || 1}/${chain.length || 1}, ` +
+        `approver=${req.user?.name || currentUserId}, reason=${reason}`,
       );
       return res.json({
         success: true,
         data: mapWeeklyReportFromDb(updated),
         approvalStatus: 'rejected',
+        completed: true,
         message: '已驳回，项目进度未变更',
       });
     }
 
-    // 通过：先落审批状态，再同步项目主表（重复点击会命中上面的 409）
-    const { data: updated, error: updateError } = await supabase
-      .from('weekly_reports')
-      .update({
-        approval_status: 'approved',
-        approver_id: currentUserId,
+    // ── 通过：还有下一级 → 仅流转，不同步项目进度 ──
+    if (chain.length > 0 && currentIndex < chain.length - 1) {
+      const nextChain = chain.map((node, index) =>
+        index === currentIndex
+          ? { ...node, status: 'approved', actedAt: now, rejectReason: null }
+          : node,
+      );
+      const nextNode = nextChain[currentIndex + 1];
+
+      const { updated, conflict } = await updateCurrentNode({
+        approval_status: 'pending',
+        approver_id: String(nextNode.id),
+        approval_chain: nextChain,
         reject_reason: null,
-        approved_at: new Date().toISOString(),
-      })
-      .eq('id', id)
-      .select()
-      .single();
-    if (updateError) throw updateError;
+        approved_at: null,
+      });
+      if (conflict) {
+        return res.status(409).json({
+          success: false,
+          error: '该周报已被处理，请刷新后重试',
+        });
+      }
+
+      console.log(
+        `✅ 周报第 ${currentIndex + 1}/${chain.length} 级审批通过: id=${id}, ` +
+        `approver=${req.user?.name || currentUserId}, next=${nextNode.name || nextNode.id}`,
+      );
+      return res.json({
+        success: true,
+        data: mapWeeklyReportFromDb(updated),
+        approvalStatus: 'pending',
+        completed: false,
+        currentLevel: currentIndex + 1,
+        nextLevel: currentIndex + 2,
+        totalLevels: chain.length,
+        nextApprover: { id: nextNode.id, name: nextNode.name || '' },
+        message: `第 ${currentIndex + 1} 级审批已通过，已流转至第 ${currentIndex + 2} 级${nextNode.name ? `（${nextNode.name}）` : ''}`,
+      });
+    }
+
+    // ── 最后一级（或历史单级记录）：落最终通过状态并同步项目 ──
+    const finalChain =
+      chain.length > 0
+        ? chain.map((node, index) =>
+            index === currentIndex
+              ? { ...node, status: 'approved', actedAt: now, rejectReason: null }
+              : node,
+          )
+        : undefined;
+
+    const finalPatch = {
+      approval_status: 'approved',
+      approver_id: currentUserId,
+      reject_reason: null,
+      approved_at: now,
+    };
+    if (finalChain) finalPatch.approval_chain = finalChain;
+
+    const { updated, conflict } = await updateCurrentNode(finalPatch);
+    if (conflict) {
+      return res.status(409).json({
+        success: false,
+        error: '该周报已被处理，请刷新后重试',
+      });
+    }
 
     let wbsProgressIgnored = false;
     try {
@@ -4804,13 +5197,16 @@ app.post('/api/weekly-reports/:id/approve', authMiddleware, async (req, res) => 
         projectUpdateError,
       );
       // 回滚审批状态，保证“项目未更新”与“周报未通过”一致，允许重新审批
+      const rollbackPatch = {
+        approval_status: 'pending',
+        approver_id: currentUserId,
+        approved_at: null,
+      };
+      if (chain.length > 0) rollbackPatch.approval_chain = chain;
+
       const { error: rollbackError } = await supabase
         .from('weekly_reports')
-        .update({
-          approval_status: 'pending',
-          approver_id: null,
-          approved_at: null,
-        })
+        .update(rollbackPatch)
         .eq('id', id);
       if (rollbackError) {
         console.error('❌ 审批状态回滚失败:', rollbackError.message);
@@ -4825,15 +5221,22 @@ app.post('/api/weekly-reports/:id/approve', authMiddleware, async (req, res) => 
     // 审批通过后才重算分析快照
     void scheduleProjectAnalysis(report.project_id);
     console.log(
-      `✅ 周报审批通过: id=${id}, approver=${req.user?.name || currentUserId}, projectId=${report.project_id}`,
+      `✅ 周报审批全部通过: id=${id}, level=${chain.length || 1}/${chain.length || 1}, ` +
+      `approver=${req.user?.name || currentUserId}, projectId=${report.project_id}`,
     );
 
     res.json({
       success: true,
       data: mapWeeklyReportFromDb(updated),
       approvalStatus: 'approved',
+      completed: true,
+      currentLevel: chain.length || 1,
+      totalLevels: chain.length || 1,
       wbsProgressIgnored,
-      message: '审批通过，项目进度已更新',
+      message:
+        chain.length > 1
+          ? `第 ${chain.length} 级审批已通过，全部审批完成，项目进度已更新`
+          : '审批通过，项目进度已更新',
     });
   } catch (err) {
     console.error('❌ 审批周报异常:', err);
@@ -4893,8 +5296,14 @@ app.put('/api/weekly-reports/:id', authMiddleware, async (req, res) => {
       throw findError;
     }
 
-    // 校验填报人身份
-    if (req.body.createdBy && req.body.createdBy !== existing.created_by) {
+    // 校验填报人身份：允许前端旧值（createdBy='user'）或当前登录人本人
+    const requesterName = String(req.user?.name || '').trim();
+    const bodyCreatedBy = String(req.body.createdBy || '').trim();
+    if (
+      existing.created_by &&
+      bodyCreatedBy !== existing.created_by &&
+      requesterName !== existing.created_by
+    ) {
       return res.status(403).json({ success: false, error: '仅允许填报人修改' });
     }
 
@@ -5746,11 +6155,9 @@ app.post('/api/projects/:id/weekly-report', authMiddleware, async (req, res) => 
     const projectName = project[FIELD_MAP_TO_DB.projectName] || '未知项目';
     console.log(`✅ 项目验证通过: ${projectName} (id=${id})`);
 
-    // v20.12.1：强制指定审批人，统一写入 weekly_reports
-    const { approver, error: approverError } = await resolveApprover(
-      req.body.approverId,
-      project,
-    );
+    // v20.12.2：支持多级审批链；approverId 继续作为单级兼容字段
+    const { nodes: approvalChain, error: approverError } =
+      await resolveApprovalChain(req.body.approvalChain, req.body.approverId);
     if (approverError) {
       return res.status(400).json({ success: false, error: approverError });
     }
@@ -5782,16 +6189,14 @@ app.post('/api/projects/:id/weekly-report', authMiddleware, async (req, res) => 
       next_week_plan: req.body.nextWeekPlan || null,
       risk_self_assessment: req.body.riskSelfAssessment || null,
       approval_status: 'pending',
-      approver_id: String(approver.id),
+      approver_id: String(approvalChain[0].id),
+      approval_chain: approvalChain,
       reject_reason: null,
       approved_at: null,
     };
 
-    const { data: inserted, error: insertError } = await supabase
-      .from('weekly_reports')
-      .insert(weeklyReportRecord)
-      .select()
-      .single();
+    const { data: inserted, error: insertError, approvalChainPersisted } =
+      await insertWeeklyReport(weeklyReportRecord);
 
     if (insertError) {
       console.error('❌ 插入周报失败:', insertError);
@@ -5801,14 +6206,18 @@ app.post('/api/projects/:id/weekly-report', authMiddleware, async (req, res) => 
     // 待审批：绝不更新项目进度 / 最近周报日期 / 分析快照
     console.log(
       `📥 周报已提交待审批: project=${projectName}, reportDate=${normalizedReportDate}, ` +
-      `approver=${approver.name || approver.id}`,
+      `chain=${approvalChain.map((node) => node.name || node.id).join(' → ')}`,
     );
 
     return res.status(201).json({
       success: true,
       data: mapWeeklyReportFromDb(inserted),
       approvalStatus: 'pending',
-      message: '周报已提交，等待审批人处理',
+      approvalChainPersisted,
+      message:
+        approvalChain.length > 1
+          ? `周报已提交，等待第 1 级审批人${approvalChain[0].name || ''}处理`
+          : '周报已提交，等待审批人处理',
     });
   } catch (err) {
     console.error('❌ 提交周报异常:', err);

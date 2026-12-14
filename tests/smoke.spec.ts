@@ -1469,8 +1469,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     const homeNav = page.getByRole('button', { name: '工作台首页' });
     await expect(homeNav).toHaveCSS('background-color', 'rgb(239, 246, 255)'); // blue-50
 
-    // v20.12.1 版本号
-    await expect(page.getByText('System v20.12.1')).toBeVisible();
+    // v20.12.2 版本号
+    await expect(page.getByText('System v20.12.2')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
@@ -1991,6 +1991,10 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
       nextWeekPlan: '推进二次结构',
       riskSelfAssessment: '中',
       approvalStatus: 'pending',
+      approvalChain: [
+        { id: '0', name: '赵莘', status: 'pending' },
+        { id: '2', name: '李四', status: 'pending' },
+      ],
       createdAt: '2026-12-11T01:00:00.000Z',
     };
 
@@ -2040,6 +2044,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await navItem.click();
     await expect(page.getByText('审批流测试项目').first()).toBeVisible({ timeout: 10000 });
     await expect(page.getByText('待审批').first()).toBeVisible();
+    // v20.12.2：列表直接展示当前流转级别
+    await expect(page.getByText('第 1/2 级 · 待赵莘审批').first()).toBeVisible();
 
     const row = page.locator('tbody tr').filter({ hasText: '审批流测试项目' });
 
@@ -2054,6 +2060,9 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await row.getByTitle('查看详情').click();
     await expect(page.getByRole('heading', { name: '审批流测试项目' })).toBeVisible();
     await expect(page.getByText('完成主体结构验收').last()).toBeVisible();
+    // 多级审批链时间线：两级审批人均可见
+    await expect(page.getByText('赵莘').last()).toBeVisible();
+    await expect(page.getByText('李四').last()).toBeVisible();
     await page.getByRole('button', { name: '关闭' }).click();
 
     // 通过
@@ -2066,6 +2075,187 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     });
 
     console.log('✅ 冒烟测试通过：周报审批列表、详情、驳回校验与通过后移除');
+  });
+
+  test('我的周报 → 审批状态 / 当前级别 / 整卡点击打开详情', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    const mineReports = [
+      {
+        id: 7001,
+        projectId: 101,
+        projectName: '我的周报测试项目',
+        projectLeader: '张三',
+        reportDate: '2026-12-12',
+        reportType: 'weekly',
+        createdBy: '赵莘',
+        currentProgress: 55,
+        weeklySummary: '完成二级审批链路联调',
+        issuesEncountered: '无',
+        nextWeekPlan: '上线灰度验证',
+        riskSelfAssessment: '低',
+        approvalStatus: 'pending',
+        approvalChain: [
+          { id: '1', name: '张三', status: 'approved' },
+          { id: '2', name: '李四', status: 'pending' },
+        ],
+        currentLevel: 2,
+        totalLevels: 2,
+        createdAt: '2026-12-12T02:00:00.000Z',
+      },
+      {
+        id: 7002,
+        projectId: 102,
+        projectName: '已通过周报项目',
+        reportDate: '2026-12-05',
+        reportType: 'weekly',
+        createdBy: '赵莘',
+        currentProgress: 100,
+        weeklySummary: '全部审批完成',
+        approvalStatus: 'approved',
+        approvalChain: [
+          { id: '1', name: '张三', status: 'approved' },
+          { id: '2', name: '李四', status: 'approved' },
+        ],
+        currentLevel: 2,
+        totalLevels: 2,
+        createdAt: '2026-12-05T02:00:00.000Z',
+      },
+    ];
+
+    await page.route('**/api/weekly-reports/mine*', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: mineReports,
+          total: mineReports.length,
+          pagination: { page: 1, limit: 100, total: 2, totalPages: 1 },
+        }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/project-manager', {
+      waitUntil: 'domcontentloaded',
+    });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+
+    await page.click('text=📄 我的周报');
+    await expect(
+      page.getByRole('heading', { name: '我的周报' })
+    ).toBeVisible({ timeout: 10000 });
+
+    // 状态 + 当前级别必须直接可见
+    await expect(page.getByText('第 2/2 级 · 待李四审批').first()).toBeVisible();
+    await expect(page.getByText('已完成 2 级审批').first()).toBeVisible();
+    await expect(page.getByTestId('my-report-card')).toHaveCount(2);
+
+    // 点击整张卡片任意位置即可打开详情，不依赖小眼睛
+    await page.getByTestId('my-report-card').first().click();
+    const detail = page.getByTestId('weekly-report-detail');
+    await expect(detail).toBeVisible({ timeout: 10000 });
+    await expect(detail.getByText('审批流程')).toBeVisible();
+    await expect(detail.getByText('第 1 级')).toBeVisible();
+    await expect(detail.getByText('第 2 级')).toBeVisible();
+    await expect(detail.getByText('完成二级审批链路联调')).toBeVisible();
+
+    await page.screenshot({ path: 'test-results/smoke-my-reports.png' });
+    await detail.getByRole('button', { name: '关闭', exact: true }).click();
+    await expect(detail).toBeHidden();
+
+    console.log('✅ 冒烟测试通过：我的周报状态/级别展示与整卡点击详情');
+  });
+
+  test('周报多级审批 → 通过第一级后流转到下一审批人', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    const chainReport = {
+      id: 9101,
+      projectId: 103,
+      projectName: '多级审批测试项目',
+      projectLeader: '张三',
+      reportDate: '2026-12-13',
+      reportType: 'weekly',
+      createdBy: '王五',
+      currentProgress: 70,
+      weeklySummary: '完成第一轮交付',
+      approvalStatus: 'pending',
+      approvalChain: [
+        { id: '0', name: '赵莘', status: 'pending' },
+        { id: '2', name: '李四', status: 'pending' },
+      ],
+      createdAt: '2026-12-13T01:00:00.000Z',
+    };
+
+    let advanced = false;
+
+    await page.route('**/api/weekly-reports/pending*', (route) => {
+      const list = advanced ? [] : [chainReport];
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: list,
+          total: list.length,
+          pagination: { page: 1, limit: 100, total: list.length, totalPages: 1 },
+        }),
+      });
+    });
+
+    await page.route(/\/api\/weekly-reports\/\d+\/approve$/, (route) => {
+      advanced = true;
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: {
+            ...chainReport,
+            approvalChain: [
+              { id: '0', name: '赵莘', status: 'approved' },
+              { id: '2', name: '李四', status: 'pending' },
+            ],
+          },
+          approvalStatus: 'pending',
+          completed: false,
+          currentLevel: 1,
+          nextLevel: 2,
+          totalLevels: 2,
+          nextApprover: { id: '2', name: '李四' },
+          message: '第 1 级审批已通过，已流转至第 2 级（李四）',
+        }),
+      });
+    });
+
+    await page.goto('http://localhost:5173/project-manager', {
+      waitUntil: 'domcontentloaded',
+    });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await page.click('text=📥 周报审批');
+
+    const row = page.locator('tbody tr').filter({ hasText: '多级审批测试项目' });
+    await expect(row).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText('第 1/2 级 · 待赵莘审批').first()).toBeVisible();
+
+    await row.getByRole('button', { name: '通过' }).click();
+
+    // 关键：本级通过后不结束流程，提示已流转下一级
+    await expect(
+      page.getByText('第 1 级审批已通过，已流转至第 2 级（李四）')
+    ).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText('暂无待审批周报')).toBeVisible();
+
+    await page.screenshot({
+      path: 'test-results/smoke-report-approval-chain.png',
+    });
+
+    console.log('✅ 冒烟测试通过：多级审批逐级流转');
   });
 
   test('项目详情 → 无 WBS 数据时导出报告给出容错提示', async ({ page }) => {
@@ -2259,8 +2449,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await page.getByRole('button', { name: '新建周报' }).click();
 
     // v20.12.1：必须指定审批人
-    await page.getByTestId('approver-select').click();
-    await page.getByTestId('approver-option').first().click();
+    await page.getByTestId('approval-chain-select-0').click();
+    await page.getByTestId('approval-chain-select-0-option').first().click();
 
     await page.getByPlaceholder('请描述本周完成的主要工作').fill('自动刷新测试周报');
     await page.getByPlaceholder('0-100').fill('55');
@@ -2352,8 +2542,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await page.getByRole('button', { name: '新建周报' }).click();
 
     // v20.12.1：必须指定审批人
-    await page.getByTestId('approver-select').click();
-    await page.getByTestId('approver-option').first().click();
+    await page.getByTestId('approval-chain-select-0').click();
+    await page.getByTestId('approval-chain-select-0-option').first().click();
 
     // 切换为月报
     await page.locator('input[type="radio"][value="monthly"]').check();

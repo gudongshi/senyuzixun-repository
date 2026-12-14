@@ -14,6 +14,9 @@ import {
   XCircle,
 } from 'lucide-react';
 import ApprovalBadge from '../components/weekly-report/ApprovalBadge';
+import ApprovalChainTimeline, {
+  approvalChainLevelText,
+} from '../components/weekly-report/ApprovalChain';
 
 interface PendingReport {
   id: number;
@@ -30,6 +33,10 @@ interface PendingReport {
   riskSelfAssessment?: string | null;
   createdAt?: string | null;
   approvalStatus?: string | null;
+  approvalChain?: unknown;
+  currentLevel?: number;
+  totalLevels?: number;
+  currentApproverName?: string;
 }
 
 const formatDate = (value?: string | null) =>
@@ -97,7 +104,12 @@ export default function ReportApproval({
       if (!resp.ok || !json.success) {
         throw new Error(json.error || '审批失败');
       }
-      toast.success('已通过，项目进度已更新');
+      toast.success(
+        json.message ||
+          (json.approvalStatus === 'pending'
+            ? '本级审批已通过，已流转至下一审批人'
+            : '审批通过，项目进度已更新'),
+      );
       setSelected(null);
       await loadPending();
     } catch (err: any) {
@@ -129,7 +141,7 @@ export default function ReportApproval({
       if (!resp.ok || !json.success) {
         throw new Error(json.error || '驳回失败');
       }
-      toast.success('已驳回，项目进度未变更');
+      toast.success(json.message || '已驳回，项目进度未变更');
       setRejectTarget(null);
       setRejectReason('');
       setSelected(null);
@@ -211,7 +223,8 @@ export default function ReportApproval({
                   {reports.map(report => (
                     <tr
                       key={report.id}
-                      className="border-b border-slate-100 hover:bg-blue-50/50 transition-colors"
+                      onClick={() => setSelected(report)}
+                      className="border-b border-slate-100 hover:bg-blue-50/50 transition-colors cursor-pointer"
                     >
                       <td className="px-5 py-3.5">
                         <p className="text-sm font-semibold text-slate-900">
@@ -237,18 +250,35 @@ export default function ReportApproval({
                       </td>
                       <td className="px-5 py-3.5">
                         <ApprovalBadge status={report.approvalStatus} />
+                        {approvalChainLevelText(
+                          report.approvalChain,
+                          report.approvalStatus,
+                        ) && (
+                          <p className="mt-1 text-[11px] text-slate-500">
+                            {approvalChainLevelText(
+                              report.approvalChain,
+                              report.approvalStatus,
+                            )}
+                          </p>
+                        )}
                       </td>
                       <td className="px-5 py-3.5">
                         <div className="flex items-center justify-end gap-1.5">
                           <button
-                            onClick={() => setSelected(report)}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setSelected(report);
+                            }}
                             className="p-1.5 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-colors"
                             title="查看详情"
                           >
                             <Eye size={16} />
                           </button>
                           <button
-                            onClick={() => handleApprove(report)}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              handleApprove(report);
+                            }}
                             disabled={actionLoadingId === report.id}
                             className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-xs hover:bg-emerald-700 transition-colors disabled:opacity-50"
                           >
@@ -260,7 +290,8 @@ export default function ReportApproval({
                             通过
                           </button>
                           <button
-                            onClick={() => {
+                            onClick={(event) => {
+                              event.stopPropagation();
                               setRejectTarget(report);
                               setRejectReason('');
                             }}
@@ -280,7 +311,11 @@ export default function ReportApproval({
             {/* 移动端卡片 */}
             <div className="md:hidden divide-y divide-slate-100">
               {reports.map(report => (
-                <div key={report.id} className="p-4 space-y-2.5">
+                <div
+                  key={report.id}
+                  onClick={() => setSelected(report)}
+                  className="p-4 space-y-2.5 cursor-pointer hover:bg-blue-50/40 transition-colors"
+                >
                   <div className="flex items-start justify-between gap-2">
                     <div>
                       <p className="text-sm font-semibold text-slate-900">
@@ -291,7 +326,20 @@ export default function ReportApproval({
                         {report.reportType === 'monthly' ? '月报' : '周报'}
                       </p>
                     </div>
-                    <ApprovalBadge status={report.approvalStatus} />
+                    <div className="text-right">
+                      <ApprovalBadge status={report.approvalStatus} />
+                      {approvalChainLevelText(
+                        report.approvalChain,
+                        report.approvalStatus,
+                      ) && (
+                        <p className="mt-1 text-[11px] text-slate-500">
+                          {approvalChainLevelText(
+                            report.approvalChain,
+                            report.approvalStatus,
+                          )}
+                        </p>
+                      )}
+                    </div>
                   </div>
                   <p className="text-xs text-slate-600 line-clamp-2">
                     {report.weeklySummary || '无总结'}
@@ -302,20 +350,27 @@ export default function ReportApproval({
                   </div>
                   <div className="flex items-center gap-2 pt-1">
                     <button
-                      onClick={() => setSelected(report)}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setSelected(report);
+                      }}
                       className="flex-1 py-1.5 rounded-lg border border-slate-200 text-slate-600 text-xs hover:bg-slate-50"
                     >
                       查看
                     </button>
                     <button
-                      onClick={() => handleApprove(report)}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        handleApprove(report);
+                      }}
                       disabled={actionLoadingId === report.id}
                       className="flex-1 py-1.5 rounded-lg bg-emerald-600 text-white text-xs hover:bg-emerald-700 disabled:opacity-50"
                     >
                       通过
                     </button>
                     <button
-                      onClick={() => {
+                      onClick={(event) => {
+                        event.stopPropagation();
                         setRejectTarget(report);
                         setRejectReason('');
                       }}
@@ -367,6 +422,10 @@ export default function ReportApproval({
             </div>
 
             <div className="p-5 space-y-4 max-h-[60vh] overflow-y-auto">
+              <ApprovalChainTimeline
+                chain={selected.approvalChain}
+                approvalStatus={selected.approvalStatus}
+              />
               <div>
                 <p className="text-xs font-semibold text-slate-500 mb-1">本周总结</p>
                 <p className="text-sm text-slate-800 whitespace-pre-wrap">

@@ -7,7 +7,7 @@ import {
 // ============================================================
 // 类型
 // ============================================================
-export type PageKey = 'home' | 'reportApproval' | 'qualifications' | 'siteHub' | 'print' | 'knowledgeBase' | 'myFiles' | 'oaApproval' | 'invoiceExtractor' | 'contractExtractor' | 'contractLedger' | 'settings';
+export type PageKey = 'home' | 'myReports' | 'reportApproval' | 'qualifications' | 'siteHub' | 'print' | 'knowledgeBase' | 'myFiles' | 'oaApproval' | 'invoiceExtractor' | 'contractExtractor' | 'contractLedger' | 'settings';
 
 export interface NavItem {
   key: PageKey;
@@ -18,6 +18,7 @@ export interface NavItem {
 
 export const NAV_ITEMS: NavItem[] = [
   { key: 'home',        label: '工作台首页',   icon: LayoutDashboard },
+  { key: 'myReports',   label: '📄 我的周报',   icon: FileText },
   { key: 'reportApproval', label: '📥 周报审批', icon: Inbox },
   { key: 'qualifications', label: '人员资质',  icon: ShieldCheck },
   { key: 'siteHub',     label: '官网管理',     icon: Globe },
@@ -174,7 +175,7 @@ export default function Sidebar({
           {/* 底部：版本号
               ⚠️ 发版纪律：每次大的发版任务，必须顺手递增这里的版本号，
                  并保持与 package.json / README 等对外版本号一致。 */}
-          <div className="text-[10px] text-slate-400 text-center pb-1">System v20.12.1</div>
+          <div className="text-[10px] text-slate-400 text-center pb-1">System v20.12.2</div>
 
           {/* 折叠切换 */}
           <button

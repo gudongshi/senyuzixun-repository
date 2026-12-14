@@ -14,8 +14,13 @@ import KnowledgeBase from './KnowledgeBase';
 import MyFiles from './MyFiles';
 import OAApproval from './OAApproval';
 import ReportApproval from './ReportApproval';
+import MyReports from './MyReports';
 import ApprovalBadge from '../components/weekly-report/ApprovalBadge';
-import ApproverSelect from '../components/weekly-report/ApproverSelect';
+import { ApprovalChainSelect, type ChainSelection } from '../components/weekly-report/ApproverSelect';
+import { parseApprovalChain } from '../components/weekly-report/ApprovalChain';
+import WeeklyReportDetailModal, {
+  type WeeklyReportDetailData,
+} from '../components/weekly-report/WeeklyReportDetailModal';
 import InvoiceExtractor from './InvoiceExtractor';
 import ContractExtractor from './ContractExtractor';
 import ContractLedger from './ContractLedger';
@@ -80,12 +85,15 @@ interface WeeklyReport {
   id: number;
   projectId: number;
   reportDate: string;
+  reportType?: string | null;
+  createdBy?: string | null;
   currentProgress: number;
   weeklySummary: string;
   issuesEncountered: string;
   nextWeekPlan: string;
   riskSelfAssessment: string;
   approvalStatus?: string | null;
+  approvalChain?: unknown;
   rejectReason?: string | null;
   createdAt: string;
 }
@@ -129,6 +137,7 @@ interface WeeklyReportFull {
   externalPaymentRatio: number | null;
   approvalStatus?: string | null;
   approverId?: string | null;
+  approvalChain?: unknown;
   rejectReason?: string | null;
   approvedAt?: string | null;
   createdAt: string;
@@ -1504,6 +1513,24 @@ function ProjectFormModal({
 // ============================================================
 // WeeklyReportModal 子组件
 // ============================================================
+const createEmptyApprovalChain = (): ChainSelection[] => [
+  { id: '', name: '' },
+];
+
+/** 回填审批链：新数据用 approvalChain，历史单级数据回退到 approverId */
+function chainFromReport(
+  report: { approvalChain?: unknown; approverId?: string | null } | null,
+): ChainSelection[] {
+  const nodes = parseApprovalChain(report?.approvalChain);
+  if (nodes.length > 0) {
+    return nodes.map(node => ({ id: node.id, name: node.name }));
+  }
+  if (report?.approverId) {
+    return [{ id: String(report.approverId), name: '' }];
+  }
+  return createEmptyApprovalChain();
+}
+
 function WeeklyReportModal({
   open, projectId, projectName, onClose, onSuccess
 }: {
@@ -1521,7 +1548,7 @@ function WeeklyReportModal({
     issuesEncountered: '',
     nextWeekPlan: '',
     riskSelfAssessment: '',
-    approverId: '',
+    approvalChain: createEmptyApprovalChain(),
   });
 
   useEffect(() => {
@@ -1533,7 +1560,7 @@ function WeeklyReportModal({
         issuesEncountered: '',
         nextWeekPlan: '',
         riskSelfAssessment: '',
-        approverId: '',
+        approvalChain: createEmptyApprovalChain(),
       });
     }
   }, [open]);
@@ -1548,8 +1575,15 @@ function WeeklyReportModal({
       return;
     }
 
-    if (!form.approverId) {
-      toast.error('请选择审批人');
+    const approvalChain = form.approvalChain
+      .map(node => String(node.id || '').trim())
+      .filter(Boolean);
+    if (approvalChain.length === 0) {
+      toast.error('请至少选择一位审批人');
+      return;
+    }
+    if (form.approvalChain.some(node => !String(node.id || '').trim())) {
+      toast.error('请补全审批流程中未选择的审批人');
       return;
     }
 
@@ -1568,7 +1602,9 @@ function WeeklyReportModal({
         issuesEncountered: form.issuesEncountered || undefined,
         nextWeekPlan: form.nextWeekPlan || undefined,
         riskSelfAssessment: form.riskSelfAssessment || undefined,
-        approverId: form.approverId,
+        approvalChain,
+        // 兼容旧后端的单级字段
+        approverId: approvalChain[0],
       };
 
       const resp = await fetch(`/api/projects/${projectId}/weekly-report`, {
@@ -1627,11 +1663,13 @@ function WeeklyReportModal({
             </div>
           </div>
           <div>
-            <label className={labelClass}>审批人 <span className="text-red-400">*</span></label>
-            <ApproverSelect
+            <label className={labelClass}>审批流程 <span className="text-red-400">*</span></label>
+            <ApprovalChainSelect
               projectId={projectId}
-              value={form.approverId}
-              onChange={id => setForm(prev => ({ ...prev, approverId: id }))}
+              value={form.approvalChain}
+              onChange={approvalChain =>
+                setForm(prev => ({ ...prev, approvalChain }))
+              }
             />
           </div>
           <div>
@@ -1702,6 +1740,7 @@ function ProjectDetailDrawer({
   const [loading, setLoading] = useState(false);
   const [weeklyReports, setWeeklyReports] = useState<WeeklyReport[]>([]);
   const [reportsLoading, setReportsLoading] = useState(false);
+  const [viewingReport, setViewingReport] = useState<WeeklyReport | null>(null);
   const [aiAnalysis, setAiAnalysis] = useState<AIAnalysis | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [triggeringAI, setTriggeringAI] = useState(false);
@@ -2301,7 +2340,20 @@ function ProjectDetailDrawer({
             ) : (
               <div className="space-y-4">
                 {weeklyReports.map((report) => (
-                  <div key={report.id} className="bg-white border border-slate-200 rounded-xl p-4">
+                  <div
+                    key={report.id}
+                    role="button"
+                    tabIndex={0}
+                    title="点击查看周报详情"
+                    onClick={() => setViewingReport(report)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        setViewingReport(report);
+                      }
+                    }}
+                    className="bg-white border border-slate-200 rounded-xl p-4 cursor-pointer transition-all hover:border-blue-300 hover:shadow-sm"
+                  >
                     <div className="flex justify-between items-center mb-3">
                       <div className="flex items-center gap-2">
                         <span className="text-slate-900 font-semibold text-sm">{report.reportDate}</span>
@@ -2467,6 +2519,19 @@ function ProjectDetailDrawer({
           </div>
         </div>
       </div>
+
+      <WeeklyReportDetailModal
+        open={Boolean(viewingReport)}
+        report={
+          viewingReport
+            ? {
+                ...(viewingReport as unknown as WeeklyReportDetailData),
+                projectName: project?.projectName || '',
+              }
+            : null
+        }
+        onClose={() => setViewingReport(null)}
+      />
     </>
   );
 }
@@ -2561,7 +2626,7 @@ function WeeklyReportFormModal({
     issuesEncountered: '',
     nextWeekPlan: '',
     riskSelfAssessment: '低',
-    approverId: '',
+    approvalChain: createEmptyApprovalChain(),
     weekNumber: '',
     monthlyCompletedValue: '',
     cumulativeCompletedValue: '',
@@ -2610,7 +2675,7 @@ function WeeklyReportFormModal({
           issuesEncountered: report.issuesEncountered || '',
           nextWeekPlan: report.nextWeekPlan || '',
           riskSelfAssessment: report.riskSelfAssessment || '低',
-          approverId: report.approverId ? String(report.approverId) : '',
+          approvalChain: chainFromReport(report),
           weekNumber: report.weekNumber?.toString() || '',
           monthlyCompletedValue: report.monthlyCompletedValue?.toString() || '',
           cumulativeCompletedValue: report.cumulativeCompletedValue?.toString() || '',
@@ -2646,7 +2711,7 @@ function WeeklyReportFormModal({
           issuesEncountered: '',
           nextWeekPlan: '',
           riskSelfAssessment: '低',
-          approverId: '',
+          approvalChain: createEmptyApprovalChain(),
           weekNumber: '',
           monthlyCompletedValue: '',
           cumulativeCompletedValue: '',
@@ -2690,9 +2755,19 @@ function WeeklyReportFormModal({
       return;
     }
 
-    if (!isEdit && !form.approverId) {
-      toast.error('请选择审批人');
-      return;
+    const approvalChain = form.approvalChain
+      .map(node => String(node.id || '').trim())
+      .filter(Boolean);
+
+    if (!isEdit) {
+      if (approvalChain.length === 0) {
+        toast.error('请至少选择一位审批人');
+        return;
+      }
+      if (form.approvalChain.some(node => !String(node.id || '').trim())) {
+        toast.error('请补全审批流程中未选择的审批人');
+        return;
+      }
     }
 
     setLoading(true);
@@ -2711,7 +2786,9 @@ function WeeklyReportFormModal({
       };
 
       if (!isEdit) {
-        body.approverId = form.approverId;
+        body.approvalChain = approvalChain;
+        // 兼容旧后端的单级字段
+        body.approverId = approvalChain[0];
       }
 
       if (form.reportType === 'monthly') {
@@ -2838,14 +2915,24 @@ function WeeklyReportFormModal({
               </select>
             </div>
           </div>
-          {!isView && (
+          {(!isView || form.approvalChain.length > 0) && (
             <div>
-              <label className={labelClass}>审批人 <span className="text-red-400">*</span></label>
-              <ApproverSelect
+              <label className={labelClass}>
+                审批流程{' '}
+                {!isView && !isEdit && <span className="text-red-400">*</span>}
+                {isEdit && (
+                  <span className="text-xs text-slate-400">
+                    （审批中不可修改审批链）
+                  </span>
+                )}
+              </label>
+              <ApprovalChainSelect
                 projectId={projectId}
-                value={form.approverId}
-                onChange={id => update('approverId', id)}
-                disabled={isEdit}
+                value={form.approvalChain}
+                onChange={approvalChain =>
+                  setForm(prev => ({ ...prev, approvalChain }))
+                }
+                disabled={isView || isEdit}
               />
             </div>
           )}
@@ -3167,7 +3254,11 @@ function WeeklyReportManager({
                       </thead>
                       <tbody>
                         {reports.map(r => (
-                          <tr key={r.id} className="border-b border-slate-100 hover:bg-blue-50/60 transition-colors">
+                          <tr
+                            key={r.id}
+                            onClick={() => handleView(r)}
+                            className="border-b border-slate-100 hover:bg-blue-50/60 transition-colors cursor-pointer"
+                          >
                             <td className="px-4 py-2.5 text-slate-900 text-sm font-medium">{r.reportDate}</td>
                             <td className="px-4 py-2.5">
                               <span className={`px-2 py-0.5 rounded border text-xs ${r.reportType === 'monthly' ? 'bg-purple-50 text-purple-700 border-purple-200' : 'bg-cyan-50 text-cyan-700 border-cyan-200'}`}>
@@ -3181,9 +3272,9 @@ function WeeklyReportManager({
                             </td>
                             <td className="px-4 py-2.5">
                               <div className="flex items-center justify-end gap-1">
-                                <button onClick={() => handleView(r)} className="p-1.5 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-colors" title="查看"><Eye size={14} /></button>
-                                <button onClick={() => handleEdit(r)} className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 transition-colors" title="编辑"><Edit size={14} /></button>
-                                <button onClick={() => handleDeleteClick(r)} className="p-1.5 rounded-lg text-red-500 hover:bg-red-50 transition-colors" title="删除"><Trash2 size={14} /></button>
+                                <button onClick={(event) => { event.stopPropagation(); handleView(r); }} className="p-1.5 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-colors" title="查看"><Eye size={14} /></button>
+                                <button onClick={(event) => { event.stopPropagation(); handleEdit(r); }} className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 transition-colors" title="编辑"><Edit size={14} /></button>
+                                <button onClick={(event) => { event.stopPropagation(); handleDeleteClick(r); }} className="p-1.5 rounded-lg text-red-500 hover:bg-red-50 transition-colors" title="删除"><Trash2 size={14} /></button>
                               </div>
                             </td>
                           </tr>
@@ -3195,7 +3286,11 @@ function WeeklyReportManager({
                   {/* 移动端卡片列表 */}
                   <div className="md:hidden space-y-3">
                     {reports.map(r => (
-                      <div key={r.id} className="bg-white border border-slate-200 rounded-xl p-4 space-y-2.5 shadow-sm">
+                      <div
+                        key={r.id}
+                        onClick={() => handleView(r)}
+                        className="bg-white border border-slate-200 rounded-xl p-4 space-y-2.5 shadow-sm cursor-pointer hover:border-blue-300 transition-colors"
+                      >
                         <div className="flex items-center justify-between">
                           <span className="text-slate-900 text-sm font-medium">{r.reportDate}</span>
                           <div className="flex items-center gap-2">
@@ -3214,9 +3309,9 @@ function WeeklyReportManager({
                           <span className="text-slate-700">{r.weeklySummary || '-'}</span>
                         </div>
                         <div className="flex items-center gap-2 pt-1 border-t border-slate-100">
-                          <button onClick={() => handleView(r)} className="flex-1 py-1.5 rounded text-slate-600 text-xs border border-slate-200 hover:bg-slate-50 transition-colors">查看</button>
-                          <button onClick={() => handleEdit(r)} className="flex-1 py-1.5 rounded text-blue-600 text-xs border border-blue-200 hover:bg-blue-50 transition-colors">编辑</button>
-                          <button onClick={() => handleDeleteClick(r)} className="flex-1 py-1.5 rounded text-red-600 text-xs border border-red-200 hover:bg-red-50 transition-colors">删除</button>
+                          <button onClick={(event) => { event.stopPropagation(); handleView(r); }} className="flex-1 py-1.5 rounded text-slate-600 text-xs border border-slate-200 hover:bg-slate-50 transition-colors">查看</button>
+                          <button onClick={(event) => { event.stopPropagation(); handleEdit(r); }} className="flex-1 py-1.5 rounded text-blue-600 text-xs border border-blue-200 hover:bg-blue-50 transition-colors">编辑</button>
+                          <button onClick={(event) => { event.stopPropagation(); handleDeleteClick(r); }} className="flex-1 py-1.5 rounded text-red-600 text-xs border border-red-200 hover:bg-red-50 transition-colors">删除</button>
                         </div>
                       </div>
                     ))}
@@ -4300,6 +4395,16 @@ export default function ProjectManager() {
           open={staffQualManagerOpen}
           onClose={() => setStaffQualManagerOpen(false)}
         />
+
+        {/* ── 待办审批页面 v20.12.0 ── */}
+        {/* ── 我的周报页面 v20.12.2 ── */}
+        {activePage === 'myReports' && (
+          <div className="p-4 md:p-6 max-w-7xl mx-auto">
+            <ErrorBoundary fallbackLabel="我的周报">
+              <MyReports />
+            </ErrorBoundary>
+          </div>
+        )}
 
         {/* ── 待办审批页面 v20.12.0 ── */}
         {activePage === 'reportApproval' && (
