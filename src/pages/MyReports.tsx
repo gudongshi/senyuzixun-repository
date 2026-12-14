@@ -7,6 +7,7 @@ import {
   FileText,
   Loader2,
   RefreshCw,
+  RotateCcw,
   XCircle,
 } from 'lucide-react';
 import ApprovalBadge from '../components/weekly-report/ApprovalBadge';
@@ -17,6 +18,7 @@ import ApprovalChainTimeline, {
 import WeeklyReportDetailModal, {
   type WeeklyReportDetailData,
 } from '../components/weekly-report/WeeklyReportDetailModal';
+import ReportResubmitModal from '../components/weekly-report/ReportResubmitModal';
 
 interface MyReport extends WeeklyReportDetailData {
   id: number;
@@ -32,13 +34,15 @@ interface MyReport extends WeeklyReportDetailData {
   currentApproverName?: string;
   rejectReason?: string | null;
   createdAt?: string | null;
+  /** 财务字段等由 /api/weekly-reports/mine 原样返回，供编辑重提回填 */
+  [key: string]: any;
 }
 
 const formatDate = (value?: string | null) =>
   value ? String(value).slice(0, 10) : '-';
 
 /**
- * v20.12.2：我的周报
+ * v20.12.3：我的周报
  * 当前登录人提交过的全部周报，按提交时间倒序；清晰展示审批状态与当前级别。
  */
 export default function MyReports() {
@@ -46,6 +50,7 @@ export default function MyReports() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<MyReport | null>(null);
+  const [resubmitTarget, setResubmitTarget] = useState<MyReport | null>(null);
 
   const loadReports = useCallback(async () => {
     setLoading(true);
@@ -71,9 +76,10 @@ export default function MyReports() {
   }, [loadReports]);
 
   const stats = useMemo(() => {
-    const counts = { pending: 0, approved: 0, rejected: 0 };
+    const counts = { pending: 0, approved: 0, rejected: 0, returned: 0 };
     reports.forEach((report) => {
       if (report.approvalStatus === 'pending') counts.pending += 1;
+      else if (report.approvalStatus === 'returned') counts.returned += 1;
       else if (report.approvalStatus === 'rejected') counts.rejected += 1;
       else counts.approved += 1;
     });
@@ -92,12 +98,15 @@ export default function MyReports() {
             查看我提交过的全部周报，以及每条周报当前流转到第几级审批。
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-sm font-medium text-amber-700">
             审批中 {stats.pending}
           </span>
           <span className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-sm font-medium text-emerald-700">
             已通过 {stats.approved}
+          </span>
+          <span className="rounded-lg border border-orange-300 bg-orange-50 px-3 py-1.5 text-sm font-medium text-orange-700">
+            已退回 {stats.returned}
           </span>
           <span className="rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-sm font-medium text-red-700">
             已驳回 {stats.rejected}
@@ -197,6 +206,13 @@ export default function MyReports() {
                   </p>
                 )}
 
+                {report.approvalStatus === 'returned' && report.rejectReason && (
+                  <p className="mt-2 rounded-lg border border-orange-300 bg-orange-50 px-3 py-1.5 text-xs text-orange-700">
+                    <RotateCcw className="mr-1 inline size-3.5" />
+                    退回原因：{report.rejectReason}
+                  </p>
+                )}
+
                 <div className="mt-3 border-t border-slate-100 pt-3">
                   <ApprovalChainTimeline
                     chain={report.approvalChain}
@@ -213,6 +229,23 @@ export default function MyReports() {
                     </p>
                   )}
                 </div>
+
+                {report.approvalStatus === 'returned' && (
+                  <div className="mt-3 flex justify-end">
+                    <button
+                      type="button"
+                      data-testid="my-report-resubmit"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setResubmitTarget(report);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-medium text-white hover:bg-amber-600"
+                    >
+                      <RotateCcw className="size-4" />
+                      编辑并重新提交
+                    </button>
+                  </div>
+                )}
               </div>
             );
           })}
@@ -223,6 +256,16 @@ export default function MyReports() {
         open={Boolean(selected)}
         report={selected}
         onClose={() => setSelected(null)}
+      />
+
+      <ReportResubmitModal
+        open={Boolean(resubmitTarget)}
+        report={resubmitTarget}
+        onClose={() => setResubmitTarget(null)}
+        onSuccess={() => {
+          setResubmitTarget(null);
+          void loadReports();
+        }}
       />
     </div>
   );

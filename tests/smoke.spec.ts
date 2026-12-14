@@ -1469,8 +1469,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     const homeNav = page.getByRole('button', { name: '工作台首页' });
     await expect(homeNav).toHaveCSS('background-color', 'rgb(239, 246, 255)'); // blue-50
 
-    // v20.12.2 版本号
-    await expect(page.getByText('System v20.12.2')).toBeVisible();
+    // v20.12.3 版本号
+    await expect(page.getByText('System v20.12.3')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
@@ -2256,6 +2256,246 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     });
 
     console.log('✅ 冒烟测试通过：多级审批逐级流转');
+  });
+
+  test('周报审批 → 退回修改并记录退回原因', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    const pendingReport = {
+      id: 9201,
+      projectId: 104,
+      projectName: '退回修改测试项目',
+      projectLeader: '张三',
+      reportDate: '2026-12-14',
+      reportType: 'weekly',
+      createdBy: '王五',
+      currentProgress: 62,
+      weeklySummary: '原周报内容',
+      approvalStatus: 'pending',
+      approvalChain: [
+        { id: '0', name: '赵莘', status: 'pending' },
+        { id: '2', name: '李四', status: 'pending' },
+      ],
+      createdAt: '2026-12-14T01:00:00.000Z',
+    };
+
+    let returned = false;
+    let returnPayload: any = null;
+
+    await page.route('**/api/weekly-reports/pending*', (route) => {
+      const list = returned ? [] : [pendingReport];
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: list,
+          total: list.length,
+          pagination: { page: 1, limit: 100, total: list.length, totalPages: 1 },
+        }),
+      });
+    });
+
+    await page.route(/\/api\/weekly-reports\/\d+\/approve$/, (route) => {
+      returnPayload = route.request().postDataJSON();
+      returned = true;
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: {
+            ...pendingReport,
+            approvalStatus: 'returned',
+            approvalChain: [
+              {
+                id: '0',
+                name: '赵莘',
+                status: 'returned',
+                rejectReason: '请补充本周完成的工作量',
+              },
+              { id: '2', name: '李四', status: 'pending' },
+            ],
+          },
+          approvalStatus: 'returned',
+          message: '已退回修改，填报人修改后可重新提交',
+        }),
+      });
+    });
+
+    await page.goto('http://localhost:5173/project-manager', {
+      waitUntil: 'domcontentloaded',
+    });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await page.click('text=📥 周报审批');
+
+    const row = page.locator('tbody tr').filter({ hasText: '退回修改测试项目' });
+    await expect(row).toBeVisible({ timeout: 10000 });
+    await row.getByTitle('查看详情').click();
+
+    await expect(
+      page.getByRole('heading', { name: '退回修改测试项目' })
+    ).toBeVisible();
+    await page.getByTestId('return-report-button').click();
+
+    await expect(
+      page.getByRole('heading', { name: '退回修改', exact: true })
+    ).toBeVisible();
+    await page
+      .getByPlaceholder(/请说明需要修改的内容/)
+      .fill('请补充本周完成的工作量');
+    await page.getByTestId('confirm-return-report').click();
+
+    await expect.poll(() => returnPayload?.action).toBe('return');
+    expect(returnPayload?.reason).toBe('请补充本周完成的工作量');
+    await expect(
+      page.getByText('已退回修改，填报人修改后可重新提交')
+    ).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText('暂无待审批周报')).toBeVisible();
+
+    await page.screenshot({ path: 'test-results/smoke-report-return.png' });
+    console.log('✅ 冒烟测试通过：审批人可退回修改并填写退回原因');
+  });
+
+  test('我的周报 → 已退回周报回填数据并重新提交', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    const returnedReport = {
+      id: 9301,
+      projectId: 105,
+      projectName: '退回重提测试项目',
+      reportDate: '2026-12-14',
+      reportType: 'monthly',
+      businessType: '项目管理',
+      createdBy: '赵莘',
+      currentProgress: 45,
+      weeklySummary: '原月报总结',
+      issuesEncountered: '原问题',
+      nextWeekPlan: '原计划',
+      riskSelfAssessment: '中',
+      approvalStatus: 'returned',
+      approvalChain: [
+        {
+          id: '1',
+          name: '张三',
+          status: 'returned',
+          rejectReason: '请补充成本明细',
+        },
+        { id: '2', name: '李四', status: 'pending' },
+      ],
+      rejectReason: '请补充成本明细',
+      monthlyCompletedValue: 100000,
+      cumulativeCompletedValue: 200000,
+      monthlyInvoicedAmount: 50000,
+      cumulativeInvoicedAmount: 150000,
+      monthlyReceivedAmount: 30000,
+      cumulativeReceivedAmount: 120000,
+      contractAmount: 1000000,
+      supplementalAmount: 0,
+      monthlyExternalPayment: 10000,
+      cumulativeExternalPayment: 50000,
+      monthlyDirectCost: 20000,
+      monthlyDeptCost: 5000,
+      monthlyCompanyCost: 3000,
+      monthlyTax: 2000,
+      createdAt: '2026-12-14T02:00:00.000Z',
+    };
+
+    let resubmitted = false;
+    let resubmitPayload: any = null;
+
+    await page.route('**/api/weekly-reports/mine*', (route) => {
+      const data = resubmitted
+        ? [
+            {
+              ...returnedReport,
+              approvalStatus: 'pending',
+              rejectReason: null,
+              approvalChain: [
+                { id: '1', name: '张三', status: 'pending' },
+                { id: '2', name: '李四', status: 'pending' },
+              ],
+            },
+          ]
+        : [returnedReport];
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data,
+          total: data.length,
+          pagination: { page: 1, limit: 100, total: data.length, totalPages: 1 },
+        }),
+      });
+    });
+
+    await page.route('**/api/weekly-reports/9301/resubmit', (route) => {
+      resubmitPayload = route.request().postDataJSON();
+      resubmitted = true;
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          approvalStatus: 'pending',
+          message: '已重新提交，等待第 1 级审批人张三处理',
+        }),
+      });
+    });
+
+    await page.goto('http://localhost:5173/project-manager', {
+      waitUntil: 'domcontentloaded',
+    });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await page.click('text=📄 我的周报');
+
+    await expect(
+      page.getByRole('heading', { name: '我的周报' })
+    ).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText('已退回').first()).toBeVisible();
+    await expect(
+      page.getByText('退回原因：请补充成本明细').first()
+    ).toBeVisible();
+    await expect(page.getByTestId('my-report-resubmit')).toBeVisible();
+
+    await page.getByTestId('my-report-resubmit').click();
+    const modal = page.getByTestId('resubmit-report-modal');
+    await expect(modal).toBeVisible({ timeout: 10000 });
+    await expect(modal.getByTestId('resubmit-weekly-summary')).toHaveValue(
+      '原月报总结'
+    );
+    await expect(modal.getByTestId('resubmit-current-progress')).toHaveValue(
+      '45'
+    );
+    await expect(
+      modal.getByTestId('resubmit-monthlyCompletedValue')
+    ).toHaveValue('100000');
+
+    await modal.getByTestId('resubmit-weekly-summary').fill('修改后的月报总结');
+    await modal.getByTestId('resubmit-current-progress').fill('60');
+    await modal.getByTestId('resubmit-submit').click();
+
+    await expect.poll(() => resubmitPayload?.weeklySummary).toBe(
+      '修改后的月报总结'
+    );
+    expect(resubmitPayload?.currentProgress).toBe(60);
+    expect(resubmitPayload?.monthlyCompletedValue).toBe(100000);
+    expect(resubmitPayload?.cumulativeCompletedValue).toBe(200000);
+
+    await expect(
+      page.getByText('已重新提交，等待第 1 级审批人张三处理')
+    ).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText('待审批').first()).toBeVisible();
+
+    await page.screenshot({
+      path: 'test-results/smoke-my-reports-resubmit.png',
+    });
+    console.log('✅ 冒烟测试通过：已退回周报回填数据、修改后重新提交');
   });
 
   test('项目详情 → 无 WBS 数据时导出报告给出容错提示', async ({ page }) => {

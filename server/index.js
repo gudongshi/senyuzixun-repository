@@ -4351,9 +4351,13 @@ function parseStoredApprovalChain(value) {
       if (!id) return null;
 
       const rawStatus = String(node.status ?? 'pending');
-      const status = ['pending', 'approved', 'rejected', 'skipped'].includes(
-        rawStatus,
-      )
+      const status = [
+        'pending',
+        'approved',
+        'rejected',
+        'returned',
+        'skipped',
+      ].includes(rawStatus)
         ? rawStatus
         : 'pending';
 
@@ -4490,10 +4494,16 @@ function buildApprovalProgress(chainInput, approvalStatus) {
   const rejectedIndex = chain.findIndex(
     (node) => node.status === 'rejected',
   );
+  const returnedIndex = chain.findIndex(
+    (node) => node.status === 'returned',
+  );
   let currentIndex = chain.findIndex((node) => node.status === 'pending');
   if (approvalStatus === 'approved') currentIndex = -1;
   if (approvalStatus === 'rejected' && rejectedIndex >= 0) {
     currentIndex = rejectedIndex;
+  }
+  if (approvalStatus === 'returned' && returnedIndex >= 0) {
+    currentIndex = returnedIndex;
   }
 
   return {
@@ -4503,7 +4513,42 @@ function buildApprovalProgress(chainInput, approvalStatus) {
       currentIndex >= 0 ? currentIndex + 1 : approvedCount,
     currentApprover: currentIndex >= 0 ? chain[currentIndex] : null,
     rejectedNode: rejectedIndex >= 0 ? chain[rejectedIndex] : null,
+    returnedNode: returnedIndex >= 0 ? chain[returnedIndex] : null,
   };
+}
+
+// ============================================================
+// v20.12.3：同一项目同一周（日期）的防重规则
+// pending / approved / returned 阻断；rejected 允许重新新建
+// ============================================================
+const REPORT_BLOCKING_STATUSES = ['pending', 'approved', 'returned'];
+
+async function findReportDateConflict(projectId, reportDate, excludeId = null) {
+  const { data, error } = await supabase
+    .from('weekly_reports')
+    .select('id, approval_status')
+    .eq('project_id', projectId)
+    .eq('report_date', reportDate);
+
+  if (error) throw error;
+
+  const blocking = (data || []).filter((record) => {
+    if (excludeId !== null && String(record.id) === String(excludeId)) {
+      return false;
+    }
+    const status = record.approval_status || 'approved';
+    return REPORT_BLOCKING_STATUSES.includes(status);
+  });
+
+  if (blocking.length === 0) return null;
+
+  if (blocking.some((record) => record.approval_status === 'returned')) {
+    return '该日期存在已退回的周报，请在「我的周报」中编辑并重新提交';
+  }
+  if (blocking.some((record) => record.approval_status === 'pending')) {
+    return '该项目在该日期已有审批中的周报，请勿重复提交';
+  }
+  return '该项目在该日期已有已通过的周报，请勿重复提交';
 }
 
 /**
@@ -4585,19 +4630,18 @@ app.post('/api/weekly-reports', authMiddleware, async (req, res) => {
       return res.status(400).json({ success: false, error: 'reportType 必须为 weekly 或 monthly' });
     }
 
-    // 冲突检查：同一项目同一日期只能有一条记录
-    const { data: existing, error: checkError } = await supabase
-      .from('weekly_reports')
-      .select('id')
-      .eq('project_id', projectId)
-      .eq('report_date', reportDate)
-      .maybeSingle();
-
-    if (checkError) throw checkError;
-
-    if (existing) {
-      console.warn(`⚠️ 周报冲突: projectId=${projectId}, reportDate=${reportDate}`);
-      return res.status(409).json({ success: false, error: '该项目在该日期已有周报记录，请勿重复提交' });
+    // v20.12.3：仅 pending / approved / returned 阻断；
+    // 同日期全部为 rejected 时允许重新新建提交。
+    const normalizedReportDate = String(reportDate).slice(0, 10);
+    const conflictMessage = await findReportDateConflict(
+      projectId,
+      normalizedReportDate,
+    );
+    if (conflictMessage) {
+      console.warn(
+        `⚠️ 周报冲突: projectId=${projectId}, reportDate=${normalizedReportDate}, reason=${conflictMessage}`,
+      );
+      return res.status(409).json({ success: false, error: conflictMessage });
     }
 
     // 月报校验：reportType 为 monthly 时，校验所有字段
@@ -4653,6 +4697,7 @@ app.post('/api/weekly-reports', authMiddleware, async (req, res) => {
     }
 
     const record = mapWeeklyReportToDb(req.body);
+    record.report_date = normalizedReportDate;
     record.created_by = req.user?.name || createdBy;
     record.approval_status = 'pending';
     record.approver_id = String(approvalChain[0].id);
@@ -4983,10 +5028,10 @@ app.post('/api/weekly-reports/:id/approve', authMiddleware, async (req, res) => 
     const action = req.body?.action;
     const reason = String(req.body?.reason || '').trim();
 
-    if (!['approve', 'reject'].includes(action)) {
+    if (!['approve', 'reject', 'return'].includes(action)) {
       return res.status(400).json({
         success: false,
-        error: "action 必须为 'approve' 或 'reject'",
+        error: "action 必须为 'approve'、'reject' 或 'return'",
       });
     }
 
@@ -5069,6 +5114,58 @@ app.post('/api/weekly-reports/:id/approve', authMiddleware, async (req, res) => 
       }
       return { updated: rows[0] };
     };
+
+    // ── v20.12.3：退回修改（可编辑重提），不结束流程也不更新项目进度 ──
+    if (action === 'return') {
+      if (!reason) {
+        return res.status(400).json({
+          success: false,
+          error: '退回修改时必须填写退回原因',
+        });
+      }
+
+      const returnedChain =
+        chain.length > 0
+          ? chain.map((node, index) =>
+              index === currentIndex
+                ? {
+                    ...node,
+                    status: 'returned',
+                    actedAt: now,
+                    rejectReason: reason,
+                  }
+                : node,
+            )
+          : undefined;
+
+      const patch = {
+        approval_status: 'returned',
+        approver_id: currentUserId,
+        reject_reason: reason,
+        approved_at: null,
+      };
+      if (returnedChain) patch.approval_chain = returnedChain;
+
+      const { updated, conflict } = await updateCurrentNode(patch);
+      if (conflict) {
+        return res.status(409).json({
+          success: false,
+          error: '该周报已被处理，请刷新后重试',
+        });
+      }
+
+      console.log(
+        `↩️ 周报已退回修改: id=${id}, level=${currentIndex + 1 || 1}/${chain.length || 1}, ` +
+        `approver=${req.user?.name || currentUserId}, reason=${reason}`,
+      );
+      return res.json({
+        success: true,
+        data: mapWeeklyReportFromDb(updated),
+        approvalStatus: 'returned',
+        completed: false,
+        message: '已退回修改，填报人修改后可重新提交',
+      });
+    }
 
     if (action === 'reject') {
       if (!reason) {
@@ -5270,6 +5367,209 @@ app.get('/api/weekly-reports/:id', authMiddleware, async (req, res) => {
     res.json({ success: true, data: mapWeeklyReportFromDb(data) });
   } catch (err) {
     console.error('❌ 获取周报详情异常:', err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// ============================================================
+// v20.12.3 接口 3.5：PUT /api/weekly-reports/:id/resubmit
+// 已退回的周报修改后重新提交：数据回写 + 审批链整体重置为 pending
+// ============================================================
+app.put('/api/weekly-reports/:id/resubmit', authMiddleware, async (req, res) => {
+  try {
+    const { id } = req.params;
+    console.log(
+      `📝 PUT /api/weekly-reports/${id}/resubmit - 请求体:`,
+      JSON.stringify(req.body, null, 2),
+    );
+
+    const { data: existing, error: findError } = await supabase
+      .from('weekly_reports')
+      .select('*')
+      .eq('id', id)
+      .single();
+
+    if (findError) {
+      if (findError.code === 'PGRST116') {
+        return res.status(404).json({ success: false, error: '周报不存在' });
+      }
+      throw findError;
+    }
+
+    if (existing.approval_status !== 'returned') {
+      return res.status(409).json({
+        success: false,
+        error: '仅「已退回」的周报可以编辑并重新提交',
+      });
+    }
+
+    // 仅填报人本人可重新提交
+    const requesterIdentities = [
+      req.user?.name,
+      req.user?.user_id,
+      req.user?.userId,
+      req.user?.id,
+    ]
+      .filter((value) => value !== undefined && value !== null)
+      .map((value) => String(value).trim())
+      .filter(Boolean);
+
+    if (
+      !existing.created_by ||
+      !requesterIdentities.includes(String(existing.created_by).trim())
+    ) {
+      return res.status(403).json({
+        success: false,
+        error: '仅周报填报人本人可以编辑并重新提交',
+      });
+    }
+
+    const progressValue = req.body.currentProgress;
+    const hasProgress =
+      progressValue !== undefined &&
+      progressValue !== null &&
+      progressValue !== '';
+    const parsedProgress = hasProgress ? Number(progressValue) : null;
+    if (
+      hasProgress &&
+      (!Number.isFinite(parsedProgress) ||
+        parsedProgress < 0 ||
+        parsedProgress > 100)
+    ) {
+      return res.status(400).json({
+        success: false,
+        error: 'currentProgress 必须为 0-100 的数字',
+      });
+    }
+
+    // 允许修改日期，但修改后仍需满足同一项目同一日期的防重规则
+    const nextReportDate = String(
+      req.body.reportDate || existing.report_date || '',
+    ).slice(0, 10);
+    const conflictMessage = await findReportDateConflict(
+      existing.project_id,
+      nextReportDate,
+      id,
+    );
+    if (conflictMessage) {
+      return res.status(409).json({ success: false, error: conflictMessage });
+    }
+
+    // 过滤审批字段 / 只读累计财务字段 / 项目归属字段
+    const safeBody = {};
+    for (const [key, value] of Object.entries(req.body)) {
+      if (
+        key === 'projectId' ||
+        key === 'project_id' ||
+        key === 'createdBy' ||
+        REPORT_FORM_READONLY_FINANCIAL_FIELDS.includes(key) ||
+        REPORT_APPROVAL_PROTECTED_FIELDS.includes(key)
+      ) {
+        continue;
+      }
+      safeBody[key] = value;
+    }
+
+    const record = mapWeeklyReportToDb(safeBody);
+    record.report_date = nextReportDate;
+
+    // 重置审批链：所有节点回到 pending，approver_id 指向第一级
+    const originalChain = parseStoredApprovalChain(existing.approval_chain);
+    let resetChain = originalChain.map((node) => ({
+      ...node,
+      status: 'pending',
+      actedAt: null,
+      rejectReason: null,
+    }));
+
+    if (resetChain.length === 0 && existing.approver_id) {
+      const { data: approver } = await supabase
+        .from('sys_users')
+        .select('id, name')
+        .eq('id', existing.approver_id)
+        .maybeSingle();
+
+      resetChain = [
+        {
+          id: String(existing.approver_id),
+          name: approver?.name || '',
+          status: 'pending',
+          actedAt: null,
+          rejectReason: null,
+        },
+      ];
+    }
+
+    if (resetChain.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: '该周报缺少审批链信息，无法重新提交，请联系管理员',
+      });
+    }
+
+    // 审批人姓名缺失时补齐（例如历史数据回填后姓名被清空）
+    const missingNameIds = resetChain
+      .filter((node) => !node.name)
+      .map((node) => node.id);
+    if (missingNameIds.length > 0) {
+      const { data: users } = await supabase
+        .from('sys_users')
+        .select('id, name')
+        .in('id', missingNameIds);
+      const nameMap = new Map(
+        (users || []).map((user) => [String(user.id), user.name || '']),
+      );
+      resetChain = resetChain.map((node) =>
+        node.name ? node : { ...node, name: nameMap.get(node.id) || '' },
+      );
+    }
+
+    record.approval_status = 'pending';
+    record.approver_id = String(resetChain[0].id);
+    record.approval_chain = resetChain;
+    record.reject_reason = null;
+    record.approved_at = null;
+    // 保持原填报人不变，避免编辑接口误改归属
+    delete record.created_by;
+
+    const { data: rows, error: updateError } = await supabase
+      .from('weekly_reports')
+      .update(record)
+      .eq('id', id)
+      .eq('approval_status', 'returned')
+      .select();
+
+    if (updateError) {
+      if (isMissingApprovalChainColumn(updateError)) {
+        return res.status(500).json({
+          success: false,
+          error: 'approval_chain 字段尚未初始化，请先执行 v20.12.2 迁移 SQL',
+        });
+      }
+      throw updateError;
+    }
+
+    if (!rows || rows.length === 0) {
+      return res.status(409).json({
+        success: false,
+        error: '该周报状态已变化，请刷新后重试',
+      });
+    }
+
+    const updated = rows[0];
+    console.log(
+      `📤 周报已重新提交: id=${id}, projectId=${updated.project_id}, ` +
+      `chain=${resetChain.map((node) => node.name || node.id).join(' → ')}`,
+    );
+
+    return res.json({
+      success: true,
+      data: mapWeeklyReportFromDb(updated),
+      approvalStatus: 'pending',
+      message: `已重新提交，等待第 1 级审批人${resetChain[0].name || ''}处理`,
+    });
+  } catch (err) {
+    console.error('❌ 重新提交周报异常:', err);
     res.status(500).json({ success: false, error: err.message });
   }
 });
@@ -6163,19 +6463,13 @@ app.post('/api/projects/:id/weekly-report', authMiddleware, async (req, res) => 
     }
 
     const normalizedReportDate = String(reportDate).slice(0, 10);
-    const { data: existingReport, error: conflictError } = await supabase
-      .from('weekly_reports')
-      .select('id')
-      .eq('project_id', id)
-      .eq('report_date', normalizedReportDate)
-      .maybeSingle();
-
-    if (conflictError) throw conflictError;
-    if (existingReport) {
-      return res.status(409).json({
-        success: false,
-        error: '该项目在该日期已有周报记录，请勿重复提交',
-      });
+    // v20.12.3：rejected 允许重新提交，pending/approved/returned 阻断
+    const conflictMessage = await findReportDateConflict(
+      id,
+      normalizedReportDate,
+    );
+    if (conflictMessage) {
+      return res.status(409).json({ success: false, error: conflictMessage });
     }
 
     const weeklyReportRecord = {

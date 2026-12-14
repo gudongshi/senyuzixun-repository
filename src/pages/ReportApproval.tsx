@@ -8,6 +8,7 @@ import {
   Inbox,
   Loader2,
   RefreshCw,
+  RotateCcw,
   TrendingUp,
   User,
   X,
@@ -58,9 +59,25 @@ export default function ReportApproval({
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<PendingReport | null>(null);
   const [actionLoadingId, setActionLoadingId] = useState<number | null>(null);
-  const [rejectTarget, setRejectTarget] = useState<PendingReport | null>(null);
-  const [rejectReason, setRejectReason] = useState('');
-  const [rejectSubmitting, setRejectSubmitting] = useState(false);
+  const [reasonDialog, setReasonDialog] = useState<{
+    report: PendingReport;
+    action: 'reject' | 'return';
+  } | null>(null);
+  const [reason, setReason] = useState('');
+  const [reasonSubmitting, setReasonSubmitting] = useState(false);
+
+  const openReasonDialog = (
+    report: PendingReport,
+    action: 'reject' | 'return',
+  ) => {
+    setReasonDialog({ report, action });
+    setReason('');
+  };
+
+  const closeReasonDialog = () => {
+    setReasonDialog(null);
+    setReason('');
+  };
 
   const loadPending = useCallback(async () => {
     setLoading(true);
@@ -119,37 +136,51 @@ export default function ReportApproval({
     }
   };
 
-  const handleReject = async () => {
-    if (!rejectTarget) return;
-    const reason = rejectReason.trim();
-    if (!reason) {
-      toast.error('请填写驳回原因');
+  const handleReasonSubmit = async () => {
+    if (!reasonDialog) return;
+    const trimmedReason = reason.trim();
+    if (!trimmedReason) {
+      toast.error(
+        reasonDialog.action === 'return' ? '请填写退回原因' : '请填写驳回原因',
+      );
       return;
     }
 
-    setRejectSubmitting(true);
+    const isReturn = reasonDialog.action === 'return';
+    setReasonSubmitting(true);
     try {
       const resp = await fetch(
-        `/api/weekly-reports/${rejectTarget.id}/approve`,
+        `/api/weekly-reports/${reasonDialog.report.id}/approve`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'reject', reason }),
+          body: JSON.stringify({
+            action: reasonDialog.action,
+            reason: trimmedReason,
+          }),
         },
       );
       const json = await resp.json();
       if (!resp.ok || !json.success) {
-        throw new Error(json.error || '驳回失败');
+        throw new Error(
+          json.error || (isReturn ? '退回修改失败' : '驳回失败'),
+        );
       }
-      toast.success(json.message || '已驳回，项目进度未变更');
-      setRejectTarget(null);
-      setRejectReason('');
+      toast.success(
+        json.message ||
+          (isReturn
+            ? '已退回修改，填报人修改后可重新提交'
+            : '已驳回，项目进度未变更'),
+      );
+      closeReasonDialog();
       setSelected(null);
       await loadPending();
     } catch (err: any) {
-      toast.error(err.message || '驳回失败');
+      toast.error(
+        err.message || (isReturn ? '退回修改失败' : '驳回失败'),
+      );
     } finally {
-      setRejectSubmitting(false);
+      setReasonSubmitting(false);
     }
   };
 
@@ -292,8 +323,7 @@ export default function ReportApproval({
                           <button
                             onClick={(event) => {
                               event.stopPropagation();
-                              setRejectTarget(report);
-                              setRejectReason('');
+                              openReasonDialog(report, 'reject');
                             }}
                             className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-300 text-red-600 text-xs hover:bg-red-50 transition-colors"
                           >
@@ -371,8 +401,7 @@ export default function ReportApproval({
                     <button
                       onClick={(event) => {
                         event.stopPropagation();
-                        setRejectTarget(report);
-                        setRejectReason('');
+                        openReasonDialog(report, 'reject');
                       }}
                       className="flex-1 py-1.5 rounded-lg border border-red-300 text-red-600 text-xs hover:bg-red-50"
                     >
@@ -476,7 +505,7 @@ export default function ReportApproval({
               </div>
             </div>
 
-            <div className="flex justify-end gap-2 p-4 border-t border-slate-200 bg-slate-50 rounded-b-2xl">
+            <div className="flex flex-wrap justify-end gap-2 p-4 border-t border-slate-200 bg-slate-50 rounded-b-2xl">
               <button
                 onClick={() => setSelected(null)}
                 className="px-4 py-2 rounded-lg border border-slate-300 text-slate-600 text-sm hover:bg-white"
@@ -484,10 +513,15 @@ export default function ReportApproval({
                 关闭
               </button>
               <button
-                onClick={() => {
-                  setRejectTarget(selected);
-                  setRejectReason('');
-                }}
+                onClick={() => openReasonDialog(selected, 'return')}
+                data-testid="return-report-button"
+                className="flex items-center gap-1.5 px-4 py-2 rounded-lg border border-amber-300 bg-amber-50 text-amber-700 text-sm hover:bg-amber-100"
+              >
+                <RotateCcw className="size-4" />
+                退回修改
+              </button>
+              <button
+                onClick={() => openReasonDialog(selected, 'reject')}
                 className="flex items-center gap-1.5 px-4 py-2 rounded-lg border border-red-300 text-red-600 text-sm hover:bg-red-50"
               >
                 <XCircle className="size-4" />
@@ -510,23 +544,23 @@ export default function ReportApproval({
         </div>
       )}
 
-      {/* 驳回原因弹窗 */}
-      {rejectTarget && (
+      {/* 驳回 / 退回原因弹窗 */}
+      {reasonDialog && (
         <div className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-900/50 backdrop-blur-sm px-4">
           <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl shadow-2xl">
             <div className="flex items-center justify-between p-5 border-b border-slate-200">
               <div>
-                <h3 className="text-base font-bold text-slate-900">驳回周报</h3>
+                <h3 className="text-base font-bold text-slate-900">
+                  {reasonDialog.action === 'return' ? '退回修改' : '驳回周报'}
+                </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  {rejectTarget.projectName || `项目 #${rejectTarget.projectId}`} ·{' '}
-                  {formatDate(rejectTarget.reportDate)}
+                  {reasonDialog.report.projectName ||
+                    `项目 #${reasonDialog.report.projectId}`}{' '}
+                  · {formatDate(reasonDialog.report.reportDate)}
                 </p>
               </div>
               <button
-                onClick={() => {
-                  setRejectTarget(null);
-                  setRejectReason('');
-                }}
+                onClick={closeReasonDialog}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 hover:bg-slate-100"
               >
                 <X size={18} />
@@ -534,41 +568,62 @@ export default function ReportApproval({
             </div>
             <div className="p-5 space-y-3">
               <label className="block text-sm font-medium text-slate-700">
-                驳回原因 <span className="text-red-500">*</span>
+                {reasonDialog.action === 'return' ? '退回原因' : '驳回原因'}{' '}
+                <span className="text-red-500">*</span>
               </label>
               <textarea
-                value={rejectReason}
-                onChange={e => setRejectReason(e.target.value)}
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
                 rows={4}
-                placeholder="请说明驳回原因，便于填报人修改后重新提交"
+                placeholder={
+                  reasonDialog.action === 'return'
+                    ? '请说明需要修改的内容，填报人可在「我的周报」中修改并重新提交'
+                    : '请说明驳回原因，便于填报人修改后重新提交'
+                }
                 className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/20"
               />
-              <div className="flex items-start gap-2 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-700">
+              <div
+                className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
+                  reasonDialog.action === 'return'
+                    ? 'border-amber-200 bg-amber-50 text-amber-700'
+                    : 'border-slate-200 bg-slate-50 text-slate-600'
+                }`}
+              >
                 <AlertTriangle className="size-3.5 mt-0.5 shrink-0" />
-                驳回后项目进度不会变更，本周报也不会计入分析快照。
+                {reasonDialog.action === 'return'
+                  ? '退回后项目进度不会变更；填报人修改并重新提交后，将重新从第 1 级开始审批。'
+                  : '驳回后项目进度不会变更，本周报也不会计入分析快照。'}
               </div>
             </div>
             <div className="flex justify-end gap-2 p-4 border-t border-slate-200 bg-slate-50 rounded-b-2xl">
               <button
-                onClick={() => {
-                  setRejectTarget(null);
-                  setRejectReason('');
-                }}
+                onClick={closeReasonDialog}
                 className="px-4 py-2 rounded-lg border border-slate-300 text-slate-600 text-sm hover:bg-white"
               >
                 取消
               </button>
               <button
-                onClick={handleReject}
-                disabled={rejectSubmitting}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-red-600 text-white text-sm hover:bg-red-700 disabled:opacity-50"
+                onClick={handleReasonSubmit}
+                disabled={reasonSubmitting}
+                data-testid={
+                  reasonDialog.action === 'return'
+                    ? 'confirm-return-report'
+                    : 'confirm-reject-report'
+                }
+                className={`flex items-center gap-1.5 px-4 py-2 rounded-lg text-white text-sm disabled:opacity-50 ${
+                  reasonDialog.action === 'return'
+                    ? 'bg-amber-500 hover:bg-amber-600'
+                    : 'bg-red-600 hover:bg-red-700'
+                }`}
               >
-                {rejectSubmitting ? (
+                {reasonSubmitting ? (
                   <Loader2 className="size-4 animate-spin" />
+                ) : reasonDialog.action === 'return' ? (
+                  <RotateCcw className="size-4" />
                 ) : (
                   <XCircle className="size-4" />
                 )}
-                确认驳回
+                {reasonDialog.action === 'return' ? '确认退回' : '确认驳回'}
               </button>
             </div>
           </div>

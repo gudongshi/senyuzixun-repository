@@ -2399,6 +2399,12 @@ function ProjectDetailDrawer({
                           <p className="text-red-600 mt-0.5">{report.rejectReason}</p>
                         </div>
                       )}
+                      {report.approvalStatus === 'returned' && report.rejectReason && (
+                        <div>
+                          <span className="text-orange-500">退回原因：</span>
+                          <p className="text-orange-600 mt-0.5">{report.rejectReason}</p>
+                        </div>
+                      )}
                     </div>
                   </div>
                 ))}

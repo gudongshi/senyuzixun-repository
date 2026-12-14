@@ -133,6 +133,12 @@ export default function WeeklyReportDetailModal({
             </div>
           )}
 
+          {report.approvalStatus === 'returned' && report.rejectReason && (
+            <div className="rounded-lg border border-orange-300 bg-orange-50 px-3 py-2 text-sm text-orange-700">
+              退回原因：{report.rejectReason}
+            </div>
+          )}
+
           <div className="grid grid-cols-2 gap-3 text-sm">
             <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
               <span className="text-xs text-slate-500">报告类型</span>

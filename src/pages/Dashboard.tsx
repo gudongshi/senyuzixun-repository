@@ -515,6 +515,12 @@ function ProjectDetailDrawerSimple({
                           <p className="text-red-300/80 mt-0.5">{report.rejectReason}</p>
                         </div>
                       )}
+                      {report.approvalStatus === 'returned' && report.rejectReason && (
+                        <div>
+                          <span className="text-orange-400">退回原因：</span>
+                          <p className="text-orange-300/80 mt-0.5">{report.rejectReason}</p>
+                        </div>
+                      )}
                       {/* 月报数据 */}
                       {report.reportType === 'monthly' && (
                         <div className="mt-3 pt-3 border-t border-slate-700/50">
@@ -2918,7 +2924,7 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
           </div>
         </>
       )}
-    <div className="text-[10px] text-slate-600 text-center py-2">森宇集团 · 项目指挥大屏 · System v20.12.2</div>
+    <div className="text-[10px] text-slate-600 text-center py-2">森宇集团 · 项目指挥大屏 · System v20.12.3</div>
     </div>
   );
 }
