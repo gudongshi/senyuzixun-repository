@@ -1469,8 +1469,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     const homeNav = page.getByRole('button', { name: '工作台首页' });
     await expect(homeNav).toHaveCSS('background-color', 'rgb(239, 246, 255)'); // blue-50
 
-    // v20.12.3 版本号
-    await expect(page.getByText('System v20.12.3')).toBeVisible();
+    // v20.12.4 版本号
+    await expect(page.getByText('System v20.12.4')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
@@ -2169,6 +2169,119 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     console.log('✅ 冒烟测试通过：我的周报状态/级别展示与整卡点击详情');
   });
 
+  test('我的周报 → 状态过滤器纯前端切换', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    const makeReport = (
+      id: number,
+      projectName: string,
+      approvalStatus: string,
+      chainStatus: string
+    ) => ({
+      id,
+      projectId: 200 + id,
+      projectName,
+      reportDate: '2026-12-14',
+      reportType: 'weekly',
+      createdBy: '赵莘',
+      currentProgress: 50,
+      weeklySummary: `${projectName}总结`,
+      approvalStatus,
+      approvalChain: [
+        {
+          id: '1',
+          name: '张三',
+          status: chainStatus,
+          rejectReason:
+            chainStatus === 'rejected' || chainStatus === 'returned'
+              ? `${projectName}原因`
+              : null,
+        },
+      ],
+      createdAt: '2026-12-14T03:00:00.000Z',
+    });
+
+    const filterReports = [
+      makeReport(1, '审批中周报', 'pending', 'pending'),
+      makeReport(2, '已通过周报', 'approved', 'approved'),
+      makeReport(3, '已退回周报', 'returned', 'returned'),
+      makeReport(4, '已驳回周报', 'rejected', 'rejected'),
+    ];
+
+    await page.route('**/api/weekly-reports/mine*', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: filterReports,
+          total: filterReports.length,
+          pagination: {
+            page: 1,
+            limit: 100,
+            total: filterReports.length,
+            totalPages: 1,
+          },
+        }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/project-manager', {
+      waitUntil: 'domcontentloaded',
+    });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await page.click('text=📄 我的周报');
+
+    await expect(
+      page.getByRole('heading', { name: '我的周报' })
+    ).toBeVisible({ timeout: 10000 });
+
+    const cards = page.getByTestId('my-report-card');
+    const allTab = page.getByTestId('my-reports-filter-all');
+    const pendingTab = page.getByTestId('my-reports-filter-pending');
+    const rejectedTab = page.getByTestId('my-reports-filter-rejected');
+    const returnedTab = page.getByTestId('my-reports-filter-returned');
+    const approvedTab = page.getByTestId('my-reports-filter-approved');
+
+    // 默认「全部」
+    await expect(cards).toHaveCount(4);
+    await expect(allTab).toHaveAttribute('data-active', 'true');
+
+    // 已驳回
+    await rejectedTab.click();
+    await expect(rejectedTab).toHaveAttribute('data-active', 'true');
+    await expect(allTab).toHaveAttribute('data-active', 'false');
+    await expect(cards).toHaveCount(1);
+    await expect(page.getByText('已驳回周报').first()).toBeVisible();
+    await expect(page.getByText('审批中周报')).toHaveCount(0);
+
+    // 审批中
+    await pendingTab.click();
+    await expect(cards).toHaveCount(1);
+    await expect(page.getByText('审批中周报').first()).toBeVisible();
+
+    // 已退回
+    await returnedTab.click();
+    await expect(cards).toHaveCount(1);
+    await expect(page.getByText('已退回周报').first()).toBeVisible();
+
+    // 已通过
+    await approvedTab.click();
+    await expect(cards).toHaveCount(1);
+    await expect(page.getByText('已通过周报').first()).toBeVisible();
+
+    // 回到全部
+    await allTab.click();
+    await expect(cards).toHaveCount(4);
+
+    await page.screenshot({
+      path: 'test-results/smoke-my-reports-filter.png',
+    });
+    console.log('✅ 冒烟测试通过：我的周报状态过滤器切换正常');
+  });
+
   test('周报多级审批 → 通过第一级后流转到下一审批人', async ({ page }) => {
     await page.context().addCookies([
       { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
@@ -2407,6 +2520,23 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
 
     let resubmitted = false;
     let resubmitPayload: any = null;
+    let pendingRequestCount = 0;
+
+    // v20.12.4：重提成功后必须再次请求待审批数量，更新侧边栏角标
+    await page.route('**/api/weekly-reports/pending*', (route) => {
+      pendingRequestCount += 1;
+      const total = resubmitted ? 3 : 2;
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [],
+          total,
+          pagination: { page: 1, limit: 1, total, totalPages: total },
+        }),
+      });
+    });
 
     await page.route('**/api/weekly-reports/mine*', (route) => {
       const data = resubmitted
@@ -2462,6 +2592,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
       page.getByText('退回原因：请补充成本明细').first()
     ).toBeVisible();
     await expect(page.getByTestId('my-report-resubmit')).toBeVisible();
+    const pendingRequestsBeforeResubmit = pendingRequestCount;
+    expect(pendingRequestsBeforeResubmit).toBeGreaterThanOrEqual(1);
 
     await page.getByTestId('my-report-resubmit').click();
     const modal = page.getByTestId('resubmit-report-modal');
@@ -2491,6 +2623,18 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
       page.getByText('已重新提交，等待第 1 级审批人张三处理')
     ).toBeVisible({ timeout: 10000 });
     await expect(page.getByText('待审批').first()).toBeVisible();
+
+    // 角标刷新：重提后新增一次 pending 查询，角标从 2 → 3
+    await expect
+      .poll(() => pendingRequestCount)
+      .toBeGreaterThan(pendingRequestsBeforeResubmit);
+    await expect(
+      page
+        .locator('aside')
+        .first()
+        .getByRole('button', { name: /周报审批/ })
+        .getByText('3')
+    ).toBeVisible({ timeout: 10000 });
 
     await page.screenshot({
       path: 'test-results/smoke-my-reports-resubmit.png',
@@ -2600,6 +2744,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     let lastWeeklyReportAt: string | null = null;
     let projectFetchCount = 0;
     let reportPostCount = 0;
+    let pendingCountRequests = 0;
 
     await page.route(/\/api\/projects\?/, (route) => {
       projectFetchCount++;
@@ -2644,6 +2789,22 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
       }),
     );
 
+    // v20.12.4：提交成功后必须再次请求待审批数量
+    await page.route('**/api/weekly-reports/pending*', (route) => {
+      pendingCountRequests += 1;
+      const total = reportPostCount > 0 ? 4 : 3;
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [],
+          total,
+          pagination: { page: 1, limit: 1, total, totalPages: total },
+        }),
+      });
+    });
+
     await page.route(/\/api\/weekly-reports(?:\?.*)?$/, (route) => {
       if (route.request().method() === 'POST') {
         reportPostCount++;
@@ -2679,6 +2840,9 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
 
+    const pendingRequestsBeforeSubmit = pendingCountRequests;
+    expect(pendingRequestsBeforeSubmit).toBeGreaterThanOrEqual(1);
+
     const projectRow = page.locator('tbody tr').filter({ hasText: '自动刷新测试项目' }).first();
     await expect(projectRow).toBeVisible({ timeout: 10000 });
     await expect(projectRow.getByText('10%')).toBeVisible();
@@ -2701,6 +2865,18 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect.poll(() => reportPostCount, { timeout: 5000 }).toBe(1);
     await expect(projectRow.getByText('55%')).toBeVisible({ timeout: 10000 });
     await expect(projectRow.getByText('2026-12-07')).toBeVisible({ timeout: 10000 });
+
+    // v20.12.4：提交成功后立刻刷新侧边栏待审批角标
+    await expect
+      .poll(() => pendingCountRequests)
+      .toBeGreaterThan(pendingRequestsBeforeSubmit);
+    await expect(
+      page
+        .locator('aside')
+        .first()
+        .getByRole('button', { name: /周报审批/ })
+        .getByText('4')
+    ).toBeVisible({ timeout: 10000 });
 
     await page.screenshot({ path: 'test-results/smoke-weekly-report-auto-refresh.png' });
     console.log('✅ 冒烟测试通过：周报提交成功后项目列表自动刷新');

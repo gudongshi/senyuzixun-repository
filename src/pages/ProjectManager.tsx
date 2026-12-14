@@ -4407,7 +4407,7 @@ export default function ProjectManager() {
         {activePage === 'myReports' && (
           <div className="p-4 md:p-6 max-w-7xl mx-auto">
             <ErrorBoundary fallbackLabel="我的周报">
-              <MyReports />
+              <MyReports onPendingCountChange={fetchPendingApprovalCount} />
             </ErrorBoundary>
           </div>
         )}

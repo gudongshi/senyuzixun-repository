@@ -10,7 +10,9 @@ import {
   RotateCcw,
   XCircle,
 } from 'lucide-react';
-import ApprovalBadge from '../components/weekly-report/ApprovalBadge';
+import ApprovalBadge, {
+  normalizeApprovalStatus,
+} from '../components/weekly-report/ApprovalBadge';
 import ApprovalChainTimeline, {
   approvalChainLevelText,
   parseApprovalChain,
@@ -38,19 +40,40 @@ interface MyReport extends WeeklyReportDetailData {
   [key: string]: any;
 }
 
+type StatusFilter =
+  | 'all'
+  | 'pending'
+  | 'approved'
+  | 'returned'
+  | 'rejected';
+
+const FILTER_TABS: { key: StatusFilter; label: string }[] = [
+  { key: 'all', label: '全部' },
+  { key: 'pending', label: '审批中' },
+  { key: 'approved', label: '已通过' },
+  { key: 'returned', label: '已退回' },
+  { key: 'rejected', label: '已驳回' },
+];
+
 const formatDate = (value?: string | null) =>
   value ? String(value).slice(0, 10) : '-';
 
 /**
- * v20.12.3：我的周报
+ * v20.12.4：我的周报
  * 当前登录人提交过的全部周报，按提交时间倒序；清晰展示审批状态与当前级别。
  */
-export default function MyReports() {
+export default function MyReports({
+  onPendingCountChange,
+}: {
+  /** v20.12.4：重提成功后立即刷新侧边栏待审批角标 */
+  onPendingCountChange?: () => void;
+} = {}) {
   const [reports, setReports] = useState<MyReport[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<MyReport | null>(null);
   const [resubmitTarget, setResubmitTarget] = useState<MyReport | null>(null);
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
 
   const loadReports = useCallback(async () => {
     setLoading(true);
@@ -75,16 +98,28 @@ export default function MyReports() {
     loadReports();
   }, [loadReports]);
 
-  const stats = useMemo(() => {
-    const counts = { pending: 0, approved: 0, rejected: 0, returned: 0 };
+  const counts = useMemo(() => {
+    const result = {
+      all: reports.length,
+      pending: 0,
+      approved: 0,
+      returned: 0,
+      rejected: 0,
+    };
     reports.forEach((report) => {
-      if (report.approvalStatus === 'pending') counts.pending += 1;
-      else if (report.approvalStatus === 'returned') counts.returned += 1;
-      else if (report.approvalStatus === 'rejected') counts.rejected += 1;
-      else counts.approved += 1;
+      result[normalizeApprovalStatus(report.approvalStatus)] += 1;
     });
-    return counts;
+    return result;
   }, [reports]);
+
+  // v20.12.4：纯前端状态过滤，不重新请求接口
+  const filteredReports = useMemo(() => {
+    if (statusFilter === 'all') return reports;
+    return reports.filter(
+      (report) =>
+        normalizeApprovalStatus(report.approvalStatus) === statusFilter,
+    );
+  }, [reports, statusFilter]);
 
   return (
     <div className="space-y-5" data-testid="my-reports-page">
@@ -99,18 +134,35 @@ export default function MyReports() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <span className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-sm font-medium text-amber-700">
-            审批中 {stats.pending}
-          </span>
-          <span className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-sm font-medium text-emerald-700">
-            已通过 {stats.approved}
-          </span>
-          <span className="rounded-lg border border-orange-300 bg-orange-50 px-3 py-1.5 text-sm font-medium text-orange-700">
-            已退回 {stats.returned}
-          </span>
-          <span className="rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-sm font-medium text-red-700">
-            已驳回 {stats.rejected}
-          </span>
+          {FILTER_TABS.map((tab) => {
+            const active = statusFilter === tab.key;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                data-testid={`my-reports-filter-${tab.key}`}
+                data-active={active}
+                aria-pressed={active}
+                onClick={() => setStatusFilter(tab.key)}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-sm font-medium transition-colors ${
+                  active
+                    ? 'border-blue-600 bg-blue-600 text-white shadow-sm'
+                    : 'border-slate-200 bg-white text-slate-600 hover:border-blue-300 hover:text-blue-700'
+                }`}
+              >
+                {tab.label}
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[11px] ${
+                    active
+                      ? 'bg-white/20 text-white'
+                      : 'bg-slate-100 text-slate-500'
+                  }`}
+                >
+                  {counts[tab.key]}
+                </span>
+              </button>
+            );
+          })}
           <button
             onClick={loadReports}
             disabled={loading}
@@ -141,9 +193,24 @@ export default function MyReports() {
             在项目详情或周报管理中提交周报后，会出现在这里
           </p>
         </div>
+      ) : filteredReports.length === 0 ? (
+        <div
+          data-testid="my-reports-filter-empty"
+          className="flex flex-col items-center justify-center rounded-2xl border border-slate-200 bg-white py-20 text-center shadow-sm"
+        >
+          <FileText className="mb-3 size-12 text-slate-300" />
+          <p className="font-medium text-slate-700">当前筛选下暂无周报</p>
+          <button
+            type="button"
+            onClick={() => setStatusFilter('all')}
+            className="mt-3 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-sm text-blue-700 hover:bg-blue-100"
+          >
+            查看全部
+          </button>
+        </div>
       ) : (
         <div className="space-y-3">
-          {reports.map((report) => {
+          {filteredReports.map((report) => {
             const levelText = approvalChainLevelText(
               report.approvalChain,
               report.approvalStatus,
@@ -265,6 +332,8 @@ export default function MyReports() {
         onSuccess={() => {
           setResubmitTarget(null);
           void loadReports();
+          // v20.12.4：重提成功后立即刷新侧边栏待审批角标
+          onPendingCountChange?.();
         }}
       />
     </div>
