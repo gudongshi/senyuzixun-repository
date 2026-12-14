@@ -1469,8 +1469,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     const homeNav = page.getByRole('button', { name: '工作台首页' });
     await expect(homeNav).toHaveCSS('background-color', 'rgb(239, 246, 255)'); // blue-50
 
-    // v20.12.5 版本号
-    await expect(page.getByText('System v20.12.5')).toBeVisible();
+    // v20.13.0 版本号
+    await expect(page.getByText('System v20.13.0')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
@@ -2638,6 +2638,268 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
       path: 'test-results/smoke-my-reports-resubmit.png',
     });
     console.log('✅ 冒烟测试通过：已退回周报回填数据、修改后重新提交');
+  });
+
+  test('全局搜索 → Ctrl+K 聚合结果并打开项目/合同/周报详情', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    const searchProject = {
+      id: 42,
+      projectName: '全局搜索测试项目',
+      contractNumber: 'HT-GS-42',
+      projectLeader: '王五',
+      projectStatus: '进行中',
+      currentProgress: 35,
+      taskCount: 0,
+    };
+    const searchContract = {
+      id: 123,
+      contractCode: 'HT-GS-123',
+      contractName: '全局搜索测试合同',
+      clientName: '测试甲方',
+      amountTotal: 100000,
+      signDate: '2026-01-01',
+    };
+    const searchReport = {
+      id: 777,
+      projectId: 42,
+      projectName: '全局搜索测试项目',
+      reportDate: '2026-12-14',
+      reportType: 'weekly',
+      createdBy: '张三',
+      currentProgress: 35,
+      weeklySummary: '全局搜索周报总结',
+      approvalStatus: 'pending',
+      approvalChain: [{ id: '1', name: '李四', status: 'pending' }],
+      createdAt: '2026-12-14T08:00:00.000Z',
+    };
+
+    await page.route('**/api/global-search*', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: {
+            projects: [searchProject],
+            contracts: [searchContract],
+            weeklyReports: [searchReport],
+          },
+        }),
+      })
+    );
+
+    await page.route('**/api/weekly-reports/pending*', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [],
+          total: 0,
+          pagination: { page: 1, limit: 1, total: 0, totalPages: 0 },
+        }),
+      })
+    );
+
+    // 项目详情抽屉
+    await page.route('**/api/projects/42/weekly-reports', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: [] }),
+      })
+    );
+    await page.route('**/api/projects/42/bidding-info', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: null }),
+      })
+    );
+    await page.route(/\/api\/projects\/42$/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: searchProject }),
+      })
+    );
+
+    // 合同台账 + 合同详情
+    await page.route('**/api/contracts/years', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: [2026] }),
+      })
+    );
+    await page.route(/\/api\/contracts\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: [searchContract], total: 1 }),
+      })
+    );
+    await page.route(/\/api\/contracts\/123$/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: {
+            id: 123,
+            contract_name: '全局搜索测试合同',
+            contract_code: 'HT-GS-123',
+            client_name: '测试甲方',
+            amount_total: 100000,
+            sign_date: '2026-01-01',
+            contract_full_code: 'HT-GS-123-FULL',
+            contract_year: 2026,
+            status: '执行中',
+            settle_status: '未结清',
+            contract_department: '工程部',
+            service_content: '测试服务内容',
+            payment_terms: '测试付款条款',
+          },
+          supplements: [],
+        }),
+      })
+    );
+
+    // 我的周报
+    await page.route('**/api/weekly-reports/mine*', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [searchReport],
+          total: 1,
+          pagination: { page: 1, limit: 100, total: 1, totalPages: 1 },
+        }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/project-manager', {
+      waitUntil: 'domcontentloaded',
+    });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+
+    // 1) Ctrl+K 聚焦 → 项目结果 → 打开项目详情抽屉
+    await page.keyboard.press('Control+k');
+    const globalInput = page.getByTestId('global-search-input');
+    await expect(globalInput).toBeFocused();
+    await globalInput.fill('测试');
+    await expect(page.getByTestId('global-search-panel')).toBeVisible();
+    await expect(page.getByTestId('global-search-project')).toHaveCount(1);
+    await expect(page.getByTestId('global-search-contract')).toHaveCount(1);
+    await expect(page.getByTestId('global-search-report')).toHaveCount(1);
+
+    await page.getByTestId('global-search-project').click();
+    const projectDrawer = page
+      .locator('div.fixed.top-0.right-0')
+      .filter({ hasText: '全局搜索测试项目' })
+      .last();
+    await expect(projectDrawer.getByText('合同编号: HT-GS-42')).toBeVisible({
+      timeout: 10000,
+    });
+    await projectDrawer.locator('button').first().click();
+    await expect(projectDrawer.getByText('合同编号: HT-GS-42')).toHaveCount(0, {
+      timeout: 5000,
+    });
+
+    // 2) 合同结果 → 合同台账详情
+    await page.keyboard.press('Control+k');
+    await globalInput.fill('测试');
+    await expect(page.getByTestId('global-search-contract')).toBeVisible();
+    await page.getByTestId('global-search-contract').click();
+    await expect(
+      page.getByRole('heading', { name: '全局搜索测试合同' })
+    ).toBeVisible({ timeout: 10000 });
+
+    // 3) 周报结果 → 我的周报详情弹窗
+    await page.getByRole('button', { name: '工作台首页' }).click();
+    await page.keyboard.press('Control+k');
+    await globalInput.fill('测试');
+    await expect(page.getByTestId('global-search-report')).toBeVisible();
+    await page.getByTestId('global-search-report').click();
+
+    const reportDetail = page.getByTestId('weekly-report-detail');
+    await expect(reportDetail).toBeVisible({ timeout: 10000 });
+    await expect(
+      reportDetail.getByRole('heading', { name: '全局搜索测试项目' })
+    ).toBeVisible();
+    await expect(reportDetail.getByText('全局搜索周报总结')).toBeVisible();
+
+    await page.screenshot({ path: 'test-results/smoke-global-search.png' });
+    console.log('✅ 冒烟测试通过：全局搜索三类结果均可打开详情');
+  });
+
+  test('WebSocket → 实时审批 Toast 与待办角标刷新', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    let wsTriggered = false;
+    let pendingRequests = 0;
+
+    await page.route('**/api/weekly-reports/pending*', (route) => {
+      pendingRequests += 1;
+      const total = wsTriggered ? 7 : 3;
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [],
+          total,
+          pagination: { page: 1, limit: 1, total, totalPages: total },
+        }),
+      });
+    });
+
+    await page.routeWebSocket('**/ws', (socket) => {
+      setTimeout(() => {
+        wsTriggered = true;
+        socket.send(
+          JSON.stringify({
+            type: 'weekly_report_submitted',
+            reportId: 999,
+            projectId: 42,
+            projectName: '实时通知测试项目',
+            actor: '张三',
+            approvalStatus: 'pending',
+            message: '张三 提交了一份待审批周报',
+            timestamp: new Date().toISOString(),
+          }),
+        );
+      }, 800);
+    });
+
+    await page.goto('http://localhost:5173/project-manager', {
+      waitUntil: 'domcontentloaded',
+    });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+
+    // Toast 实时弹出
+    await expect(
+      page.getByText('张三 提交了一份待审批周报')
+    ).toBeVisible({ timeout: 10000 });
+
+    // 收到 WebSocket 消息后立即重新请求 pending，角标 3 → 7
+    await expect.poll(() => pendingRequests).toBeGreaterThanOrEqual(2);
+    await expect(
+      page
+        .locator('aside')
+        .first()
+        .getByRole('button', { name: /周报审批/ })
+        .getByText('7')
+    ).toBeVisible({ timeout: 10000 });
+
+    await page.screenshot({ path: 'test-results/smoke-websocket-notification.png' });
+    console.log('✅ 冒烟测试通过：WebSocket 实时通知与角标刷新正常');
   });
 
   test('项目详情 → 无 WBS 数据时导出报告给出容错提示', async ({ page }) => {

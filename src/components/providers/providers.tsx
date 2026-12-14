@@ -46,7 +46,8 @@ export function AppProviders({
   return (
     <ThemeProvider {...mergedThemeProps}>
       {children}
-      {enableToaster ? <Toaster /> : null}
+      {/* v20.13.0：实时审批通知统一在右上角弹出 */}
+      {enableToaster ? <Toaster position="top-right" /> : null}
     </ThemeProvider>
   )
 }

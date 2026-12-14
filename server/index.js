@@ -13,6 +13,7 @@ console.log('SUPABASE_URL:', process.env.SUPABASE_URL);
 console.log('SUPABASE_ANON_KEY:', process.env.SUPABASE_ANON_KEY);
 
 const express = require('express');
+const http = require('http');
 const axios = require('axios');
 const cookieParser = require('cookie-parser');
 const cors = require('cors');
@@ -35,6 +36,39 @@ const AI_TABLE_OPERATOR_ID = process.env.AI_TABLE_OPERATOR_ID || 'wpiiEHH567gzWI
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+
+// ============================================================
+// v20.13.0：WebSocket 实时审批通知（与 Express 共用端口 /ws）
+// ============================================================
+const httpServer = http.createServer(app);
+const wss = new ws.WebSocketServer({ server: httpServer, path: '/ws' });
+
+function broadcastWeeklyReportEvent(payload) {
+  const message = JSON.stringify({
+    ...payload,
+    timestamp: new Date().toISOString(),
+  });
+
+  let delivered = 0;
+  wss.clients.forEach((client) => {
+    if (client.readyState === 1) {
+      client.send(message);
+      delivered += 1;
+    }
+  });
+
+  return delivered;
+}
+
+wss.on('connection', (socket) => {
+  socket.send(
+    JSON.stringify({
+      type: 'connected',
+      message: '实时通知已连接',
+      timestamp: new Date().toISOString(),
+    }),
+  );
+});
 
 // ============================================================
 // AI 风险分析（通义千问）
@@ -4721,6 +4755,16 @@ app.post('/api/weekly-reports', authMiddleware, async (req, res) => {
         .join(' → ')}`,
     );
 
+    broadcastWeeklyReportEvent({
+      type: 'weekly_report_submitted',
+      reportId: data.id,
+      projectId,
+      projectName: project['项目名称'] || '',
+      actor: record.created_by || req.user?.name || '',
+      approvalStatus: 'pending',
+      message: `${record.created_by || req.user?.name || '员工'} 提交了一份待审批周报`,
+    });
+
     return res.status(201).json({
       success: true,
       data: mapWeeklyReportFromDb(data),
@@ -5020,6 +5064,142 @@ app.get('/api/weekly-reports/mine', authMiddleware, async (req, res) => {
 });
 
 // ============================================================
+// v20.13.0：GET /api/global-search - 项目 / 合同 / 周报聚合搜索
+// 每类最多返回 5 条
+// ============================================================
+app.get('/api/global-search', authMiddleware, async (req, res) => {
+  try {
+    const rawKeyword = String(req.query.q || '').trim();
+    if (!rawKeyword) {
+      return res.json({
+        success: true,
+        data: { projects: [], contracts: [], weeklyReports: [] },
+      });
+    }
+    if (rawKeyword.length > 50) {
+      return res.status(400).json({
+        success: false,
+        error: '搜索关键词不能超过 50 个字符',
+      });
+    }
+
+    // 避免 PostgREST or 语法被逗号/括号破坏
+    const keyword = rawKeyword.replace(/[,()%]/g, ' ').trim();
+    if (!keyword) {
+      return res.json({
+        success: true,
+        data: { projects: [], contracts: [], weeklyReports: [] },
+      });
+    }
+    const pattern = `%${keyword}%`;
+
+    const [projectsRes, contractsRes, reportsRes] = await Promise.all([
+      supabase
+        .from('projects')
+        .select('id, 项目名称, 合同编号, 项目负责人, 项目状态, 当前进度')
+        .neq('项目状态', '已删除')
+        .or(
+          `项目名称.ilike.${pattern},合同编号.ilike.${pattern},项目负责人.ilike.${pattern}`,
+        )
+        .limit(5),
+      canViewContract(req)
+        ? supabase
+            .from('contracts')
+            .select(
+              'id, contract_code, contract_name, client_name, amount_total, sign_date',
+            )
+            .or(
+              `contract_name.ilike.${pattern},contract_code.ilike.${pattern},client_name.ilike.${pattern}`,
+            )
+            .order('sign_date', { ascending: false })
+            .limit(5)
+        : Promise.resolve({ data: [], error: null }),
+      supabase
+        .from('weekly_reports')
+        .select('*')
+        .or(
+          `weekly_summary.ilike.${pattern},created_by.ilike.${pattern}`,
+        )
+        .order('created_at', { ascending: false })
+        .limit(5),
+    ]);
+
+    for (const [label, result] of [
+      ['项目', projectsRes],
+      ['合同', contractsRes],
+      ['周报', reportsRes],
+    ]) {
+      if (result?.error) {
+        console.warn(`⚠️ 全局搜索「${label}」查询失败:`, result.error.message);
+      }
+    }
+
+    const projects = (projectsRes.data || []).map((project) => ({
+      id: project.id,
+      projectName: project['项目名称'] || '',
+      contractNumber: project['合同编号'] || '',
+      projectLeader: project['项目负责人'] || '',
+      projectStatus: project['项目状态'] || '',
+      currentProgress: project['当前进度'] ?? null,
+    }));
+
+    const contracts = (contractsRes.data || []).map((contract) => ({
+      id: contract.id,
+      contractCode: contract.contract_code || '',
+      contractName: contract.contract_name || '',
+      clientName: contract.client_name || '',
+      amountTotal: contract.amount_total ?? null,
+      signDate: contract.sign_date || null,
+    }));
+
+    const weeklyReports = (reportsRes.data || []).map((report) => {
+      const mapped = mapWeeklyReportFromDb(report) || {};
+      return {
+        ...mapped,
+        id: report.id,
+        projectId: report.project_id,
+        projectName: '',
+      };
+    });
+
+    // 补齐周报所属项目名称
+    const reportProjectIds = [
+      ...new Set(
+        weeklyReports
+          .map((report) => report.projectId)
+          .filter((value) => value !== undefined && value !== null),
+      ),
+    ];
+    const projectNameMap = new Map(
+      projects.map((project) => [project.id, project.projectName]),
+    );
+    const missingProjectIds = reportProjectIds.filter(
+      (projectId) => !projectNameMap.has(projectId),
+    );
+    if (missingProjectIds.length > 0) {
+      const { data: relatedProjects } = await supabase
+        .from('projects')
+        .select('id, 项目名称')
+        .in('id', missingProjectIds);
+      (relatedProjects || []).forEach((project) => {
+        projectNameMap.set(project.id, project['项目名称'] || '');
+      });
+    }
+    weeklyReports.forEach((report) => {
+      report.projectName = projectNameMap.get(report.projectId) || '';
+    });
+
+    res.json({
+      success: true,
+      data: { projects, contracts, weeklyReports },
+    });
+  } catch (err) {
+    console.error('❌ 全局搜索失败:', err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// ============================================================
 // v20.12.0 接口 2.2：POST /api/weekly-reports/:id/approve - 审批通过/驳回
 // ============================================================
 app.post('/api/weekly-reports/:id/approve', authMiddleware, async (req, res) => {
@@ -5158,6 +5338,17 @@ app.post('/api/weekly-reports/:id/approve', authMiddleware, async (req, res) => 
         `↩️ 周报已退回修改: id=${id}, level=${currentIndex + 1 || 1}/${chain.length || 1}, ` +
         `approver=${req.user?.name || currentUserId}, reason=${reason}`,
       );
+
+      broadcastWeeklyReportEvent({
+        type: 'weekly_report_returned',
+        reportId: updated.id,
+        projectId: updated.project_id,
+        projectName: project['项目名称'] || '',
+        actor: req.user?.name || currentUserId,
+        approvalStatus: 'returned',
+        message: `${req.user?.name || '审批人'} 退回了周报，请修改后重新提交`,
+      });
+
       return res.json({
         success: true,
         data: mapWeeklyReportFromDb(updated),
@@ -5209,6 +5400,17 @@ app.post('/api/weekly-reports/:id/approve', authMiddleware, async (req, res) => 
         `❌ 周报已驳回: id=${id}, level=${currentIndex + 1 || 1}/${chain.length || 1}, ` +
         `approver=${req.user?.name || currentUserId}, reason=${reason}`,
       );
+
+      broadcastWeeklyReportEvent({
+        type: 'weekly_report_rejected',
+        reportId: updated.id,
+        projectId: updated.project_id,
+        projectName: project['项目名称'] || '',
+        actor: req.user?.name || currentUserId,
+        approvalStatus: 'rejected',
+        message: `${req.user?.name || '审批人'} 驳回了周报`,
+      });
+
       return res.json({
         success: true,
         data: mapWeeklyReportFromDb(updated),
@@ -5245,6 +5447,17 @@ app.post('/api/weekly-reports/:id/approve', authMiddleware, async (req, res) => 
         `✅ 周报第 ${currentIndex + 1}/${chain.length} 级审批通过: id=${id}, ` +
         `approver=${req.user?.name || currentUserId}, next=${nextNode.name || nextNode.id}`,
       );
+
+      broadcastWeeklyReportEvent({
+        type: 'weekly_report_approved',
+        reportId: updated.id,
+        projectId: updated.project_id,
+        projectName: project['项目名称'] || '',
+        actor: req.user?.name || currentUserId,
+        approvalStatus: 'pending',
+        message: `${req.user?.name || '审批人'} 通过了第 ${currentIndex + 1} 级审批`,
+      });
+
       return res.json({
         success: true,
         data: mapWeeklyReportFromDb(updated),
@@ -5321,6 +5534,16 @@ app.post('/api/weekly-reports/:id/approve', authMiddleware, async (req, res) => 
       `✅ 周报审批全部通过: id=${id}, level=${chain.length || 1}/${chain.length || 1}, ` +
       `approver=${req.user?.name || currentUserId}, projectId=${report.project_id}`,
     );
+
+    broadcastWeeklyReportEvent({
+      type: 'weekly_report_approved',
+      reportId: updated.id,
+      projectId: updated.project_id,
+      projectName: project['项目名称'] || '',
+      actor: req.user?.name || currentUserId,
+      approvalStatus: 'approved',
+      message: `${req.user?.name || '审批人'} 通过了周报审批`,
+    });
 
     res.json({
       success: true,
@@ -5561,6 +5784,16 @@ app.put('/api/weekly-reports/:id/resubmit', authMiddleware, async (req, res) => 
       `📤 周报已重新提交: id=${id}, projectId=${updated.project_id}, ` +
       `chain=${resetChain.map((node) => node.name || node.id).join(' → ')}`,
     );
+
+    broadcastWeeklyReportEvent({
+      type: 'weekly_report_resubmitted',
+      reportId: updated.id,
+      projectId: updated.project_id,
+      projectName: '',
+      actor: updated.created_by || req.user?.name || '',
+      approvalStatus: 'pending',
+      message: `${updated.created_by || req.user?.name || '员工'} 修改后重新提交了一份周报`,
+    });
 
     return res.json({
       success: true,
@@ -6502,6 +6735,16 @@ app.post('/api/projects/:id/weekly-report', authMiddleware, async (req, res) => 
       `📥 周报已提交待审批: project=${projectName}, reportDate=${normalizedReportDate}, ` +
       `chain=${approvalChain.map((node) => node.name || node.id).join(' → ')}`,
     );
+
+    broadcastWeeklyReportEvent({
+      type: 'weekly_report_submitted',
+      reportId: inserted.id,
+      projectId: Number(id),
+      projectName,
+      actor: weeklyReportRecord.created_by || req.user?.name || '',
+      approvalStatus: 'pending',
+      message: `${weeklyReportRecord.created_by || req.user?.name || '员工'} 提交了一份待审批周报`,
+    });
 
     return res.status(201).json({
       success: true,
@@ -8900,8 +9143,9 @@ app.put('/api/site/contact', authMiddleware, async (req, res) => {
   }
 });
 
-app.listen(PORT, () => {
+httpServer.listen(PORT, () => {
   console.log(`🚀 服务器运行在端口 ${PORT}`);
+  console.log(`🔔 WebSocket 实时通知: ws://localhost:${PORT}/ws`);
   console.log(`✅ 钉钉 AppKey: ${DINGTALK_APP_KEY.slice(0, 8)}...`);
 });
 

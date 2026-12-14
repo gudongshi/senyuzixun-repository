@@ -134,6 +134,9 @@ interface FileFee {
 
 interface ContractLedgerProps {
   onCreateProject?: (contractId: string | null) => void;
+  /** v20.13.0：全局搜索命中合同时，直接打开详情 */
+  initialDetailId?: number | null;
+  onInitialDetailHandled?: () => void;
 }
 
 // ============================================================
@@ -175,7 +178,11 @@ const PAGE_SIZE = 10;
 // ============================================================
 // 主组件
 // ============================================================
-export default function ContractLedger({ onCreateProject }: ContractLedgerProps) {
+export default function ContractLedger({
+  onCreateProject,
+  initialDetailId = null,
+  onInitialDetailHandled,
+}: ContractLedgerProps) {
   // ── 列表状态 ──
   const [contracts, setContracts] = useState<ContractListItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -305,6 +312,13 @@ export default function ContractLedger({ onCreateProject }: ContractLedgerProps)
       setDetailLoading(false);
     }
   };
+
+  // v20.13.0：全局搜索命中合同 → 自动打开详情
+  useEffect(() => {
+    if (!initialDetailId) return;
+    void openDetail(initialDetailId);
+    onInitialDetailHandled?.();
+  }, [initialDetailId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── 按需加载 Tab 数据（布尔标志缓存）──
   const loadTabData = async (tab: 'receivables' | 'payables' | 'filefees') => {

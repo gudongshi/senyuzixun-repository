@@ -8,6 +8,11 @@ import {
   ShieldCheck, Globe, Settings, Printer, GitBranch, Download
 } from 'lucide-react';
 import Sidebar from '../components/layout/Sidebar';
+import GlobalSearch, {
+  type GlobalSearchContract,
+  type GlobalSearchProject,
+  type GlobalSearchWeeklyReport,
+} from '../components/GlobalSearch';
 import SiteHubManager from '../components/site/SiteHubManager';
 import PrintAllocation from '../components/print/PrintAllocation';
 import KnowledgeBase from './KnowledgeBase';
@@ -3427,6 +3432,9 @@ export default function ProjectManager() {
   const [wbsProject, setWbsProject] = useState<Project | null>(null);
   const [weeklyReportModalOpen, setWeeklyReportModalOpen] = useState(false);
   const [weeklyReportProject, setWeeklyReportProject] = useState<Project | null>(null);
+  // v20.13.0：全局搜索跳转参数
+  const [globalContractId, setGlobalContractId] = useState<number | null>(null);
+  const [globalReportDetail, setGlobalReportDetail] = useState<any | null>(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deletingProject, setDeletingProject] = useState<Project | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -3544,6 +3552,80 @@ export default function ProjectManager() {
     // 新提交可能进入待审批，刷新侧边栏角标
     fetchPendingApprovalCount();
   }, [fetchProjects, fetchPendingApprovalCount, pagination.page]);
+
+  // ============================================================
+  // v20.13.0：WebSocket 实时审批通知
+  // 收到周报提交 / 通过 / 驳回 / 退回事件后：
+  // 1. 右上角 Toast 提示
+  // 2. 立即刷新侧边栏待审批角标
+  // ============================================================
+  useEffect(() => {
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    let socket: WebSocket | null = null;
+    let retryTimer: number | undefined;
+    let disposed = false;
+
+    const connect = () => {
+      try {
+        socket = new WebSocket(`${protocol}//${window.location.host}/ws`);
+      } catch (err) {
+        console.warn('WebSocket 初始化失败:', err);
+        return;
+      }
+
+      socket.onmessage = (event) => {
+        try {
+          const payload = JSON.parse(String(event.data || '{}'));
+          if (
+            typeof payload.type === 'string' &&
+            payload.type.startsWith('weekly_report_')
+          ) {
+            toast.info(payload.message || '周报审批状态已更新', {
+              description: payload.projectName || undefined,
+            });
+            fetchPendingApprovalCount();
+          }
+        } catch {
+          // 忽略非 JSON 消息
+        }
+      };
+
+      socket.onclose = () => {
+        if (!disposed) {
+          retryTimer = window.setTimeout(connect, 5000);
+        }
+      };
+
+      socket.onerror = () => {
+        socket?.close();
+      };
+    };
+
+    connect();
+
+    return () => {
+      disposed = true;
+      if (retryTimer) window.clearTimeout(retryTimer);
+      socket?.close();
+    };
+  }, [fetchPendingApprovalCount]);
+
+  // ---- 全局搜索跳转 ----
+  const handleGlobalSelectProject = (project: GlobalSearchProject) => {
+    setSelectedProject(project as unknown as Project);
+    setDetailDrawerOpen(true);
+    navigateTo('home');
+  };
+
+  const handleGlobalSelectContract = (contract: GlobalSearchContract) => {
+    setGlobalContractId(Number(contract.id));
+    navigateTo('contractLedger');
+  };
+
+  const handleGlobalSelectReport = (report: GlobalSearchWeeklyReport) => {
+    setGlobalReportDetail(report);
+    navigateTo('myReports');
+  };
 
   useEffect(() => {
     fetchProjects(1);
@@ -3820,7 +3902,15 @@ export default function ProjectManager() {
       {/* ============================================================ */}
       <div className="py-3 pl-14 pr-4 md:px-6 md:py-4 bg-white border-b border-slate-200 shadow-sm">
         <div className="flex items-center gap-2 flex-wrap">
-          {/* 搜索框 */}
+          {/* v20.13.0：全局搜索（Ctrl+K） */}
+          <GlobalSearch
+            className="w-full shrink-0 md:w-[320px]"
+            onSelectProject={handleGlobalSelectProject}
+            onSelectContract={handleGlobalSelectContract}
+            onSelectReport={handleGlobalSelectReport}
+          />
+
+          {/* 项目列表筛选搜索框 */}
           <div className="relative flex-1 min-w-[200px]">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-slate-400" />
             <input type="text" className={`${inputClassV2} pl-9 w-full`}
@@ -4407,7 +4497,11 @@ export default function ProjectManager() {
         {activePage === 'myReports' && (
           <div className="p-4 md:p-6 max-w-7xl mx-auto">
             <ErrorBoundary fallbackLabel="我的周报">
-              <MyReports onPendingCountChange={fetchPendingApprovalCount} />
+              <MyReports
+                onPendingCountChange={fetchPendingApprovalCount}
+                initialReport={globalReportDetail}
+                onInitialReportHandled={() => setGlobalReportDetail(null)}
+              />
             </ErrorBoundary>
           </div>
         )}
@@ -4625,7 +4719,11 @@ export default function ProjectManager() {
 
         {/* ── 合同台账 v17.2 ── */}
         {activePage === 'contractLedger' && (
-          <ContractLedger onCreateProject={handleCreateFromContract} />
+          <ContractLedger
+            onCreateProject={handleCreateFromContract}
+            initialDetailId={globalContractId}
+            onInitialDetailHandled={() => setGlobalContractId(null)}
+          />
         )}
 
         {/* ── 系统设置 → 人员权限管理 v18.1 ── */}

@@ -30,7 +30,13 @@ export default defineConfig({
         target: 'http://localhost:9000',
         changeOrigin: true,
         cookieDomainRewrite: 'localhost', // v11.9: 确保 Cookie 在 proxy 转发时不被浏览器丢弃
-      }
+      },
+      // v20.13.0：WebSocket 实时审批通知
+      '/ws': {
+        target: 'ws://localhost:9000',
+        ws: true,
+        changeOrigin: true,
+      },
     }
   },
   build: {

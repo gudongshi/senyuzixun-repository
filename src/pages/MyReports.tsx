@@ -64,9 +64,14 @@ const formatDate = (value?: string | null) =>
  */
 export default function MyReports({
   onPendingCountChange,
+  initialReport,
+  onInitialReportHandled,
 }: {
   /** v20.12.4：重提成功后立即刷新侧边栏待审批角标 */
   onPendingCountChange?: () => void;
+  /** v20.13.0：全局搜索命中周报时，直接打开详情 */
+  initialReport?: MyReport | null;
+  onInitialReportHandled?: () => void;
 } = {}) {
   const [reports, setReports] = useState<MyReport[]>([]);
   const [loading, setLoading] = useState(true);
@@ -97,6 +102,13 @@ export default function MyReports({
   useEffect(() => {
     loadReports();
   }, [loadReports]);
+
+  // v20.13.0：全局搜索命中周报 → 自动打开详情弹窗
+  useEffect(() => {
+    if (!initialReport) return;
+    setSelected(initialReport);
+    onInitialReportHandled?.();
+  }, [initialReport]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const counts = useMemo(() => {
     const result = {
