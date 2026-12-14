@@ -637,7 +637,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     // v20.7.0：合同全景表接入 /api/dashboard/contracts-panorama（实时数据到达后徽标从「兜底」变「实时」）
     await expect(page.getByText(/实时 · \d+ 条/)).toBeVisible({ timeout: 20000 });
     await expect(page.getByText('天津项目作战地图')).toBeVisible();
-    await expect(page.getByText('核心态势')).toHaveCount(0);
+    await expect(page.getByText('核心态势', { exact: true })).toHaveCount(0);
     await expect(page.getByText('核心风险播报')).toHaveCount(0);
 
     // 底部综合跑马灯：三类内容都必须出现
@@ -725,7 +725,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     // 任务总览：中间拓扑 + 左右面板联动切换
     await page.getByRole('button', { name: '任务总览' }).click();
     await expect(page.getByText('任务作战拓扑')).toBeVisible({ timeout: 10000 });
-    await expect(page.getByText('核心态势')).toBeVisible();
+    await expect(page.getByText('核心态势', { exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { name: '任务总表' })).toBeVisible();
     await expect(page.getByText('任务状态分布')).toBeVisible();
     await expect(page.getByText('任务风险播报')).toBeVisible();
@@ -747,7 +747,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByText('天津项目作战地图')).toBeVisible({ timeout: 10000 });
     await expect(page.getByRole('heading', { name: '项目总表' })).toBeVisible();
     await expect(page.getByText('合同全景滚动表')).toBeVisible();
-    await expect(page.getByText('核心态势')).toHaveCount(0);
+    await expect(page.getByText('核心态势', { exact: true })).toHaveCount(0);
     await expect(page.getByText('任务状态分布')).toHaveCount(0);
 
     // 进入 Kiosk：标题隐藏，切换按钮与底部跑马灯保留，退出按钮出现
@@ -787,6 +787,73 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     ).toBeVisible({ timeout: 5000 });
 
     console.log('✅ 冒烟测试通过：核心聚合布局、项目/任务切换、底部跑马灯、Kiosk 正常');
+  });
+
+  test('指挥大屏 → AI 今日核心态势简报展示与手动刷新', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    let briefPostCount = 0;
+
+    // 初始无简报 → 展示容错占位文案
+    await page.route('**/api/dashboard/daily-brief', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: null }),
+      })
+    );
+
+    // 手动重新生成
+    await page.route('**/api/dashboard/generate-brief-now', async (route) => {
+      briefPostCount += 1;
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: {
+            content:
+              '【整体态势】集团项目整体平稳，但利润承压。\n【核心风险】测试项目A进度滞后最危险。\n【CEO 建议】立即聚焦高风险项目并压缩成本。',
+            generatedAt: '2026-12-14T09:00:00.000Z',
+          },
+        }),
+      });
+    });
+
+    await page.goto('http://localhost:5173/', { waitUntil: 'domcontentloaded' });
+
+    const banner = page.getByTestId('ai-daily-brief');
+    await expect(banner).toBeVisible({ timeout: 20000 });
+    await expect(banner.getByText('AI 今日核心态势简报')).toBeVisible();
+    await expect(
+      banner.getByText('AI 正在分析集团数据，请稍候或点击重新生成')
+    ).toBeVisible();
+
+    const regenerateButton = page.getByTestId('ai-daily-brief-regenerate');
+    await expect(regenerateButton).toContainText('重新生成');
+    await regenerateButton.click();
+
+    // Loading 状态
+    await expect(regenerateButton).toContainText('生成中...');
+
+    // 生成完成：展示正文与生成时间
+    await expect(banner.getByText('【整体态势】')).toBeVisible({
+      timeout: 10000,
+    });
+    await expect(banner.getByText('【核心风险】')).toBeVisible();
+    await expect(banner.getByTestId('ai-daily-brief-time')).toContainText(
+      '生成时间'
+    );
+    await expect(page.getByText('今日核心态势简报已更新')).toBeVisible({
+      timeout: 10000,
+    });
+    expect(briefPostCount).toBe(1);
+
+    await page.screenshot({ path: 'test-results/smoke-daily-brief.png' });
+    console.log('✅ 冒烟测试通过：AI 今日核心态势简报展示、容错与手动刷新');
   });
 
   test('指挥大屏 → 跑马灯风险预警下钻任务/项目 + 项目总表行点击', async ({ page }) => {
@@ -1469,8 +1536,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     const homeNav = page.getByRole('button', { name: '工作台首页' });
     await expect(homeNav).toHaveCSS('background-color', 'rgb(239, 246, 255)'); // blue-50
 
-    // v20.13.0 版本号
-    await expect(page.getByText('System v20.13.0')).toBeVisible();
+    // v20.14.0 版本号
+    await expect(page.getByText('System v20.14.0')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();

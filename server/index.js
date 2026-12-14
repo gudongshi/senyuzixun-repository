@@ -1,4 +1,4 @@
-﻿// ============================================================
+// ============================================================
 // 强制加载 .env 并打印调试信息
 // ============================================================
 const dotenv = require('dotenv');
@@ -2136,6 +2136,70 @@ app.get('/api/overall-risk', async (req, res) => {
     res.json({ success: true, data: result });
   } catch (err) {
     console.error('❌ 获取整体风险指数异常:', err.message);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// ============================================================
+// v20.14.0：AI 今日核心态势简报
+// ============================================================
+app.get('/api/dashboard/daily-brief', async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from('system_config')
+      .select('value, updated_at')
+      .eq('key', 'daily_brief')
+      .maybeSingle();
+
+    if (error) throw error;
+
+    let value = data?.value;
+    if (typeof value === 'string') {
+      try {
+        value = JSON.parse(value);
+      } catch {
+        value = null;
+      }
+    }
+
+    const content =
+      typeof value?.content === 'string' ? value.content.trim() : '';
+    if (!content) {
+      return res.json({ success: true, data: null });
+    }
+
+    res.json({
+      success: true,
+      data: {
+        content,
+        generatedAt: value?.generatedAt || data?.updated_at || null,
+      },
+    });
+  } catch (err) {
+    console.error('❌ 获取每日简报失败:', err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/dashboard/generate-brief-now', async (req, res) => {
+  try {
+    const result = await nodeGenerateDailyBrief();
+    if (!result.success) {
+      const status = /正在生成/.test(result.error || '') ? 409 : 500;
+      return res.status(status).json({
+        success: false,
+        error: result.error || '简报生成失败',
+      });
+    }
+    res.json({
+      success: true,
+      data: {
+        content: result.content,
+        generatedAt: result.generatedAt,
+      },
+    });
+  } catch (err) {
+    console.error('❌ 手动生成每日简报失败:', err);
     res.status(500).json({ success: false, error: err.message });
   }
 });
@@ -11846,7 +11910,7 @@ let isDailyWorkflowRunning = false;
  * 逐个任务调用 AI，单条失败不会阻断后续任务。
  */
 async function nodeAnalyzeAllTasks() {
-  console.log('[Workflow Node] 1/4 开始：全量任务风险分析');
+  console.log('[Workflow Node] 1/5 开始：全量任务风险分析');
   let successCount = 0;
   let failCount = 0;
 
@@ -11904,7 +11968,7 @@ async function nodeAnalyzeAllTasks() {
     console.error('❌ [Workflow Node] 任务系统分析阶段失败:', err);
   }
 
-  console.log(`✅ [Workflow Node] 1/4 完成：成功 ${successCount}，失败 ${failCount}`);
+  console.log(`✅ [Workflow Node] 1/5 完成：成功 ${successCount}，失败 ${failCount}`);
   return { successCount, failCount };
 }
 
@@ -11913,7 +11977,7 @@ async function nodeAnalyzeAllTasks() {
  * 逐个项目调用 AI，单条失败计入 failCount，不阻断后续项目。
  */
 async function nodeAnalyzeAllProjects() {
-  console.log('[Workflow Node] 2/4 开始：全量项目 AI 风险分析');
+  console.log('[Workflow Node] 2/5 开始：全量项目 AI 风险分析');
   let successCount = 0;
   let failCount = 0;
 
@@ -11954,7 +12018,7 @@ async function nodeAnalyzeAllProjects() {
     console.error('❌ [Workflow Node] 项目系统分析阶段失败:', err);
   }
 
-  console.log(`✅ [Workflow Node] 2/4 完成：成功 ${successCount}，失败 ${failCount}`);
+  console.log(`✅ [Workflow Node] 2/5 完成：成功 ${successCount}，失败 ${failCount}`);
   return { successCount, failCount };
 }
 
@@ -11962,12 +12026,12 @@ async function nodeAnalyzeAllProjects() {
  * 节点 3：刷新整体风险指数与项目健康度
  */
 async function nodeUpdateOverallIndexes() {
-  console.log('[Workflow Node] 3/4 开始：刷新整体风险指数与项目健康度');
+  console.log('[Workflow Node] 3/5 开始：刷新整体风险指数与项目健康度');
 
   try {
     await updateOverallRiskIndex();
     await updateOverallProjectHealth();
-    console.log('✅ [Workflow Node] 3/4 完成：整体指数已刷新');
+    console.log('✅ [Workflow Node] 3/5 完成：整体指数已刷新');
     return { success: true };
   } catch (err) {
     console.error('❌ [Workflow Node] 整体指数刷新失败:', err);
@@ -11975,8 +12039,200 @@ async function nodeUpdateOverallIndexes() {
   }
 }
 
+// ============================================================
+// 节点 4：生成《今日集团核心态势简报》
+// ============================================================
+let isDailyBriefGenerating = false;
+
+function parseProjectAiResult(raw) {
+  if (!raw) return null;
+  if (typeof raw === 'string') {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  return typeof raw === 'object' ? raw : null;
+}
+
+async function collectDailyBriefStats() {
+  const [projectsRes, tasksRes, analysisRes] = await Promise.all([
+    supabase.from('projects').select('*').neq('项目状态', '已删除'),
+    supabase.from('tasks').select('*'),
+    supabase
+      .from('project_analysis_data')
+      .select('id, project_id, analysis_date, gross_profit_rate')
+      .eq('analysis_type', PROJECT_ANALYSIS_TYPE)
+      .order('analysis_date', { ascending: false })
+      .order('id', { ascending: false }),
+  ]);
+
+  if (projectsRes.error) throw projectsRes.error;
+  if (tasksRes.error) {
+    console.warn('⚠️ 简报统计：读取任务失败:', tasksRes.error.message);
+  }
+  if (analysisRes.error) {
+    console.warn('⚠️ 简报统计：读取项目分析快照失败:', analysisRes.error.message);
+  }
+
+  const projects = projectsRes.data || [];
+  const tasks = tasksRes.data || [];
+  const analysisRows = analysisRes.data || [];
+
+  const projectMap = new Map(
+    projects.map((project) => [project.id, project]),
+  );
+
+  // 项目状态统计 & 高风险项目
+  let inProgressProjects = 0;
+  const highRiskProjectList = [];
+  for (const project of projects) {
+    const status = project['项目状态'] || '';
+    if (status === '进行中') inProgressProjects += 1;
+
+    const ai = parseProjectAiResult(project.ai_analysis_result);
+    const riskLevel = ai?.riskLevel || '';
+    if (riskLevel === '高风险' || riskLevel === '极高风险') {
+      highRiskProjectList.push({
+        name: project['项目名称'] || `项目 #${project.id}`,
+        riskLevel,
+      });
+    }
+  }
+
+  // 取每个项目最新一条分析快照，计算整体预估利润（与 /api/stats/projects-overview 口径一致）
+  const latestAnalysisMap = new Map();
+  for (const row of analysisRows) {
+    if (!latestAnalysisMap.has(row.project_id)) {
+      latestAnalysisMap.set(row.project_id, row);
+    }
+  }
+
+  let profitWeightedSum = 0;
+  let profitWeightSum = 0;
+  for (const project of projects) {
+    const analysis = latestAnalysisMap.get(project.id);
+    const rawRate = analysis?.gross_profit_rate;
+    if (rawRate === null || rawRate === undefined) continue;
+    const rate = Number(rawRate);
+    const contractAmount = parseFloat(project['合同金额']);
+    if (
+      Number.isFinite(rate) &&
+      Number.isFinite(contractAmount) &&
+      contractAmount > 0
+    ) {
+      profitWeightedSum += rate * contractAmount;
+      profitWeightSum += contractAmount;
+    }
+  }
+  const estimatedProfitYuan =
+    profitWeightSum > 0 ? profitWeightedSum / 100 : 0;
+  const estimatedProfitWan =
+    Math.round((estimatedProfitYuan / 10000) * 10) / 10;
+
+  // 高风险任务
+  const highRiskTaskList = tasks.filter((task) => {
+    const level = task['风险等级'] || task.risk_level || '';
+    return level === '高风险' || level === '极高风险';
+  });
+  const riskiestTask = [...highRiskTaskList].sort(
+    (a, b) => Number(b.risk_score || 0) - Number(a.risk_score || 0),
+  )[0];
+
+  const riskiestTaskLabel = riskiestTask
+    ? (() => {
+        const taskName =
+          riskiestTask['任务名称'] ||
+          riskiestTask.task_name ||
+          riskiestTask.name ||
+          `任务 #${riskiestTask.id}`;
+        const projectName =
+          riskiestTask['所属项目'] ||
+          projectMap.get(riskiestTask.project_id)?.['项目名称'] ||
+          '';
+        return projectName ? `${taskName}（${projectName}）` : taskName;
+      })()
+    : '';
+
+  const riskiestProject =
+    highRiskProjectList.find((item) => item.riskLevel === '极高风险') ||
+    highRiskProjectList[0] ||
+    null;
+
+  return {
+    totalProjects: projects.length,
+    inProgressProjects,
+    estimatedProfitWan,
+    highRiskTasks: highRiskTaskList.length,
+    highRiskProjects: highRiskProjectList.length,
+    riskiestProjectName: riskiestProject?.name || '',
+    riskiestTaskName: riskiestTaskLabel,
+  };
+}
+
+async function nodeGenerateDailyBrief() {
+  if (isDailyBriefGenerating) {
+    return { success: false, error: '简报正在生成中，请稍候' };
+  }
+
+  isDailyBriefGenerating = true;
+  console.log('[Workflow Node] 4/5 开始：生成《今日集团核心态势简报》');
+
+  try {
+    const stats = await collectDailyBriefStats();
+
+    const prompt = `你是一名集团 CEO 的高级参谋。请根据以下数据，写一段 150 字左右的《今日集团核心态势简报》。
+要求：
+1. 风格精炼、犀利，直接指出问题。
+2. 格式必须包含：【整体态势】（一句话总结）、【核心风险】（指出哪个项目或任务最危险）、【CEO 建议】（一句话行动指南）。
+数据如下：项目总数 ${stats.totalProjects} 个，进行中 ${stats.inProgressProjects} 个，预估利润 ${stats.estimatedProfitWan} 万，高风险任务 ${stats.highRiskTasks} 个，高风险项目 ${stats.highRiskProjects} 个。${
+      stats.riskiestProjectName
+        ? `\n当前风险最高的项目：${stats.riskiestProjectName}。`
+        : ''
+    }${
+      stats.riskiestTaskName
+        ? `\n当前风险最高的任务：${stats.riskiestTaskName}。`
+        : ''
+    }
+绝对禁止凭空捏造数据，所有分析必须基于以上提供的数据。`;
+
+    const rawContent = await callAIText(prompt);
+    const content = String(rawContent || '')
+      .replace(/^```(?:markdown|text)?\s*/i, '')
+      .replace(/```\s*$/i, '')
+      .trim();
+
+    if (!content) {
+      throw new Error('AI 未返回简报内容');
+    }
+
+    const generatedAt = new Date().toISOString();
+    const { error } = await supabase.from('system_config').upsert(
+      {
+        key: 'daily_brief',
+        value: { content, generatedAt },
+        updated_at: generatedAt,
+      },
+      { onConflict: 'key' },
+    );
+
+    if (error) throw error;
+
+    console.log(
+      `✅ [Workflow Node] 4/5 完成：简报已生成（${content.length} 字）`,
+    );
+    return { success: true, content, generatedAt, stats };
+  } catch (err) {
+    console.error('❌ [Workflow Node] 生成每日简报失败:', err);
+    return { success: false, error: err.message };
+  } finally {
+    isDailyBriefGenerating = false;
+  }
+}
+
 /**
- * 节点 4：钉钉通知（占位节点）
+ * 节点 5：钉钉通知（占位节点）
  */
 async function nodeNotifyDingTalk(summary) {
   console.log('[Workflow Node] 准备发送钉钉通知...');
@@ -11990,7 +12246,7 @@ async function nodeNotifyDingTalk(summary) {
 }
 
 /**
- * 每日风险分析总调度：按顺序串行执行 4 个节点
+ * 每日风险分析总调度：按顺序串行执行 5 个节点
  */
 async function runDailyRiskWorkflow() {
   if (isDailyWorkflowRunning) {
@@ -12005,6 +12261,7 @@ async function runDailyRiskWorkflow() {
     tasks: null,
     projects: null,
     overall: null,
+    brief: null,
     notification: null,
     success: false,
   };
@@ -12013,6 +12270,8 @@ async function runDailyRiskWorkflow() {
     summary.tasks = await nodeAnalyzeAllTasks();
     summary.projects = await nodeAnalyzeAllProjects();
     summary.overall = await nodeUpdateOverallIndexes();
+    // v20.14.0：整体指数刷新后生成今日核心态势简报
+    summary.brief = await nodeGenerateDailyBrief();
     summary.notification = await nodeNotifyDingTalk(summary);
     summary.success = true;
   } catch (err) {
