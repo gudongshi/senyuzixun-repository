@@ -1469,8 +1469,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     const homeNav = page.getByRole('button', { name: '工作台首页' });
     await expect(homeNav).toHaveCSS('background-color', 'rgb(239, 246, 255)'); // blue-50
 
-    // v20.12.4 版本号
-    await expect(page.getByText('System v20.12.4')).toBeVisible();
+    // v20.12.5 版本号
+    await expect(page.getByText('System v20.12.5')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
@@ -2446,12 +2446,10 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
 
     const row = page.locator('tbody tr').filter({ hasText: '退回修改测试项目' });
     await expect(row).toBeVisible({ timeout: 10000 });
-    await row.getByTitle('查看详情').click();
-
-    await expect(
-      page.getByRole('heading', { name: '退回修改测试项目' })
-    ).toBeVisible();
-    await page.getByTestId('return-report-button').click();
+    // v20.12.5：列表操作列直接提供「退回修改」
+    const rowReturnButton = row.getByTestId('return-report-row-9201');
+    await expect(rowReturnButton).toBeVisible();
+    await rowReturnButton.click();
 
     await expect(
       page.getByRole('heading', { name: '退回修改', exact: true })

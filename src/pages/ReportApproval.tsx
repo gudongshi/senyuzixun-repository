@@ -294,13 +294,13 @@ export default function ReportApproval({
                         )}
                       </td>
                       <td className="px-5 py-3.5">
-                        <div className="flex items-center justify-end gap-1.5">
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
                           <button
                             onClick={(event) => {
                               event.stopPropagation();
                               setSelected(report);
                             }}
-                            className="p-1.5 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-colors"
+                            className="shrink-0 p-1.5 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-colors"
                             title="查看详情"
                           >
                             <Eye size={16} />
@@ -311,7 +311,7 @@ export default function ReportApproval({
                               handleApprove(report);
                             }}
                             disabled={actionLoadingId === report.id}
-                            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-xs hover:bg-emerald-700 transition-colors disabled:opacity-50"
+                            className="flex shrink-0 items-center gap-1 whitespace-nowrap px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-xs hover:bg-emerald-700 transition-colors disabled:opacity-50"
                           >
                             {actionLoadingId === report.id ? (
                               <Loader2 className="size-3.5 animate-spin" />
@@ -323,9 +323,20 @@ export default function ReportApproval({
                           <button
                             onClick={(event) => {
                               event.stopPropagation();
+                              openReasonDialog(report, 'return');
+                            }}
+                            data-testid={`return-report-row-${report.id}`}
+                            className="flex shrink-0 items-center gap-1 whitespace-nowrap px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50 text-amber-700 text-xs hover:bg-amber-100 transition-colors"
+                          >
+                            <RotateCcw className="size-3.5" />
+                            退回修改
+                          </button>
+                          <button
+                            onClick={(event) => {
+                              event.stopPropagation();
                               openReasonDialog(report, 'reject');
                             }}
-                            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-300 text-red-600 text-xs hover:bg-red-50 transition-colors"
+                            className="flex shrink-0 items-center gap-1 whitespace-nowrap px-2.5 py-1.5 rounded-lg border border-red-300 text-red-600 text-xs hover:bg-red-50 transition-colors"
                           >
                             <XCircle className="size-3.5" />
                             驳回
@@ -378,13 +389,13 @@ export default function ReportApproval({
                     <span>填报人：{report.createdBy || '-'}</span>
                     <span>进度：{report.currentProgress ?? '-'}%</span>
                   </div>
-                  <div className="flex items-center gap-2 pt-1">
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
                     <button
                       onClick={(event) => {
                         event.stopPropagation();
                         setSelected(report);
                       }}
-                      className="flex-1 py-1.5 rounded-lg border border-slate-200 text-slate-600 text-xs hover:bg-slate-50"
+                      className="min-w-[72px] flex-1 whitespace-nowrap py-1.5 rounded-lg border border-slate-200 text-slate-600 text-xs hover:bg-slate-50"
                     >
                       查看
                     </button>
@@ -394,16 +405,26 @@ export default function ReportApproval({
                         handleApprove(report);
                       }}
                       disabled={actionLoadingId === report.id}
-                      className="flex-1 py-1.5 rounded-lg bg-emerald-600 text-white text-xs hover:bg-emerald-700 disabled:opacity-50"
+                      className="min-w-[72px] flex-1 whitespace-nowrap py-1.5 rounded-lg bg-emerald-600 text-white text-xs hover:bg-emerald-700 disabled:opacity-50"
                     >
                       通过
                     </button>
                     <button
                       onClick={(event) => {
                         event.stopPropagation();
+                        openReasonDialog(report, 'return');
+                      }}
+                      data-testid={`return-report-card-${report.id}`}
+                      className="min-w-[96px] flex-1 whitespace-nowrap py-1.5 rounded-lg border border-amber-300 bg-amber-50 text-amber-700 text-xs hover:bg-amber-100"
+                    >
+                      退回修改
+                    </button>
+                    <button
+                      onClick={(event) => {
+                        event.stopPropagation();
                         openReasonDialog(report, 'reject');
                       }}
-                      className="flex-1 py-1.5 rounded-lg border border-red-300 text-red-600 text-xs hover:bg-red-50"
+                      className="min-w-[72px] flex-1 whitespace-nowrap py-1.5 rounded-lg border border-red-300 text-red-600 text-xs hover:bg-red-50"
                     >
                       驳回
                     </button>
