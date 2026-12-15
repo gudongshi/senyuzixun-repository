@@ -9282,6 +9282,13 @@ function extractDocxText(buffer) {
   }
 }
 
+// v20.15.2：复用 pdfjs-dist 自带 cMap 资源，降低中文符号/生僻字提取失败概率
+const PDFJS_CMAP_URL = `${path.join(path.dirname(require.resolve('pdfjs-dist/package.json')), 'cmaps').replace(/\\/g, '/')}/`;
+const PDFJS_LOAD_OPTIONS = {
+  cMapUrl: PDFJS_CMAP_URL,
+  cMapPacked: true,
+};
+
 /**
  * 受限版 PDF 文本提取（最多 5 页 / 6000 字符）
  * 仅供敏感信息扫描、发票 OCR 等只需要前几页的场景使用。
@@ -9291,7 +9298,7 @@ async function extractPdfText(buffer) {
   try {
     // pdfjs-dist 需要 Uint8Array
     const data = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
-    const doc = await getDocument({ data }).promise;
+    const doc = await getDocument({ data, ...PDFJS_LOAD_OPTIONS }).promise;
     let text = '';
     for (let i = 1; i <= Math.min(doc.numPages, 5); i++) {
       const page = await doc.getPage(i);
@@ -9316,7 +9323,7 @@ const MAX_FULL_PDF_CHARS = 300000;
  */
 async function extractPdfTextFull(buffer) {
   const data = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
-  const doc = await getDocument({ data }).promise;
+  const doc = await getDocument({ data, ...PDFJS_LOAD_OPTIONS }).promise;
   try {
     const totalPages = doc.numPages;
     const pageLimit = Math.min(totalPages, MAX_FULL_PDF_PAGES);
@@ -9844,10 +9851,11 @@ async function getEmbedding(text) {
  */
 function chunkText(text, maxChars = 500) {
   const chunks = [];
-  let remaining = text.trim();
+  let remaining = String(text || '').trim();
   while (remaining.length > 0) {
     if (remaining.length <= maxChars) {
-      chunks.push(remaining.trim());
+      const piece = remaining.trim();
+      if (piece) chunks.push(piece);
       break;
     }
     // 在 maxChars 范围内找最后一个断句点
@@ -9857,10 +9865,11 @@ function chunkText(text, maxChars = 500) {
     if (lastPeriod > maxChars * 0.3) {
       cutAt = lastPeriod + 1;
     }
-    chunks.push(remaining.slice(0, cutAt).trim());
+    const piece = remaining.slice(0, cutAt).trim();
+    if (piece) chunks.push(piece);
     remaining = remaining.slice(cutAt).trim();
   }
-  console.log(`📄 [切片] ${text.length} 字符 → ${chunks.length} 个切片`);
+  console.log(`📄 [切片] ${String(text || '').length} 字符 → ${chunks.length} 个切片`);
   return chunks;
 }
 
@@ -10041,9 +10050,11 @@ async function vectorizeDocument(docId) {
   const fullText = await extractDocumentText(doc);
   if (!fullText || fullText.trim().length < 10) throw new Error('文档内容过短，无法向量化');
 
-  // 3. 切片
-  const chunks = chunkText(fullText, 500);
-  console.log(`🔍 [诊断-切片] 共 ${chunks.length} 片, 第1片前100字: "${chunks[0]?.content?.slice(0, 100)}"`);
+  // 3. 切片（过滤空切片 / 过短切片，保证入库内容非空）
+  const chunks = chunkText(fullText, 500).filter(
+    (chunk) => typeof chunk === 'string' && chunk.trim().length >= 5,
+  );
+  console.log(`🔍 [诊断-切片] 共 ${chunks.length} 片, 第1片前100字: "${chunks[0]?.slice(0, 100) || ''}"`);
 
   // 4. 逐片 embedding + 入库（先清旧数据）
   await client.from('kb_chunks').delete().eq('document_id', docId);
@@ -10051,7 +10062,6 @@ async function vectorizeDocument(docId) {
   let inserted = 0;
   for (let i = 0; i < chunks.length; i++) {
     const chunk = chunks[i];
-    if (chunk.trim().length < 5) continue;
     try {
       const embedding = await getEmbedding(chunk);
       const { error: insErr } = await client
@@ -11626,7 +11636,7 @@ try {
 async function renderPdfPageToJpg(buffer, pageNum = 1) {
   if (!canvasModule) throw new Error('@napi-rs/canvas 未安装');
   const { createCanvas } = canvasModule;
-  const loadingTask = getDocument({ data: new Uint8Array(buffer) });
+  const loadingTask = getDocument({ data: new Uint8Array(buffer), ...PDFJS_LOAD_OPTIONS });
   const pdf = await loadingTask.promise;
   const page = await pdf.getPage(pageNum);
   // v16.11.2: scale 提升至 3.5，确保文字清晰可辨
