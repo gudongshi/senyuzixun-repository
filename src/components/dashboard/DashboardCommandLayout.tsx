@@ -159,9 +159,6 @@ export default function DashboardCommandLayout({
 
   return (
     <div className="relative z-[1] flex min-h-0 flex-1 flex-col">
-      {/* v20.14.0：Header 下方 · AI 今日核心态势简报 */}
-      <AiDailyBrief />
-
       <main className="min-h-0 w-full max-w-full flex-1 overflow-y-auto overflow-x-hidden p-2 md:p-3 lg:overflow-hidden">
         {/*
           大屏（lg+）：严格 20% / 60% / 20%，单行 1fr 栅格撑满 main 剩余高度。
@@ -193,6 +190,9 @@ export default function DashboardCommandLayout({
       </main>
 
       <BottomTicker onEntityClick={onTickerEntityClick} />
+
+      {/* v20.14.1：AI 今日核心态势简报 · HUD 悬浮自动隐退层 */}
+      <AiDailyBrief />
     </div>
   );
 }

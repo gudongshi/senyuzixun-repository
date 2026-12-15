@@ -789,14 +789,14 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     console.log('✅ 冒烟测试通过：核心聚合布局、项目/任务切换、底部跑马灯、Kiosk 正常');
   });
 
-  test('指挥大屏 → AI 今日核心态势简报展示与手动刷新', async ({ page }) => {
+  test('指挥大屏 → AI 今日核心态势简报 HUD 悬浮、手动刷新与收起/展开', async ({ page }) => {
     await page.context().addCookies([
       { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
     ]);
 
     let briefPostCount = 0;
 
-    // 初始无简报 → 展示容错占位文案
+    // 初始无简报 → 只显示迷你胶囊入口
     await page.route('**/api/dashboard/daily-brief', (route) =>
       route.fulfill({
         status: 200,
@@ -826,7 +826,19 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await page.goto('http://localhost:5173/', { waitUntil: 'domcontentloaded' });
 
     const banner = page.getByTestId('ai-daily-brief');
-    await expect(banner).toBeVisible({ timeout: 20000 });
+    const capsule = page.getByTestId('ai-daily-brief-capsule');
+
+    // 无简报：HUD 不强制展示，右上角出现胶囊入口
+    await expect(capsule).toBeVisible({ timeout: 20000 });
+    await expect(banner).toHaveCount(0);
+
+    // 点击胶囊展开 HUD，展示容错占位文案
+    await capsule.click();
+    await expect(banner).toBeVisible();
+    await expect(page.getByTestId('ai-daily-brief-layer')).toHaveCSS(
+      'position',
+      'fixed'
+    );
     await expect(banner.getByText('AI 今日核心态势简报')).toBeVisible();
     await expect(
       banner.getByText('AI 正在分析集团数据，请稍候或点击重新生成')
@@ -852,8 +864,53 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     });
     expect(briefPostCount).toBe(1);
 
+    // 手动关闭 → 滑出后胶囊重新出现
+    await page.getByTestId('ai-daily-brief-close').click();
+    await expect(banner).toHaveCount(0, { timeout: 5000 });
+    await expect(capsule).toBeVisible();
+
+    // 再次点击胶囊 → 重新悬浮展示
+    await capsule.click();
+    await expect(banner).toBeVisible();
+    await expect(banner.getByText('【整体态势】')).toBeVisible();
+
     await page.screenshot({ path: 'test-results/smoke-daily-brief.png' });
-    console.log('✅ 冒烟测试通过：AI 今日核心态势简报展示、容错与手动刷新');
+    console.log('✅ 冒烟测试通过：AI 简报 HUD 悬浮、刷新、关闭与胶囊展开');
+  });
+
+  test('指挥大屏 → 已有简报内容时自动悬浮展示', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    await page.route('**/api/dashboard/daily-brief', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: {
+            content:
+              '【整体态势】已有简报自动展示。\n【核心风险】无重大风险。\n【CEO 建议】保持节奏。',
+            generatedAt: '2026-12-14T10:00:00.000Z',
+          },
+        }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/', { waitUntil: 'domcontentloaded' });
+
+    const banner = page.getByTestId('ai-daily-brief');
+    await expect(banner).toBeVisible({ timeout: 15000 });
+    await expect(banner.getByText('已有简报自动展示')).toBeVisible();
+    await expect(banner.getByTestId('ai-daily-brief-time')).toContainText(
+      '生成时间'
+    );
+
+    await page.screenshot({
+      path: 'test-results/smoke-daily-brief-autoshow.png',
+    });
+    console.log('✅ 冒烟测试通过：已有简报加载后自动悬浮展示');
   });
 
   test('指挥大屏 → 跑马灯风险预警下钻任务/项目 + 项目总表行点击', async ({ page }) => {
@@ -1536,8 +1593,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     const homeNav = page.getByRole('button', { name: '工作台首页' });
     await expect(homeNav).toHaveCSS('background-color', 'rgb(239, 246, 255)'); // blue-50
 
-    // v20.14.0 版本号
-    await expect(page.getByText('System v20.14.0')).toBeVisible();
+    // v20.14.1 版本号
+    await expect(page.getByText('System v20.14.1')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
