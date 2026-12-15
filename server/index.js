@@ -10,7 +10,6 @@ if (result.error) {
   console.log('✅ .env 加载成功，变量数量:', Object.keys(result.parsed || {}).length);
 }
 console.log('SUPABASE_URL:', process.env.SUPABASE_URL);
-console.log('SUPABASE_ANON_KEY:', process.env.SUPABASE_ANON_KEY);
 
 const express = require('express');
 const http = require('http');
@@ -28,7 +27,10 @@ const cron = require('node-cron');
 // AI 表格配置（钉钉 AI 表格同步）
 // ============================================================
 const AI_TABLE_APP_KEY = 'dingxkgcyynzesxyewt0';
-const AI_TABLE_APP_SECRET = 'ZxGiOrk120alq32nZ2rY2-EGjzb-CGQBccxvmrSR0hEKmHDssrQwe7114rXWgTTf';
+const AI_TABLE_APP_SECRET = process.env.AI_TABLE_APP_SECRET;
+if (!AI_TABLE_APP_SECRET) {
+  console.warn('⚠️ 未配置 AI_TABLE_APP_SECRET 环境变量，钉钉 AI 表格同步功能不可用');
+}
 const AI_TABLE_BASE_ID = 'kDnRL6jAJMDLnZGLtXPEkd39VyMoPYe1';
 const AI_TABLE_SHEET_ID = 'CASi0xM';
 // ⚠️ 这里必须是 unionId，不能是 userId
@@ -36,6 +38,26 @@ const AI_TABLE_OPERATOR_ID = process.env.AI_TABLE_OPERATOR_ID || 'wpiiEHH567gzWI
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+
+// ============================================================
+// v20.15.0：上传大小限制（图片 10MB / PDF 及其他文档 20MB）
+// ============================================================
+const MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024;
+const MAX_DOCUMENT_UPLOAD_BYTES = 20 * 1024 * 1024;
+
+function isImageUpload(file) {
+  const mime = String(file?.mimetype || '').toLowerCase();
+  if (mime.startsWith('image/')) return true;
+  const ext = path.extname(String(file?.originalname || '')).toLowerCase();
+  return ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.heic', '.heif'].includes(ext);
+}
+
+function enforceUploadSizeLimit(req, res, next) {
+  if (req.file && isImageUpload(req.file) && req.file.size > MAX_IMAGE_UPLOAD_BYTES) {
+    return res.status(413).json({ success: false, error: '图片大小不能超过 10MB' });
+  }
+  next();
+}
 
 // ============================================================
 // v20.13.0：WebSocket 实时审批通知（与 Express 共用端口 /ws）
@@ -472,7 +494,10 @@ if (!DINGTALK_APP_KEY || !DINGTALK_APP_SECRET) {
   console.error('❌ 缺少 DINGTALK_APP_KEY 或 DINGTALK_APP_SECRET 环境变量');
   process.exit(1);
 }
-const JWT_SECRET = process.env.JWT_SECRET || 'senyu-dashboard-jwt-secret-2024';
+const JWT_SECRET = process.env.JWT_SECRET;
+if (!JWT_SECRET) {
+  throw new Error('❌ 缺少必填环境变量 JWT_SECRET，请先在 server/.env 中配置');
+}
 
 // ============================================================
 // 权限控制：不再使用硬编码白名单。
@@ -514,6 +539,10 @@ async function getDingTalkAccessToken() {
 // AI 表格专属 Token
 // ============================================================
 async function getAITableToken() {
+  if (!AI_TABLE_APP_SECRET) {
+    console.error('❌ 未配置环境变量 AI_TABLE_APP_SECRET，无法获取钉钉 AI 表格 Token，同步终止');
+    return null;
+  }
   try {
     const res = await axios.post('https://api.dingtalk.com/v1.0/oauth2/accessToken', {
       appKey: AI_TABLE_APP_KEY,
@@ -9207,12 +9236,6 @@ app.put('/api/site/contact', authMiddleware, async (req, res) => {
   }
 });
 
-httpServer.listen(PORT, () => {
-  console.log(`🚀 服务器运行在端口 ${PORT}`);
-  console.log(`🔔 WebSocket 实时通知: ws://localhost:${PORT}/ws`);
-  console.log(`✅ 钉钉 AppKey: ${DINGTALK_APP_KEY.slice(0, 8)}...`);
-});
-
 // ============================================================
 // v12.1 企业知识库管理 API（审批流转 + 自动脱敏扫描）
 // ============================================================
@@ -9260,7 +9283,9 @@ function extractDocxText(buffer) {
 }
 
 /**
- * 从 PDF 缓冲区提取纯文本（使用 pdfjs-dist）
+ * 受限版 PDF 文本提取（最多 5 页 / 6000 字符）
+ * 仅供敏感信息扫描、发票 OCR 等只需要前几页的场景使用。
+ * 企业知识库全文解析请使用 extractPdfTextFull。
  */
 async function extractPdfText(buffer) {
   try {
@@ -9278,6 +9303,53 @@ async function extractPdfText(buffer) {
   } catch (e) {
     console.warn('⚠️ [kb] PDF 文本提取失败:', e.message);
     return '';
+  }
+}
+
+const MAX_FULL_PDF_PAGES = 200;
+const MAX_FULL_PDF_CHARS = 300000;
+
+/**
+ * 全量逐页提取 PDF 文本（企业知识库专用）
+ * 上限：最多 200 页 / 300,000 字符，防止超大 PDF 撑爆内存。
+ * @returns {Promise<{ text: string, totalPages: number }>}
+ */
+async function extractPdfTextFull(buffer) {
+  const data = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+  const doc = await getDocument({ data }).promise;
+  try {
+    const totalPages = doc.numPages;
+    const pageLimit = Math.min(totalPages, MAX_FULL_PDF_PAGES);
+    const textParts = [];
+    let totalChars = 0;
+
+    for (let i = 1; i <= pageLimit; i++) {
+      const page = await doc.getPage(i);
+      const content = await page.getTextContent();
+      const pageText = content.items.map(item => item.str).join(' ');
+      textParts.push(pageText);
+      totalChars += pageText.length;
+      if (totalChars >= MAX_FULL_PDF_CHARS) {
+        console.warn(`⚠️ [PDF全文] 达到字符上限 ${MAX_FULL_PDF_CHARS}，提前停止于第 ${i}/${totalPages} 页`);
+        break;
+      }
+    }
+
+    if (totalPages > pageLimit) {
+      console.warn(`⚠️ [PDF全文] 页数超过上限 ${MAX_FULL_PDF_PAGES}，仅提取前 ${pageLimit}/${totalPages} 页`);
+    }
+
+    const text = textParts.join('\n');
+    return {
+      text: text.length > MAX_FULL_PDF_CHARS ? text.slice(0, MAX_FULL_PDF_CHARS) : text,
+      totalPages,
+    };
+  } finally {
+    try {
+      await doc.destroy();
+    } catch (_) {
+      // 清理失败不影响已提取文本
+    }
   }
 }
 
@@ -9361,7 +9433,7 @@ async function extractTextForScan(file) {
 
 const kbUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 50 * 1024 * 1024 }, // v13.4: 放宽至 50MB，支持大文件
+  limits: { fileSize: MAX_DOCUMENT_UPLOAD_BYTES }, // v20.15.0: 文档 20MB / 图片 10MB
   fileFilter: (req, file, cb) => {
     const allowed = ['.pdf', '.doc', '.docx', '.txt', '.xls', '.xlsx', '.ppt', '.pptx'];
     const ext = path.extname(file.originalname).toLowerCase();
@@ -9393,7 +9465,7 @@ app.get('/api/kb/documents', authMiddleware, async (req, res) => {
 });
 
 // POST /api/kb/documents — 上传文档（v16.5: 支持 FormData + JSON OSS 元数据）
-app.post('/api/kb/documents', authMiddleware, kbUpload.single('file'), async (req, res) => {
+app.post('/api/kb/documents', authMiddleware, kbUpload.single('file'), enforceUploadSizeLimit, async (req, res) => {
   try {
     // v16.5: 检测 OSS 直传模式 — JSON 元数据不含 file 字段
     const isOssMode = !req.file && req.body && req.body.oss_key;
@@ -9861,17 +9933,9 @@ async function extractDocumentText(doc) {
 
   // PDF
   if (fileName.endsWith('.pdf')) {
-    const pdfData = new Uint8Array(fileBuffer);
-    const pdf = await getDocument({ data: pdfData }).promise;
-    const textParts = [];
-    for (let i = 1; i <= pdf.numPages; i++) {
-      const page = await pdf.getPage(i);
-      const content = await page.getTextContent();
-      const pageText = content.items.map(item => item.str).join(' ');
-      textParts.push(pageText);
-    }
-    let fullText = textParts.join('\n');
-    console.log(`📄 [文本提取] PDF: ${pdf.numPages} 页, ${fullText.length} 字符`);
+    const { text: extractedText, totalPages } = await extractPdfTextFull(fileBuffer);
+    let fullText = extractedText;
+    console.log(`📄 [文本提取] PDF: ${totalPages} 页, ${fullText.length} 字符`);
 
     // v17.1.7: 扫描件兜底 — 文本过短说明是图片型 PDF，改用视觉模型 OCR
     if (fullText.trim().length < 20) {
@@ -9881,7 +9945,7 @@ async function extractDocumentText(doc) {
         return fullText;
       }
 
-      const maxPages = Math.min(pdf.numPages, 10);
+      const maxPages = Math.min(totalPages, 10);
       const ocrParts = [];
       for (let i = 1; i <= maxPages; i++) {
         try {
@@ -10243,7 +10307,7 @@ app.get('/api/kb/documents/:id/preview', authMiddleware, async (req, res) => {
 
 const myFilesUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 50 * 1024 * 1024 }, // 50MB
+  limits: { fileSize: MAX_DOCUMENT_UPLOAD_BYTES }, // v20.15.0: 文档 20MB / 图片 10MB
 });
 
 // GET /api/my-files — 获取当前用户的文件列表
@@ -10278,7 +10342,7 @@ app.get('/api/my-files', authMiddleware, async (req, res) => {
 });
 
 // POST /api/my-files — 上传文件（v16.5: 支持 FormData 和 JSON OSS 元数据两种模式）
-app.post('/api/my-files', authMiddleware, myFilesUpload.single('file'), async (req, res) => {
+app.post('/api/my-files', authMiddleware, myFilesUpload.single('file'), enforceUploadSizeLimit, async (req, res) => {
   try {
     // v16.5: 检测 OSS 直传模式 — JSON 元数据不含 file 字段
     const isOssMode = !req.file && req.body && req.body.oss_key;
@@ -11532,17 +11596,6 @@ async function extractInvoiceAmountFromImage(base64Data, mimeType) {
   return parseFloat(numMatch[1]);
 }
 
-/**
- * Node.js 环境下使用 pdfjs-dist 提取 PDF 文本
- */
-async function extractPdfText(buffer) {
-  const loadingTask = getDocument({ data: new Uint8Array(buffer) });
-  const pdf = await loadingTask.promise;
-  const page = await pdf.getPage(1);
-  const textContent = await page.getTextContent();
-  return textContent.items.map(item => item.str).join('');
-}
-
 // v16.11.1: 扫描件 PDF → 渲染为 JPG（@napi-rs/canvas + pdfjs-dist）
 let canvasModule = null;
 try {
@@ -11593,7 +11646,7 @@ async function renderPdfPageToJpg(buffer, pageNum = 1) {
 
 const invoiceUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 50 * 1024 * 1024 }, // v16.8.3: 放宽至 50MB 支持大 PDF
+  limits: { fileSize: MAX_DOCUMENT_UPLOAD_BYTES }, // v20.15.0: 图片 10MB / PDF 20MB
   fileFilter: (req, file, cb) => {
     const allowedExts = ['.jpg', '.jpeg', '.png', '.pdf'];
     const allowedMimes = ['image/jpeg', 'image/png', 'application/pdf'];
@@ -11605,7 +11658,7 @@ const invoiceUpload = multer({
 });
 
 // POST /api/print/ocr-invoice — AI 发票金额识别（v11.0 后端解析）
-app.post('/api/print/ocr-invoice', authMiddleware, invoiceUpload.single('file'), async (req, res) => {
+app.post('/api/print/ocr-invoice', authMiddleware, invoiceUpload.single('file'), enforceUploadSizeLimit, async (req, res) => {
   try {
     if (!req.file) {
       return res.status(400).json({ success: false, error: '请上传发票照片或 PDF 文件' });
@@ -11797,7 +11850,7 @@ app.post('/api/ocr/extract', authMiddleware, (req, res, next) => {
     try {
       invoiceUpload.single('file')(req, res, (err) => {
         if (err) {
-          if (err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ success: false, error: '文件过大，最大支持 50MB' });
+          if (err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ success: false, error: '文件过大：图片最大 10MB，PDF 最大 20MB' });
           return res.status(400).json({ success: false, error: err.message });
         }
         next();
@@ -11808,7 +11861,7 @@ app.post('/api/ocr/extract', authMiddleware, (req, res, next) => {
   } else {
     next();
   }
-}, async (req, res) => {
+}, enforceUploadSizeLimit, async (req, res) => {
   try {
     const prompt = req.body?.prompt || req.body?.prompt_;
     if (!prompt) return res.status(400).json({ success: false, error: '请提供识别指令 (prompt)' });
@@ -11869,7 +11922,7 @@ const INVOICE_PROMPT = `你是一个专业的财务发票识别助手。请提�
 3. 金额保留两位小数
 4. 如无发票信息，输出"未检测到有效发票"`;
 
-app.post('/api/finance/invoice-ocr', authMiddleware, invoiceUpload.single('file'), async (req, res) => {
+app.post('/api/finance/invoice-ocr', authMiddleware, invoiceUpload.single('file'), enforceUploadSizeLimit, async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ success: false, error: '请上传发票文件' });
     console.log(`🧾 [Invoice-OCR] 委托通用核心: ${req.file.originalname} (${(req.file.size / 1024).toFixed(1)}KB)`);
@@ -13510,9 +13563,24 @@ app.use((err, req, res, next) => {
   console.error('❌ [全局错误] Content-Type:', req.headers['content-type']);
   console.error('❌ [全局错误] 堆栈:', err.stack);
   if (res.headersSent) return next(err);
+  if (err.code === 'LIMIT_FILE_SIZE') {
+    return res.status(413).json({
+      success: false,
+      error: '文件过大：图片最大 10MB，PDF/文档最大 20MB',
+    });
+  }
   res.status(err.status || err.statusCode || 500).json({
     success: false,
     error: err.message || '服务器内部错误',
     detail: { code: err.code, type: err.name },
   });
+});
+
+// ============================================================
+// v20.15.0：所有路由与错误处理注册完成后再启动监听
+// ============================================================
+httpServer.listen(PORT, () => {
+  console.log(`🚀 服务器运行在端口 ${PORT}`);
+  console.log(`🔔 WebSocket 实时通知: ws://localhost:${PORT}/ws`);
+  console.log(`✅ 钉钉 AppKey: ${DINGTALK_APP_KEY.slice(0, 8)}...`);
 });
