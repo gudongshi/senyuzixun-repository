@@ -25,9 +25,9 @@ function formatGeneratedAt(value?: string | null) {
 }
 
 /**
- * v20.14.3：大屏 HUD 悬浮层 · AI 今日核心态势简报
+ * v20.14.4：大屏 HUD 悬浮层 · AI 今日核心态势简报
  * - 固定悬浮在顶部，横跨屏幕，左右各留 1rem 边距，毛玻璃 + 发光边框
- * - 宽屏下采用「图标标题 / 正文 / 时间与操作」横向三段布局
+ * - 宽屏下采用「图标标题 / 正文 / 时间与操作」横向三段布局，正文最多 3 行
  * - 滑入/滑出动画
  * - 15 秒自动收起，鼠标悬停暂停，离开重新计时
  * - 手动关闭后保留右上角「🤖 AI 简报」胶囊入口
@@ -227,10 +227,10 @@ export default function AiDailyBrief() {
                 </p>
               </div>
 
-              {/* 中间：简报正文，宽屏单行展示，避免被挤压 */}
+              {/* 中间：简报正文，宽屏最多 3 行，超长悬停查看全文 */}
               <p
                 title={content || undefined}
-                className={`min-w-0 text-xs leading-relaxed md:flex-1 md:truncate md:text-sm ${
+                className={`min-w-0 text-xs leading-relaxed md:flex-1 md:text-sm md:line-clamp-3 ${
                   content ? 'text-slate-100' : 'text-slate-400'
                 }`}
               >
