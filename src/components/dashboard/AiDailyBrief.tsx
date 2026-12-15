@@ -25,8 +25,9 @@ function formatGeneratedAt(value?: string | null) {
 }
 
 /**
- * v20.14.1：大屏 HUD 悬浮层 · AI 今日核心态势简报
- * - 固定悬浮在顶部中间偏下，毛玻璃 + 发光边框
+ * v20.14.3：大屏 HUD 悬浮层 · AI 今日核心态势简报
+ * - 固定悬浮在顶部，横跨屏幕，左右各留 1rem 边距，毛玻璃 + 发光边框
+ * - 宽屏下采用「图标标题 / 正文 / 时间与操作」横向三段布局
  * - 滑入/滑出动画
  * - 15 秒自动收起，鼠标悬停暂停，离开重新计时
  * - 手动关闭后保留右上角「🤖 AI 简报」胶囊入口
@@ -201,13 +202,13 @@ export default function AiDailyBrief() {
       {isRendered && (
         <div
           data-testid="ai-daily-brief-layer"
-          className="pointer-events-none fixed left-1/2 top-20 z-50 w-[min(92vw,56rem)] max-w-4xl -translate-x-1/2"
+          className="pointer-events-none fixed left-4 right-4 top-20 z-50"
         >
           <div
             data-testid="ai-daily-brief"
             onMouseEnter={pauseAutoHideTimer}
             onMouseLeave={resumeAutoHideTimer}
-            className={`pointer-events-auto relative overflow-hidden rounded-2xl border border-cyan-400/40 bg-slate-950/80 px-4 py-3.5 shadow-[0_0_35px_rgba(34,211,238,0.28)] backdrop-blur-xl ${
+            className={`pointer-events-auto relative overflow-hidden rounded-2xl border border-cyan-400/40 bg-slate-950/70 px-4 py-3 shadow-[0_0_35px_rgba(34,211,238,0.28)] backdrop-blur-xl ${
               isLeaving ? 'animate-ai-brief-out' : 'animate-ai-brief-in'
             }`}
           >
@@ -215,40 +216,32 @@ export default function AiDailyBrief() {
             <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top_left,rgba(34,211,238,0.20),transparent_58%)]" />
             <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-cyan-400/70 to-transparent" />
 
-            {/* 右上角关闭 */}
-            <button
-              type="button"
-              data-testid="ai-daily-brief-close"
-              onClick={() => hideBrief()}
-              aria-label="关闭 AI 简报"
-              title="关闭"
-              className="absolute right-2 top-2 z-10 rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-white/10 hover:text-white"
-            >
-              <X className="size-4" />
-            </button>
-
-            <div className="relative flex items-start gap-3 pr-6">
-              <span className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-xl border border-cyan-400/30 bg-cyan-500/10 text-xl shadow-[0_0_16px_rgba(34,211,238,0.38)]">
-                🤖
-              </span>
-
-              <div className="min-w-0 flex-1">
-                <p className="text-[11px] font-semibold tracking-wide text-cyan-300">
+            <div className="relative flex flex-col gap-3 md:flex-row md:items-center md:gap-4">
+              {/* 左侧：图标 + 标题 */}
+              <div className="flex shrink-0 items-center gap-2">
+                <span className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-cyan-400/30 bg-cyan-500/10 text-xl shadow-[0_0_16px_rgba(34,211,238,0.38)]">
+                  🤖
+                </span>
+                <p className="whitespace-nowrap text-[11px] font-semibold tracking-wide text-cyan-300">
                   AI 今日核心态势简报
-                </p>
-                <p
-                  className={`mt-1 whitespace-pre-wrap text-xs leading-relaxed md:text-sm ${
-                    content ? 'text-slate-100' : 'text-slate-400'
-                  }`}
-                >
-                  {loading
-                    ? '正在加载今日简报...'
-                    : content ||
-                      'AI 正在分析集团数据，请稍候或点击重新生成'}
                 </p>
               </div>
 
-              <div className="flex shrink-0 flex-col items-end gap-1.5 pl-2">
+              {/* 中间：简报正文，宽屏单行展示，避免被挤压 */}
+              <p
+                title={content || undefined}
+                className={`min-w-0 text-xs leading-relaxed md:flex-1 md:truncate md:text-sm ${
+                  content ? 'text-slate-100' : 'text-slate-400'
+                }`}
+              >
+                {loading
+                  ? '正在加载今日简报...'
+                  : content ||
+                    'AI 正在分析集团数据，请稍候或点击重新生成'}
+              </p>
+
+              {/* 右侧：生成时间 + 重新生成 + 关闭 */}
+              <div className="flex shrink-0 items-center gap-2 md:justify-end">
                 {generatedAtText && (
                   <span
                     data-testid="ai-daily-brief-time"
@@ -267,6 +260,16 @@ export default function AiDailyBrief() {
                 >
                   {generating && <Loader2 className="size-3 animate-spin" />}
                   {generating ? '生成中...' : '✨ 重新生成'}
+                </button>
+                <button
+                  type="button"
+                  data-testid="ai-daily-brief-close"
+                  onClick={() => hideBrief()}
+                  aria-label="关闭 AI 简报"
+                  title="关闭"
+                  className="shrink-0 rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-white/10 hover:text-white"
+                >
+                  <X className="size-4" />
                 </button>
               </div>
             </div>
