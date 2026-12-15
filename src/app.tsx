@@ -7,6 +7,7 @@ import FinancialDataManager from './pages/FinancialDataManager';
 import KnowledgeBase from './pages/KnowledgeBase';
 import MyFiles from './pages/MyFiles';
 import OAApproval from './pages/OAApproval';
+import OAFlowDesigner from './pages/OAFlowDesigner';
 import { AuthGate, useAuthUser } from './components/AuthGate';
 import GlobalAiAssistant from './components/ai/GlobalAiAssistant';
 import { AppNavigationProvider } from './contexts/AppNavigationContext';
@@ -140,6 +141,7 @@ function AppRoutes() {
       <Route path="/knowledge-base" element={<KnowledgeBase />} />
       <Route path="/my-files" element={<MyFiles />} />
       <Route path="/oa-approval" element={<OAApproval />} />
+      <Route path="/oa-flow-designer" element={<OAFlowDesigner />} />
     </Routes>
   );
 }

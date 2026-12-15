@@ -67,6 +67,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByRole('button', { name: '待我审批' })).toBeVisible({ timeout: 5000 });
     await expect(page.getByRole('button', { name: '抄送我的' })).toBeVisible({ timeout: 5000 });
     await expect(page.getByRole('button', { name: '发起审批' })).toBeVisible({ timeout: 5000 });
+    await expect(page.getByRole('button', { name: '⚙️ 审批流设计' }).first()).toBeVisible({ timeout: 5000 });
 
     // ── 截图保存 ──
     await page.screenshot({
@@ -75,6 +76,27 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     });
 
     console.log('✅ 冒烟测试通过：OA 审批页面渲染正常');
+  });
+
+  test('侧边栏导航 → 审批流设计页面渲染正常', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+
+    await page.click('text=⚙️ 审批流设计');
+    await page.waitForTimeout(800);
+
+    await expect(page.getByRole('heading', { name: '⚙️ 审批流设计' })).toBeVisible({ timeout: 10000 });
+    await expect(page.getByRole('button', { name: '新建审批流' })).toBeVisible({ timeout: 5000 });
+
+    await page.screenshot({
+      path: 'test-results/smoke-oa-flow-designer.png',
+      fullPage: true,
+    });
+
+    console.log('✅ 冒烟测试通过：审批流设计页面渲染正常');
   });
 
   test('侧边栏导航 → 知识库智能问答渲染正常', async ({ page }) => {
@@ -1595,8 +1617,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     const homeNav = page.getByRole('button', { name: '工作台首页' });
     await expect(homeNav).toHaveCSS('background-color', 'rgb(239, 246, 255)'); // blue-50
 
-    // v20.16.0 版本号
-    await expect(page.getByText('System v20.16.0')).toBeVisible();
+    // v20.17.0 版本号
+    await expect(page.getByText('System v20.17.0')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();

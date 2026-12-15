@@ -18,6 +18,7 @@ import PrintAllocation from '../components/print/PrintAllocation';
 import KnowledgeBase from './KnowledgeBase';
 import MyFiles from './MyFiles';
 import OAApproval from './OAApproval';
+import OAFlowDesigner from './OAFlowDesigner';
 import ReportApproval from './ReportApproval';
 import MyReports from './MyReports';
 import ApprovalBadge from '../components/weekly-report/ApprovalBadge';
@@ -4700,6 +4701,13 @@ export default function ProjectManager() {
         {activePage === 'oaApproval' && (
           <div className="flex-1 flex flex-col min-h-screen">
             <OAApproval />
+          </div>
+        )}
+
+        {/* ── 审批流设计 v20.17.0 ── */}
+        {activePage === 'oaFlowDesigner' && (
+          <div className="flex-1 flex flex-col min-h-screen">
+            <OAFlowDesigner />
           </div>
         )}
 

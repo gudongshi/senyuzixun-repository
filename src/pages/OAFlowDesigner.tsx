@@ -1,0 +1,1225 @@
+import { useCallback, useEffect, useState } from 'react';
+import { toast } from 'sonner';
+import {
+  Plus, Edit, Trash2, ArrowUp, ArrowDown, Loader2, X, Search,
+  Settings, Save, ChevronLeft, ChevronRight, FileText, ListChecks,
+  UserCheck, Bell, Sparkles,
+} from 'lucide-react';
+import { useAuthUser } from '../components/AuthGate';
+import { useAppNavigation } from '../contexts/AppNavigationContext';
+
+// ============================================================
+// 类型
+// ============================================================
+type FieldType = 'text' | 'textarea' | 'number' | 'date' | 'select' | 'attachment';
+
+interface FormFieldDef {
+  key: string;
+  type: FieldType;
+  title: string;
+  required: boolean;
+  placeholder?: string;
+  options?: string[];
+  default?: any;
+}
+
+interface FlowStepDef {
+  key?: string;
+  kind: 'approval' | 'cc';
+  name: string;
+  approver: { type?: string; id: string };
+  approver_name?: string;
+}
+
+interface FlowDef {
+  id: number;
+  name: string;
+  description?: string;
+  business_type: string;
+  is_active: boolean;
+  form_schema: FormFieldDef[];
+  steps: FlowStepDef[];
+  conditions: any[];
+  created_at?: string;
+  updated_at?: string;
+  steps_count?: number;
+  approval_steps_count?: number;
+  cc_steps_count?: number;
+  form_schema_count?: number;
+  steps_summary?: Array<{ index: number; kind: string; name: string; approver_id: string }>;
+}
+
+interface ApproverUser {
+  id: number;
+  name: string;
+  department?: string;
+  position?: string;
+}
+
+interface FieldModalState {
+  index: number | null;
+  type: FieldType;
+  title: string;
+  key: string;
+  keyTouched: boolean;
+  required: boolean;
+  placeholder: string;
+  optionsText: string;
+}
+
+interface StepModalState {
+  index: number | null;
+  kind: 'approval' | 'cc';
+  name: string;
+  approverId: string;
+  approverName: string;
+  keyword: string;
+  results: ApproverUser[];
+  searching: boolean;
+}
+
+const FIELD_TYPES: Array<{ value: FieldType; label: string; icon: string }> = [
+  { value: 'text', label: '单行文本', icon: 'Ab' },
+  { value: 'textarea', label: '多行文本', icon: '¶' },
+  { value: 'number', label: '数字', icon: '#' },
+  { value: 'date', label: '日期', icon: '📅' },
+  { value: 'select', label: '单选', icon: '◉' },
+  { value: 'attachment', label: '附件', icon: '📎' },
+];
+
+const FIELD_TYPE_LABEL: Record<string, string> = {
+  text: '单行文本',
+  textarea: '多行文本',
+  number: '数字',
+  date: '日期',
+  select: '单选',
+  attachment: '附件',
+};
+
+const BUSINESS_TYPE_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: 'reimbursement', label: '报销' },
+  { value: 'contract', label: '合同' },
+  { value: 'seal', label: '用印' },
+  { value: 'leave', label: '请假' },
+  { value: 'other', label: '其他' },
+];
+
+const BUSINESS_TYPE_LABEL: Record<string, string> = Object.fromEntries(
+  BUSINESS_TYPE_OPTIONS.map((item) => [item.value, item.label]),
+);
+
+const FIELD_KEY_REGEX = /^[a-z][a-z0-9_]{0,39}$/;
+const BUSINESS_TYPE_REGEX = /^(reimbursement|contract|seal|leave|other|custom_[A-Za-z0-9]+)$/;
+
+const inputClass = 'w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-slate-700 text-sm focus:outline-none focus:border-emerald-400 focus:ring-1 focus:ring-emerald-400/20 transition-colors';
+
+function formatTime(value?: string | null): string {
+  if (!value) return '-';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return date.toLocaleString('zh-CN');
+}
+
+function businessTypeLabel(type: string): string {
+  if (BUSINESS_TYPE_LABEL[type]) return BUSINESS_TYPE_LABEL[type];
+  if (type.startsWith('custom_')) return `自定义 (${type})`;
+  return type;
+}
+
+function suggestKey(title: string, existing: string[], ignoreIndex: number | null): string {
+  const used = new Set(existing.filter((_, index) => index !== ignoreIndex));
+  let base = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  if (!base) base = 'field';
+  if (!/^[a-z]/.test(base)) base = `f_${base}`;
+  base = base.slice(0, 32);
+  let candidate = base;
+  let suffix = 2;
+  while (used.has(candidate)) {
+    candidate = `${base.slice(0, 36)}_${suffix}`;
+    suffix += 1;
+  }
+  return candidate;
+}
+
+function normApproverId(step: FlowStepDef): string {
+  const raw = step?.approver && typeof step.approver === 'object'
+    ? (step.approver as any).id
+    : (step as any)?.approver_id ?? (step as any)?.approver;
+  return raw === undefined || raw === null ? '' : String(raw);
+}
+
+export default function OAFlowDesigner() {
+  const user = useAuthUser();
+  const { navigateTo } = useAppNavigation();
+  const isAdmin = user?.role === 'super_admin';
+
+  // 视图模式
+  const [mode, setMode] = useState<'list' | 'editor'>('list');
+  const [editingId, setEditingId] = useState<number | null>(null);
+
+  // 列表
+  const [flows, setFlows] = useState<FlowDef[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  const [limit] = useState(20);
+  const [pagination, setPagination] = useState({ page: 1, limit: 20, total: 0, totalPages: 1 });
+  const [lastCreated, setLastCreated] = useState<{ id: number; name: string } | null>(null);
+
+  // 编辑器
+  const [editorTab, setEditorTab] = useState<1 | 2 | 3 | 4>(1);
+  const [saving, setSaving] = useState(false);
+  const [refName, setRefName] = useState('');
+  const [refDescription, setRefDescription] = useState('');
+  const [businessChoice, setBusinessChoice] = useState('reimbursement');
+  const [customBusinessType, setCustomBusinessType] = useState('');
+  const [refIsActive, setRefIsActive] = useState(true);
+  const [formFields, setFormFields] = useState<FormFieldDef[]>([]);
+  const [flowSteps, setFlowSteps] = useState<FlowStepDef[]>([]);
+
+  // 字段弹窗
+  const [fieldModal, setFieldModal] = useState<FieldModalState | null>(null);
+  // 步骤弹窗
+  const [stepModal, setStepModal] = useState<StepModalState | null>(null);
+
+  const loadFlows = useCallback(async () => {
+    setLoading(true);
+    try {
+      const resp = await fetch(`/api/oa/approval-flow-defs?page=${page}&limit=${limit}`);
+      const json = await resp.json();
+      if (resp.ok && json.success) {
+        setFlows(json.data || []);
+        setPagination(json.pagination || { page, limit, total: (json.data || []).length, totalPages: 1 });
+      } else {
+        toast.error(json.error || '加载审批流模板失败');
+        setFlows([]);
+      }
+    } catch (err: any) {
+      toast.error('网络错误: ' + (err.message || '无法连接服务器'));
+    } finally {
+      setLoading(false);
+    }
+  }, [page, limit]);
+
+  useEffect(() => {
+    if (mode === 'list') void loadFlows();
+  }, [mode, loadFlows]);
+
+  const resetEditor = () => {
+    setEditingId(null);
+    setEditorTab(1);
+    setRefName('');
+    setRefDescription('');
+    setBusinessChoice('reimbursement');
+    setCustomBusinessType('');
+    setRefIsActive(true);
+    setFormFields([]);
+    setFlowSteps([]);
+    setFieldModal(null);
+    setStepModal(null);
+  };
+
+  const openCreate = () => {
+    if (!isAdmin) {
+      toast.error('仅超级管理员可新建审批流模板');
+      return;
+    }
+    resetEditor();
+    setMode('editor');
+  };
+
+  const openEdit = async (flowId: number) => {
+    try {
+      const resp = await fetch(`/api/oa/approval-flow-defs/${flowId}`);
+      const json = await resp.json();
+      if (!resp.ok || !json.success) {
+        toast.error(json.error || '加载模板详情失败');
+        return;
+      }
+      const detail: FlowDef = json.data;
+      setEditingId(detail.id);
+      setRefName(detail.name || '');
+      setRefDescription(detail.description || '');
+      if (detail.business_type.startsWith('custom_')) {
+        setBusinessChoice('custom');
+        setCustomBusinessType(detail.business_type);
+      } else {
+        setBusinessChoice(detail.business_type || 'other');
+        setCustomBusinessType('');
+      }
+      setRefIsActive(detail.is_active !== false);
+      setFormFields(Array.isArray(detail.form_schema) ? detail.form_schema : []);
+      setFlowSteps(
+        (Array.isArray(detail.steps) ? detail.steps : []).map((step) => ({
+          key: step.key,
+          kind: step.kind === 'cc' ? 'cc' : 'approval',
+          name: step.name || '',
+          approver: { type: 'user', id: normApproverId(step) },
+          approver_name: (step as any).approver_name || '',
+        })),
+      );
+      setEditorTab(1);
+      setMode('editor');
+    } catch (err: any) {
+      toast.error('加载模板详情异常: ' + (err.message || '未知错误'));
+    }
+  };
+
+  const handleToggleFlow = async (flow: FlowDef) => {
+    if (!isAdmin) return;
+    try {
+      const resp = await fetch(`/api/oa/approval-flow-defs/${flow.id}/toggle`, { method: 'POST' });
+      const json = await resp.json();
+      if (resp.ok && json.success) {
+        toast.success(json.message || (flow.is_active ? '已停用' : '已启用'));
+        void loadFlows();
+      } else {
+        toast.error(json.error || '切换状态失败');
+      }
+    } catch (err: any) {
+      toast.error('切换状态异常: ' + (err.message || '未知错误'));
+    }
+  };
+
+  const handleDeleteFlow = async (flow: FlowDef) => {
+    if (!isAdmin) return;
+    if (!window.confirm(`确定删除「${flow.name}」吗？删除为软删除（停用），历史审批记录保留。`)) return;
+    try {
+      const resp = await fetch(`/api/oa/approval-flow-defs/${flow.id}`, { method: 'DELETE' });
+      const json = await resp.json();
+      if (resp.ok && json.success) {
+        toast.success(json.message || '已删除');
+        void loadFlows();
+      } else {
+        toast.error(json.error || '删除失败');
+      }
+    } catch (err: any) {
+      toast.error('删除异常: ' + (err.message || '未知错误'));
+    }
+  };
+
+  const launchWithFlow = (flowId: number) => {
+    sessionStorage.setItem('oa_launch_flow_id', String(flowId));
+    navigateTo('oaApproval');
+  };
+
+  // ════════════════════════════════════════════════════════
+  // 表单字段弹窗
+  // ════════════════════════════════════════════════════════
+  const openAddField = () => {
+    setFieldModal({
+      index: null,
+      type: 'text',
+      title: '',
+      key: suggestKey('field', formFields.map((f) => f.key), null),
+      keyTouched: false,
+      required: false,
+      placeholder: '',
+      optionsText: '',
+    });
+  };
+
+  const openEditField = (index: number) => {
+    const field = formFields[index];
+    setFieldModal({
+      index,
+      type: field.type,
+      title: field.title,
+      key: field.key,
+      keyTouched: true,
+      required: Boolean(field.required),
+      placeholder: field.placeholder || '',
+      optionsText: Array.isArray(field.options) ? field.options.join('\n') : '',
+    });
+  };
+
+  const updateFieldTitle = (title: string) => {
+    setFieldModal((prev) => {
+      if (!prev) return prev;
+      const nextKey = prev.keyTouched
+        ? prev.key
+        : suggestKey(title, formFields.map((f) => f.key), prev.index);
+      return { ...prev, title, key: nextKey };
+    });
+  };
+
+  const saveFieldModal = () => {
+    if (!fieldModal) return;
+    const title = fieldModal.title.trim();
+    const key = fieldModal.key.trim();
+    if (!title) {
+      toast.error('请填写字段标题');
+      return;
+    }
+    if (!FIELD_KEY_REGEX.test(key)) {
+      toast.error('字段 key 需以小写字母开头，仅含小写字母/数字/下划线，最长 40 位');
+      return;
+    }
+    const duplicate = formFields.some((field, index) => field.key === key && index !== fieldModal.index);
+    if (duplicate) {
+      toast.error(`字段 key「${key}」已存在`);
+      return;
+    }
+    const options = fieldModal.optionsText
+      .split(/[\n,，]/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+    if (fieldModal.type === 'select' && options.length === 0) {
+      toast.error('单选字段必须至少配置一个选项');
+      return;
+    }
+    const nextField: FormFieldDef = {
+      key,
+      type: fieldModal.type,
+      title,
+      required: fieldModal.required,
+    };
+    if (fieldModal.placeholder.trim()) nextField.placeholder = fieldModal.placeholder.trim();
+    if (fieldModal.type === 'select') nextField.options = options;
+
+    setFormFields((prev) => {
+      if (fieldModal.index === null) return [...prev, nextField];
+      return prev.map((field, index) => (index === fieldModal.index ? nextField : field));
+    });
+    setFieldModal(null);
+  };
+
+  const moveField = (index: number, direction: -1 | 1) => {
+    const target = index + direction;
+    if (target < 0 || target >= formFields.length) return;
+    setFormFields((prev) => {
+      const copy = [...prev];
+      [copy[index], copy[target]] = [copy[target], copy[index]];
+      return copy;
+    });
+  };
+
+  const removeField = (index: number) => {
+    setFormFields((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  // ════════════════════════════════════════════════════════
+  // 流程步骤弹窗
+  // ════════════════════════════════════════════════════════
+  const fetchApprovers = async (keyword: string) => {
+    try {
+      const resp = await fetch(`/api/oa/approvers?keyword=${encodeURIComponent(keyword)}`);
+      const json = await resp.json();
+      if (resp.ok && json.success) return (json.data || []) as ApproverUser[];
+    } catch {
+      // ignore
+    }
+    return [];
+  };
+
+  const openAddStep = async (kind: 'approval' | 'cc') => {
+    const results = await fetchApprovers('');
+    setStepModal({
+      index: null,
+      kind,
+      name: '',
+      approverId: '',
+      approverName: '',
+      keyword: '',
+      results,
+      searching: false,
+    });
+  };
+
+  const openEditStep = async (index: number) => {
+    const step = flowSteps[index];
+    const id = normApproverId(step);
+    const results = await fetchApprovers('');
+    setStepModal({
+      index,
+      kind: step.kind,
+      name: step.name || '',
+      approverId: id,
+      approverName: step.approver_name || '',
+      keyword: '',
+      results,
+      searching: false,
+    });
+  };
+
+  const searchStepApprovers = async (keyword: string) => {
+    setStepModal((prev) => (prev ? { ...prev, keyword, searching: true } : prev));
+    const results = await fetchApprovers(keyword);
+    setStepModal((prev) => (prev ? { ...prev, keyword, results, searching: false } : prev));
+  };
+
+  const saveStepModal = () => {
+    if (!stepModal) return;
+    if (!stepModal.approverId) {
+      toast.error('请选择审批人');
+      return;
+    }
+    const name = stepModal.name.trim() || (stepModal.kind === 'approval' ? '审批步骤' : '抄送步骤');
+    const existingKey = stepModal.index !== null ? flowSteps[stepModal.index]?.key : undefined;
+    const nextStep: FlowStepDef = {
+      key: existingKey || `step_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      kind: stepModal.kind,
+      name,
+      approver: { type: 'user', id: stepModal.approverId },
+      approver_name: stepModal.approverName,
+    };
+    setFlowSteps((prev) => {
+      if (stepModal.index === null) return [...prev, nextStep];
+      return prev.map((step, index) => (index === stepModal.index ? nextStep : step));
+    });
+    setStepModal(null);
+  };
+
+  const moveStep = (index: number, direction: -1 | 1) => {
+    const target = index + direction;
+    if (target < 0 || target >= flowSteps.length) return;
+    setFlowSteps((prev) => {
+      const copy = [...prev];
+      [copy[index], copy[target]] = [copy[target], copy[index]];
+      return copy;
+    });
+  };
+
+  const removeStep = (index: number) => {
+    setFlowSteps((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  // ════════════════════════════════════════════════════════
+  // 保存模板
+  // ════════════════════════════════════════════════════════
+  const handleSaveFlow = async () => {
+    if (!isAdmin) {
+      toast.error('仅超级管理员可保存审批流模板');
+      return;
+    }
+    const name = refName.trim();
+    if (!name) { toast.error('请填写模板名称'); return; }
+    if (name.length > 100) { toast.error('模板名称不能超过 100 个字符'); return; }
+
+    const businessType = businessChoice === 'custom'
+      ? customBusinessType.trim()
+      : businessChoice;
+    if (!BUSINESS_TYPE_REGEX.test(businessType)) {
+      toast.error('业务类型只能为报销/合同/用印/请假/其他，或自定义 custom_<英数>');
+      return;
+    }
+
+    const keys = new Set<string>();
+    for (const field of formFields) {
+      if (!FIELD_KEY_REGEX.test(field.key)) {
+        toast.error(`字段「${field.title}」的 key 不合法`);
+        return;
+      }
+      if (keys.has(field.key)) {
+        toast.error(`字段 key「${field.key}」重复`);
+        return;
+      }
+      keys.add(field.key);
+      if (field.type === 'select' && (!Array.isArray(field.options) || field.options.length === 0)) {
+        toast.error(`单选字段「${field.title}」必须配置选项`);
+        return;
+      }
+    }
+
+    if (!flowSteps.some((step) => step.kind === 'approval')) {
+      toast.error('审批流程至少需要 1 个审批步骤');
+      return;
+    }
+    if (flowSteps.some((step) => !normApproverId(step))) {
+      toast.error('每个流程步骤都必须选择审批人');
+      return;
+    }
+
+    const payload = {
+      name,
+      description: refDescription.trim(),
+      business_type: businessType,
+      is_active: refIsActive,
+      form_schema: formFields,
+      steps: flowSteps.map((step) => ({
+        key: step.key,
+        kind: step.kind,
+        name: step.name,
+        approver: { type: 'user', id: normApproverId(step) },
+      })),
+      conditions: [],
+    };
+
+    setSaving(true);
+    try {
+      const url = editingId
+        ? `/api/oa/approval-flow-defs/${editingId}`
+        : '/api/oa/approval-flow-defs';
+      const resp = await fetch(url, {
+        method: editingId ? 'PUT' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const json = await resp.json();
+      if (!resp.ok || !json.success) {
+        toast.error(json.error || '保存失败');
+        return;
+      }
+      toast.success(editingId ? '模板已更新' : '模板已创建');
+      if (!editingId && json.data?.id) {
+        setLastCreated({ id: json.data.id, name: json.data.name || name });
+      }
+      setMode('list');
+      setEditingId(null);
+      setPage(1);
+    } catch (err: any) {
+      toast.error('保存异常: ' + (err.message || '未知错误'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // ============================================================
+  // 渲染：列表页
+  // ============================================================
+  if (mode === 'list') {
+    const totalPages = pagination.totalPages || 1;
+    return (
+      <div className="min-h-screen bg-slate-50 text-slate-800">
+        <div className="px-4 md:px-6 py-4 md:py-5 border-b border-slate-200 bg-white">
+          <div className="flex items-center gap-3">
+            <div className="size-9 rounded-xl bg-slate-100 flex items-center justify-center">
+              <Settings size={20} className="text-slate-600" />
+            </div>
+            <div>
+              <h1 className="text-lg font-bold text-slate-900">⚙️ 审批流设计</h1>
+              <p className="text-xs text-slate-500 mt-0.5">自助配置审批模板、表单字段与审批步骤</p>
+            </div>
+            <div className="ml-auto flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => navigateTo('oaApproval')}
+                className="px-3 py-2 rounded-lg text-xs text-slate-600 border border-slate-200 bg-white hover:bg-slate-50"
+              >
+                返回 OA 审批
+              </button>
+              {isAdmin && (
+                <button
+                  type="button"
+                  data-testid="oa-flow-new"
+                  onClick={openCreate}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-500 transition-all flex items-center gap-2 shadow-sm shadow-emerald-200"
+                >
+                  <Plus size={16} />
+                  新建审批流
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="px-4 md:px-6 py-5 max-w-[1200px]">
+          {!isAdmin && (
+            <div className="mb-4 text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-4 py-3">
+              当前为只读视图：仅超级管理员可新建、编辑、启用/停用或删除审批流模板。
+            </div>
+          )}
+
+          {lastCreated && (
+            <div
+              data-testid="oa-flow-created-banner"
+              className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800"
+            >
+              <span>模板「{lastCreated.name}」已创建，可以立即用它发起审批。</span>
+              <button
+                type="button"
+                onClick={() => launchWithFlow(lastCreated.id)}
+                className="shrink-0 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-medium hover:bg-emerald-500 flex items-center gap-1.5"
+              >
+                <Sparkles size={13} />
+                用此模板发起审批
+              </button>
+            </div>
+          )}
+
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            {loading ? (
+              <div className="flex items-center justify-center py-20">
+                <Loader2 size={30} className="animate-spin text-slate-300" />
+              </div>
+            ) : flows.length === 0 ? (
+              <div className="flex flex-col items-center justify-center py-20 text-slate-400 gap-3">
+                <FileText size={44} className="text-slate-200" />
+                <p className="text-sm">暂无审批流模板</p>
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {flows.map((flow) => (
+                  <div key={flow.id} data-testid={`oa-flow-row-${flow.id}`} className="p-4 md:p-5 flex items-start justify-between gap-4">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="text-sm font-semibold text-slate-800">{flow.name}</h3>
+                        <span className="px-2 py-0.5 rounded-full text-[11px] bg-slate-100 text-slate-600 border border-slate-200">
+                          {businessTypeLabel(flow.business_type)}
+                        </span>
+                        {flow.is_active ? (
+                          <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-green-50 text-green-700 border border-green-200">启用</span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-500 border border-slate-200">停用</span>
+                        )}
+                      </div>
+                      {flow.description && (
+                        <p className="text-xs text-slate-500 mt-1.5">{flow.description}</p>
+                      )}
+                      <div className="flex items-center gap-4 text-xs text-slate-400 mt-2 flex-wrap">
+                        <span>审批步骤 {flow.steps_count ?? 0} 个（审批 {flow.approval_steps_count ?? 0} / 抄送 {flow.cc_steps_count ?? 0}）</span>
+                        <span>表单字段 {flow.form_schema_count ?? (flow.form_schema?.length || 0)} 个</span>
+                        <span>更新于 {formatTime(flow.updated_at)}</span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+                      {flow.is_active && (
+                        <button
+                          type="button"
+                          onClick={() => launchWithFlow(flow.id)}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 text-xs font-medium border border-emerald-200 hover:bg-emerald-100"
+                        >
+                          发起审批
+                        </button>
+                      )}
+                      {isAdmin && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openEdit(flow.id)}
+                            className="px-3 py-1.5 rounded-lg bg-white text-slate-600 text-xs font-medium border border-slate-200 hover:bg-slate-50 inline-flex items-center gap-1"
+                          >
+                            <Edit size={13} /> 编辑
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleFlow(flow)}
+                            className="px-3 py-1.5 rounded-lg bg-white text-slate-600 text-xs font-medium border border-slate-200 hover:bg-slate-50"
+                          >
+                            {flow.is_active ? '停用' : '启用'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteFlow(flow)}
+                            className="px-3 py-1.5 rounded-lg bg-red-50 text-red-500 text-xs font-medium border border-red-200 hover:bg-red-100 inline-flex items-center gap-1"
+                          >
+                            <Trash2 size={13} /> 删除
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {totalPages > 1 && (
+            <div className="flex items-center justify-center gap-3 mt-4 text-xs text-slate-500">
+              <button
+                type="button"
+                disabled={page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 bg-white disabled:opacity-40"
+              >
+                <ChevronLeft size={14} /> 上一页
+              </button>
+              <span>第 {page} / {totalPages} 页（共 {pagination.total} 条）</span>
+              <button
+                type="button"
+                disabled={page >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 bg-white disabled:opacity-40"
+              >
+                下一页 <ChevronRight size={14} />
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // ============================================================
+  // 渲染：编辑页
+  // ============================================================
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-800">
+      <div className="sticky top-0 z-30 px-4 md:px-6 py-3.5 border-b border-slate-200 bg-white/95 backdrop-blur">
+        <div className="flex items-center gap-3 max-w-[1100px] mx-auto">
+          <button
+            type="button"
+            onClick={() => { setMode('list'); resetEditor(); }}
+            className="p-2 rounded-lg text-slate-500 hover:bg-slate-100"
+            aria-label="返回列表"
+          >
+            <ChevronLeft size={18} />
+          </button>
+          <div className="min-w-0">
+            <h1 className="text-base font-bold text-slate-900 truncate">
+              {editingId ? `编辑审批流：${refName || '未命名'}` : '新建审批流'}
+            </h1>
+            <p className="text-[11px] text-slate-400">Phase A · 列表式表单与流程设计（不支持拖拽）</p>
+          </div>
+          <div className="ml-auto flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => { setMode('list'); resetEditor(); }}
+              className="px-3 py-2 rounded-lg text-xs text-slate-600 border border-slate-200 bg-white hover:bg-slate-50"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              data-testid="oa-flow-save"
+              onClick={handleSaveFlow}
+              disabled={saving}
+              className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-xs font-medium hover:bg-emerald-500 disabled:opacity-50 inline-flex items-center gap-1.5"
+            >
+              {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+              {saving ? '保存中…' : '保存模板'}
+            </button>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1 max-w-[1100px] mx-auto mt-3 overflow-x-auto">
+          {[
+            { id: 1 as const, label: '基础信息' },
+            { id: 2 as const, label: `表单设计 (${formFields.length})` },
+            { id: 3 as const, label: `流程设计 (${flowSteps.length})` },
+            { id: 4 as const, label: '高级设置' },
+          ].map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              data-testid={`oa-flow-tab-${item.id}`}
+              onClick={() => setEditorTab(item.id)}
+              className={`px-4 py-2 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
+                editorTab === item.id
+                  ? 'bg-emerald-50 text-emerald-700'
+                  : 'text-slate-500 hover:text-slate-700'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="px-4 md:px-6 py-5 max-w-[1100px] mx-auto">
+        {/* Tab 1 基础信息 */}
+        {editorTab === 1 && (
+          <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4 max-w-2xl">
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                模板名称 <span className="text-red-400">*</span>
+              </label>
+              <input
+                type="text"
+                data-testid="oa-flow-name"
+                className={inputClass}
+                maxLength={100}
+                placeholder="例如：报销审批流"
+                value={refName}
+                onChange={(e) => setRefName(e.target.value)}
+              />
+              <p className="text-[11px] text-slate-400 mt-1">{refName.length}/100</p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1.5">模板说明</label>
+              <textarea
+                className={`${inputClass} h-20 resize-none`}
+                placeholder="可选，说明该审批流的适用场景"
+                value={refDescription}
+                onChange={(e) => setRefDescription(e.target.value)}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                业务类型 <span className="text-red-400">*</span>
+              </label>
+              <select
+                data-testid="oa-flow-business-type"
+                className={inputClass}
+                value={businessChoice}
+                onChange={(e) => setBusinessChoice(e.target.value)}
+              >
+                {BUSINESS_TYPE_OPTIONS.map((item) => (
+                  <option key={item.value} value={item.value}>{item.label}</option>
+                ))}
+                <option value="custom">自定义</option>
+              </select>
+              {businessChoice === 'custom' && (
+                <div className="mt-2">
+                  <input
+                    type="text"
+                    className={inputClass}
+                    placeholder="custom_xxx（仅限英文字母与数字）"
+                    value={customBusinessType}
+                    onChange={(e) => setCustomBusinessType(e.target.value)}
+                  />
+                  <p className="text-[11px] text-slate-400 mt-1">格式：custom_ 开头，后接英文字母或数字，例如 custom_trip</p>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setRefIsActive((v) => !v)}
+                className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${refIsActive ? 'bg-emerald-500' : 'bg-slate-300'}`}
+                aria-label="启用状态"
+              >
+                <span className={`inline-block size-4 transform rounded-full bg-white transition-transform ${refIsActive ? 'translate-x-6' : 'translate-x-1'}`} />
+              </button>
+              <span className="text-sm text-slate-700">{refIsActive ? '启用' : '停用'}</span>
+            </div>
+          </div>
+        )}
+
+        {/* Tab 2 表单设计 */}
+        {editorTab === 2 && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-800">表单字段设计</h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">form_schema 为空时，发起审批将使用旧版 title / type / content 默认表单</p>
+              </div>
+              <button
+                type="button"
+                data-testid="oa-flow-add-field"
+                onClick={openAddField}
+                className="px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-medium hover:bg-emerald-500 inline-flex items-center gap-1.5"
+              >
+                <Plus size={14} /> 添加字段
+              </button>
+            </div>
+
+            {formFields.length === 0 ? (
+              <div className="bg-white rounded-2xl border border-dashed border-slate-300 py-14 text-center text-slate-400 text-sm">
+                暂未配置表单字段，发起审批时将使用旧版默认表单
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {formFields.map((field, index) => (
+                  <div key={`${field.key}-${index}`} data-testid={`oa-field-row-${field.key}`} className="bg-white rounded-xl border border-slate-200 px-4 py-3 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="size-8 shrink-0 rounded-lg bg-slate-100 text-slate-500 text-xs font-bold flex items-center justify-center">
+                        {FIELD_TYPES.find((t) => t.value === field.type)?.icon || '•'}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-medium text-slate-800">{field.title}</span>
+                          <code className="text-[11px] text-slate-400 bg-slate-100 px-1.5 py-0.5 rounded">{field.key}</code>
+                          <span className="text-[11px] text-slate-500">{FIELD_TYPE_LABEL[field.type] || field.type}</span>
+                          {field.required && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-50 text-red-500 border border-red-100">必填</span>
+                          )}
+                        </div>
+                        {field.type === 'select' && Array.isArray(field.options) && field.options.length > 0 && (
+                          <p className="text-[11px] text-slate-400 mt-1">选项：{field.options.join(' / ')}</p>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button type="button" onClick={() => moveField(index, -1)} disabled={index === 0} className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 disabled:opacity-30" title="上移">
+                        <ArrowUp size={14} />
+                      </button>
+                      <button type="button" onClick={() => moveField(index, 1)} disabled={index === formFields.length - 1} className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 disabled:opacity-30" title="下移">
+                        <ArrowDown size={14} />
+                      </button>
+                      <button type="button" onClick={() => openEditField(index)} className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100" title="编辑">
+                        <Edit size={14} />
+                      </button>
+                      <button type="button" onClick={() => removeField(index)} className="p-1.5 rounded-lg text-red-400 hover:bg-red-50" title="删除">
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Tab 3 流程设计 */}
+        {editorTab === 3 && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-800">审批流程设计</h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">串行审批：至少 1 个审批步骤；抄送步骤仅在最终通过时发送通知</p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="oa-flow-add-approval"
+                  onClick={() => openAddStep('approval')}
+                  className="px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-medium hover:bg-emerald-500 inline-flex items-center gap-1.5"
+                >
+                  <Plus size={14} /> 添加审批步骤
+                </button>
+                <button
+                  type="button"
+                  data-testid="oa-flow-add-cc"
+                  onClick={() => openAddStep('cc')}
+                  className="px-3 py-2 rounded-lg bg-sky-600 text-white text-xs font-medium hover:bg-sky-500 inline-flex items-center gap-1.5"
+                >
+                  <Bell size={14} /> 添加抄送步骤
+                </button>
+              </div>
+            </div>
+
+            {flowSteps.length === 0 ? (
+              <div className="bg-white rounded-2xl border border-dashed border-slate-300 py-14 text-center text-slate-400 text-sm">
+                暂未配置流程步骤，请至少添加 1 个审批步骤
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {flowSteps.map((step, index) => (
+                  <div key={`${step.key || index}-${index}`} data-testid={`oa-step-row-${index}`} className="bg-white rounded-xl border border-slate-200 px-4 py-3 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="size-7 shrink-0 rounded-full bg-slate-100 text-slate-500 text-xs font-bold flex items-center justify-center">
+                        {index + 1}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-medium text-slate-800">{step.name}</span>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium border ${
+                            step.kind === 'cc'
+                              ? 'bg-sky-50 text-sky-700 border-sky-200'
+                              : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          }`}>
+                            {step.kind === 'cc' ? '抄送' : '审批'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-1 flex items-center gap-1">
+                          <UserCheck size={12} />
+                          审批人：{step.approver_name || normApproverId(step) || '未选择'}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button type="button" onClick={() => moveStep(index, -1)} disabled={index === 0} className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 disabled:opacity-30" title="上移">
+                        <ArrowUp size={14} />
+                      </button>
+                      <button type="button" onClick={() => moveStep(index, 1)} disabled={index === flowSteps.length - 1} className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 disabled:opacity-30" title="下移">
+                        <ArrowDown size={14} />
+                      </button>
+                      <button type="button" onClick={() => openEditStep(index)} className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100" title="编辑">
+                        <Edit size={14} />
+                      </button>
+                      <button type="button" onClick={() => removeStep(index)} className="p-1.5 rounded-lg text-red-400 hover:bg-red-50" title="删除">
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Tab 4 高级设置 */}
+        {editorTab === 4 && (
+          <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center">
+            <ListChecks size={40} className="mx-auto text-slate-200" />
+            <p className="mt-3 text-sm text-slate-500">条件分支将在后续版本支持</p>
+            <p className="mt-1 text-xs text-slate-400">Phase A 仅支持按顺序执行的审批步骤与最终通过时抄送</p>
+          </div>
+        )}
+      </div>
+
+      {/* 字段弹窗 */}
+      {fieldModal && (
+        <div className="fixed inset-0 z-[70] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setFieldModal(null)}>
+          <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full p-6" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-sm font-bold text-slate-800">{fieldModal.index === null ? '添加表单字段' : '编辑表单字段'}</h3>
+              <button type="button" onClick={() => setFieldModal(null)} className="p-1 rounded-lg text-slate-400 hover:bg-slate-100">
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1.5">字段类型</label>
+                <div className="flex flex-wrap gap-2">
+                  {FIELD_TYPES.map((type) => (
+                    <button
+                      key={type.value}
+                      type="button"
+                      onClick={() => setFieldModal((prev) => (prev ? { ...prev, type: type.value } : prev))}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-all ${
+                        fieldModal.type === type.value
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
+                          : 'bg-white text-slate-500 border-slate-200 hover:border-slate-300'
+                      }`}
+                    >
+                      {type.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1.5">字段标题 <span className="text-red-400">*</span></label>
+                <input
+                  type="text"
+                  className={inputClass}
+                  placeholder="例如：报销金额"
+                  value={fieldModal.title}
+                  onChange={(e) => updateFieldTitle(e.target.value)}
+                  autoFocus
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1.5">字段 key <span className="text-red-400">*</span></label>
+                <input
+                  type="text"
+                  className={inputClass}
+                  placeholder="例如：amount"
+                  value={fieldModal.key}
+                  onChange={(e) => setFieldModal((prev) => (prev ? { ...prev, key: e.target.value, keyTouched: true } : prev))}
+                />
+                <p className="text-[11px] text-slate-400 mt-1">小写字母开头，仅含小写字母、数字、下划线，最长 40 位</p>
+              </div>
+
+              <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={fieldModal.required}
+                  onChange={(e) => setFieldModal((prev) => (prev ? { ...prev, required: e.target.checked } : prev))}
+                />
+                必填字段
+              </label>
+
+              {fieldModal.type !== 'attachment' && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1.5">占位提示（placeholder）</label>
+                  <input
+                    type="text"
+                    className={inputClass}
+                    placeholder="选填"
+                    value={fieldModal.placeholder}
+                    onChange={(e) => setFieldModal((prev) => (prev ? { ...prev, placeholder: e.target.value } : prev))}
+                  />
+                </div>
+              )}
+
+              {fieldModal.type === 'select' && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1.5">选项（每行一个，或用逗号分隔）<span className="text-red-400"> *</span></label>
+                  <textarea
+                    className={`${inputClass} h-24 resize-none`}
+                    placeholder={'差旅\n餐饮\n办公用品'}
+                    value={fieldModal.optionsText}
+                    onChange={(e) => setFieldModal((prev) => (prev ? { ...prev, optionsText: e.target.value } : prev))}
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 mt-5">
+              <button type="button" onClick={() => setFieldModal(null)} className="px-4 py-2 rounded-lg text-slate-600 text-sm hover:bg-slate-100">取消</button>
+              <button type="button" data-testid="oa-field-save" onClick={saveFieldModal} className="px-5 py-2 rounded-lg bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-500">确定</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 步骤弹窗 */}
+      {stepModal && (
+        <div className="fixed inset-0 z-[70] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setStepModal(null)}>
+          <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full p-6" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-sm font-bold text-slate-800">
+                {stepModal.index === null ? '添加' : '编辑'}{stepModal.kind === 'cc' ? '抄送步骤' : '审批步骤'}
+              </h3>
+              <button type="button" onClick={() => setStepModal(null)} className="p-1 rounded-lg text-slate-400 hover:bg-slate-100">
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1.5">步骤名称 <span className="text-red-400">*</span></label>
+                <input
+                  type="text"
+                  className={inputClass}
+                  placeholder={stepModal.kind === 'cc' ? '例如：抄送存档' : '例如：部门负责人审批'}
+                  value={stepModal.name}
+                  onChange={(e) => setStepModal((prev) => (prev ? { ...prev, name: e.target.value } : prev))}
+                  autoFocus
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1.5">审批人 <span className="text-red-400">*</span></label>
+                {stepModal.approverId && (
+                  <div className="mb-2 inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-700">
+                    <UserCheck size={13} />
+                    已选择：{stepModal.approverName || stepModal.approverId}（ID: {stepModal.approverId}）
+                    <button
+                      type="button"
+                      onClick={() => setStepModal((prev) => (prev ? { ...prev, approverId: '', approverName: '' } : prev))}
+                      className="text-emerald-500 hover:text-emerald-700"
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                )}
+                <div className="relative">
+                  <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    className={`${inputClass} pl-8`}
+                    placeholder="按姓名搜索 active 用户…"
+                    value={stepModal.keyword}
+                    onChange={(e) => void searchStepApprovers(e.target.value)}
+                  />
+                </div>
+                <div className="mt-2 max-h-48 overflow-y-auto rounded-lg border border-slate-200 divide-y divide-slate-100">
+                  {stepModal.searching ? (
+                    <div className="py-4 text-center text-xs text-slate-400"><Loader2 size={14} className="inline animate-spin mr-1" />搜索中…</div>
+                  ) : stepModal.results.length === 0 ? (
+                    <div className="py-4 text-center text-xs text-slate-400">未找到匹配的审批人</div>
+                  ) : (
+                    stepModal.results.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setStepModal((prev) => (prev ? {
+                          ...prev,
+                          approverId: String(item.id),
+                          approverName: item.name,
+                        } : prev))}
+                        className={`w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center justify-between gap-2 ${
+                          stepModal.approverId === String(item.id) ? 'bg-emerald-50' : ''
+                        }`}
+                      >
+                        <span className="text-xs text-slate-700">{item.name} <span className="text-slate-400">（ID: {item.id}）</span></span>
+                        <span className="text-[10px] text-slate-400 truncate max-w-[180px]">{item.department || ''}</span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 mt-5">
+              <button type="button" onClick={() => setStepModal(null)} className="px-4 py-2 rounded-lg text-slate-600 text-sm hover:bg-slate-100">取消</button>
+              <button type="button" data-testid="oa-step-save" onClick={saveStepModal} disabled={stepModal.searching} className="px-5 py-2 rounded-lg bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-500 disabled:opacity-50">确定</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

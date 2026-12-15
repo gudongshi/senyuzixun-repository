@@ -43,9 +43,7 @@ const BUSINESS_TO_TYPE = {
   other: '其他',
 };
 
-const VALID_BUSINESS_TYPES = new Set(Object.keys(BUSINESS_TO_TYPE));
-
-function parsePositiveId(value) {
+const VALID_BUSINESS_TYPES = new Set(Object.keys(BUSINESS_TO_TYPE));function parsePositiveId(value) {
   const num = Number(value);
   return Number.isInteger(num) && num > 0 ? num : null;
 }
@@ -53,6 +51,12 @@ function parsePositiveId(value) {
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
+
+const FORM_FIELD_TYPES = new Set([
+  'text', 'textarea', 'number', 'date', 'select', 'attachment',
+]);
+const FLOW_BUSINESS_TYPE_REGEX = /^(reimbursement|contract|seal|leave|other|custom_[A-Za-z0-9]+)$/;
+const FORM_FIELD_KEY_REGEX = /^[a-z][a-z0-9_]{0,39}$/;
 
 function isMissingEngineError(error) {
   const code = String(error?.code || '');
@@ -62,7 +66,7 @@ function isMissingEngineError(error) {
     code === 'PGRST202' ||
     code === 'PGRST204' ||
     code === 'PGRST205' ||
-    /approval_(flows|requests|steps|cc)|Could not find the table|Could not find the function|schema cache/i.test(message)
+    /approval_(flows|requests|steps|cc)|form_schema|Could not find the table|Could not find the function|schema cache|column .* does not exist/i.test(message)
   );
 }
 
@@ -70,8 +74,35 @@ function sendEngineNotInitialized(res) {
   return res.status(503).json({
     success: false,
     code: 'ENGINE_NOT_INITIALIZED',
-    error: '审批引擎尚未初始化，请先在 Supabase SQL Editor 执行 docs/sql/approval-engine-v20.16.0.sql',
+    error: '审批引擎尚未初始化或未完成 v20.17.0 迁移，请先在 Supabase SQL Editor 执行 docs/sql/approval-engine-v20.16.0.sql 与 docs/sql/approval-flow-designer-v20.17.0.sql',
   });
+}
+
+function isMissingFlowDesignerColumn(error) {
+  const code = String(error?.code || '');
+  const message = `${error?.message || ''} ${error?.details || ''}`;
+  return (
+    code === '42703' ||
+    code === 'PGRST204' ||
+    /form_schema|description|updated_at|column .* does not exist/i.test(message)
+  );
+}
+
+function isMissingValue(value) {
+  if (value === undefined || value === null) return true;
+  if (typeof value === 'string') return value.trim() === '';
+  if (Array.isArray(value)) return value.length === 0;
+  return false;
+}
+
+function normalizeAttachmentIdList(value) {
+  const raw = Array.isArray(value) ? value : value === undefined || value === null ? [] : [value];
+  return [...new Set(
+    raw
+      .map((item) => (item && typeof item === 'object' ? item.id : item))
+      .map(Number)
+      .filter((num) => Number.isInteger(num) && num > 0),
+  )];
 }
 
 function getActor(req) {
@@ -91,8 +122,8 @@ function getActor(req) {
 function resolveBusinessTypeFromBody(body) {
   const direct = String(body?.business_type || '').trim();
   if (direct) {
-    if (!VALID_BUSINESS_TYPES.has(direct)) return null;
-    return { businessType: direct, typeLabel: BUSINESS_TO_TYPE[direct] };
+    if (!FLOW_BUSINESS_TYPE_REGEX.test(direct)) return null;
+    return { businessType: direct, typeLabel: BUSINESS_TO_TYPE[direct] || direct };
   }
   const cnType = String(body?.type || '').trim();
   const mapped = TYPE_TO_BUSINESS[cnType];
@@ -280,15 +311,22 @@ async function buildPayload(client, body, actor, existingPayload, businessType) 
     ? String(body.content).trim()
     : String(existing.content || '').trim();
 
-  let typeLabel = BUSINESS_TO_TYPE[businessType] || String(existing.type || '').trim();
+  let typeLabel = BUSINESS_TO_TYPE[businessType] || String(existing.type || '').trim() || businessType;
   if (body.type !== undefined && String(body.type).trim() !== '') {
     const incomingType = String(body.type).trim();
     const mapped = TYPE_TO_BUSINESS[incomingType];
-    if (!mapped) return { error: '无效的审批类型' };
-    if (mapped !== businessType) {
-      return { error: '审批类型与业务类型不匹配，提交/重提不可修改审批类型' };
+    if (mapped) {
+      if (mapped !== businessType) {
+        return { error: '审批类型与业务类型不匹配，提交/重提不可修改审批类型' };
+      }
+      typeLabel = incomingType;
+    } else if (incomingType === businessType || incomingType === BUSINESS_TO_TYPE[businessType]) {
+      typeLabel = incomingType;
+    } else if (businessType.startsWith('custom_')) {
+      typeLabel = incomingType;
+    } else {
+      return { error: '无效的审批类型' };
     }
-    typeLabel = incomingType;
   }
 
   let attachments = Array.isArray(existing.attachments) ? existing.attachments : [];
@@ -350,6 +388,217 @@ function respondRpc(res, rpcData, rpcError, context = '审批操作') {
   return res.status(statusMap[rpcData.code] || 400).json(rpcData);
 }
 
+async function validateFlowDefinition(body, client) {
+  const errors = [];
+  const name = String(body?.name ?? '').trim();
+  if (!name) errors.push('模板名称不能为空');
+  else if (name.length > 100) errors.push('模板名称不能超过 100 个字符');
+
+  const description = String(body?.description ?? '').trim();
+  const businessType = String(body?.business_type ?? '').trim();
+  if (!businessType) errors.push('业务类型不能为空');
+  else if (!FLOW_BUSINESS_TYPE_REGEX.test(businessType)) {
+    errors.push('业务类型只能为 reimbursement / contract / seal / leave / other / custom_<英数>');
+  }
+  const isActive = body?.is_active === undefined ? true : Boolean(body.is_active);
+
+  const rawSchema = body?.form_schema === undefined ? [] : body.form_schema;
+  const formSchema = [];
+  if (!Array.isArray(rawSchema)) {
+    errors.push('form_schema 必须为数组');
+  } else {
+    const seenKeys = new Set();
+    rawSchema.forEach((item, index) => {
+      const prefix = `表单字段第 ${index + 1} 项`;
+      if (!isPlainObject(item)) {
+        errors.push(`${prefix}格式错误`);
+        return;
+      }
+      const key = String(item.key ?? '').trim();
+      const type = String(item.type ?? '').trim();
+      const title = String(item.title ?? '').trim();
+
+      if (!key) errors.push(`${prefix}缺少 key`);
+      else if (!FORM_FIELD_KEY_REGEX.test(key)) {
+        errors.push(`${prefix}的 key 须以小写字母开头，仅含小写字母/数字/下划线，最长 40 位`);
+      } else if (seenKeys.has(key)) {
+        errors.push(`${prefix}的 key「${key}」重复`);
+      } else {
+        seenKeys.add(key);
+      }
+      if (!title) errors.push(`${prefix}缺少 title`);
+      if (!FORM_FIELD_TYPES.has(type)) {
+        errors.push(`${prefix}的 type 无效（仅支持 text / textarea / number / date / select / attachment）`);
+      }
+
+      let options;
+      if (type === 'select') {
+        const rawOptions = Array.isArray(item.options) ? item.options : [];
+        options = rawOptions.map((opt) => String(opt ?? '').trim()).filter(Boolean);
+        if (options.length === 0) {
+          errors.push(`${prefix}为 select 类型，必须配置非空 options`);
+        }
+      }
+
+      const normalized = {
+        key,
+        type,
+        title,
+        required: Boolean(item.required),
+      };
+      if (item.placeholder !== undefined && String(item.placeholder).trim() !== '') {
+        normalized.placeholder = String(item.placeholder);
+      }
+      if (type === 'select' && options) normalized.options = options;
+      if (item.default !== undefined) normalized.default = item.default;
+      formSchema.push(normalized);
+    });
+  }
+
+  const rawSteps = body?.steps === undefined ? [] : body.steps;
+  const steps = [];
+  const approverIds = [];
+  let approvalStepCount = 0;
+  if (!Array.isArray(rawSteps)) {
+    errors.push('steps 必须为数组');
+  } else {
+    rawSteps.forEach((item, index) => {
+      const prefix = `流程步骤第 ${index + 1} 项`;
+      if (!isPlainObject(item)) {
+        errors.push(`${prefix}格式错误`);
+        return;
+      }
+      const kind = String(item.kind || 'approval').trim();
+      if (!['approval', 'cc'].includes(kind)) {
+        errors.push(`${prefix}的 kind 仅支持 approval / cc`);
+        return;
+      }
+      const approverRaw = isPlainObject(item.approver)
+        ? item.approver.id
+        : (item.approver_id ?? item.approver);
+      const approverId = approverRaw === undefined || approverRaw === null
+        ? ''
+        : String(approverRaw).trim();
+      if (!approverId) errors.push(`${prefix}缺少审批人`);
+      else approverIds.push(approverId);
+
+      const stepName = String(item.name ?? '').trim()
+        || (kind === 'approval' ? '审批步骤' : '抄送步骤');
+      const stepKey = String(item.key ?? '').trim() || `step_${index + 1}`;
+      if (kind === 'approval') approvalStepCount++;
+      steps.push({
+        key: stepKey,
+        kind,
+        name: stepName,
+        approver: { type: 'user', id: approverId },
+      });
+    });
+    if (approvalStepCount < 1) {
+      errors.push('审批流程至少需要 1 个 approval 审批步骤');
+    }
+  }
+
+  const rawConditions = body?.conditions === undefined ? [] : body.conditions;
+  let conditions = [];
+  if (!Array.isArray(rawConditions)) {
+    errors.push('conditions 必须为数组');
+  } else {
+    for (let i = 0; i < rawConditions.length; i++) {
+      if (!isPlainObject(rawConditions[i])) {
+        errors.push(`conditions 第 ${i + 1} 项必须为对象`);
+        break;
+      }
+    }
+    conditions = rawConditions;
+  }
+
+  if (errors.length === 0) {
+    const uniqueApproverIds = [...new Set(approverIds.filter(Boolean))];
+    const numericIds = uniqueApproverIds.map(Number).filter((num) => Number.isInteger(num) && num > 0);
+    const nonNumeric = uniqueApproverIds.filter((id) => !numericIds.includes(Number(id)));
+    if (nonNumeric.length > 0) {
+      errors.push(`审批人 ID 无效：${nonNumeric.join('、')}`);
+    }
+    if (numericIds.length > 0) {
+      const { data: users, error } = await client
+        .from('sys_users')
+        .select('id, name, status')
+        .in('id', numericIds);
+      if (error) throw error;
+      const userMap = new Map((users || []).map((user) => [String(user.id), user]));
+      for (const id of uniqueApproverIds) {
+        const user = userMap.get(id);
+        if (!user || user.status !== 'active') {
+          errors.push(`审批人不存在或已停用：${id}`);
+        }
+      }
+    }
+  }
+
+  if (errors.length > 0) return { errors };
+  return {
+    data: {
+      name,
+      description,
+      business_type: businessType,
+      is_active: isActive,
+      form_schema: formSchema,
+      steps,
+      conditions,
+    },
+  };
+}
+
+async function enrichFlowSteps(client, steps) {
+  if (!Array.isArray(steps)) return [];
+  const approverIds = [...new Set(steps.map((step) => {
+    const raw = isPlainObject(step?.approver) ? step.approver.id : (step?.approver_id ?? step?.approver);
+    return raw === undefined || raw === null ? '' : String(raw).trim();
+  }).filter(Boolean))];
+  const numericIds = approverIds.map(Number).filter((num) => Number.isInteger(num) && num > 0);
+  let userMap = new Map();
+  if (numericIds.length > 0) {
+    const { data, error } = await client
+      .from('sys_users')
+      .select('id, name')
+      .in('id', numericIds);
+    if (!error) {
+      userMap = new Map((data || []).map((user) => [String(user.id), user.name || '']));
+    }
+  }
+  return steps.map((step) => {
+    const raw = isPlainObject(step?.approver) ? step.approver.id : (step?.approver_id ?? step?.approver);
+    const approverId = raw === undefined || raw === null ? '' : String(raw).trim();
+    return {
+      ...step,
+      approver: { type: 'user', id: approverId },
+      approver_name: userMap.get(approverId) || step?.approver_name || '',
+    };
+  });
+}
+
+function summarizeFlowRow(row) {
+  const steps = Array.isArray(row.steps) ? row.steps : [];
+  const schema = Array.isArray(row.form_schema) ? row.form_schema : [];
+  const normalizedSteps = steps.map((step, index) => {
+    const raw = isPlainObject(step?.approver) ? step.approver.id : (step?.approver_id ?? step?.approver);
+    return {
+      index,
+      kind: step?.kind || 'approval',
+      name: step?.name || '',
+      approver_id: raw === undefined || raw === null ? '' : String(raw),
+    };
+  });
+  return {
+    ...row,
+    steps_count: steps.length,
+    approval_steps_count: normalizedSteps.filter((step) => step.kind === 'approval').length,
+    cc_steps_count: normalizedSteps.filter((step) => step.kind === 'cc').length,
+    form_schema_count: schema.length,
+    steps_summary: normalizedSteps,
+  };
+}
+
 function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprovalEvent }) {
   const router = express.Router();
 
@@ -360,25 +609,49 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
     return next();
   }
 
+  function requireSuperAdmin(req, res, next) {
+    if (req.user?.role !== 'super_admin') {
+      return res.status(403).json({ success: false, error: '仅超级管理员可管理审批流模板' });
+    }
+    return next();
+  }
+
   /* ------------------------------------------------------------------ */
-  /* 1. 审批流模板                                                       */
+  /* 1. 审批流模板（发起审批时选择）                                     */
   /* ------------------------------------------------------------------ */
   router.get('/oa/approval-flows', authMiddleware, requireAdminClient, async (req, res) => {
     try {
       const businessType = String(req.query.business_type || '').trim();
-      if (businessType && !VALID_BUSINESS_TYPES.has(businessType)) {
+      if (businessType && !FLOW_BUSINESS_TYPE_REGEX.test(businessType)) {
         return res.status(400).json({ success: false, error: '无效的 business_type' });
       }
 
-      let query = supabaseAdmin
-        .from('approval_flows')
-        .select('id, name, business_type, steps, conditions, is_active, created_at')
-        .eq('is_active', true)
-        .order('id', { ascending: true });
+      const buildQuery = (withDesignerFields) => {
+        let query = supabaseAdmin
+          .from('approval_flows')
+          .select(
+            withDesignerFields
+              ? 'id, name, description, business_type, steps, conditions, form_schema, is_active, created_at, updated_at'
+              : 'id, name, business_type, steps, conditions, is_active, created_at',
+          )
+          .eq('is_active', true)
+          .order('id', { ascending: true });
+        if (businessType) query = query.eq('business_type', businessType);
+        return query;
+      };
 
-      if (businessType) query = query.eq('business_type', businessType);
+      let { data, error } = await buildQuery(true);
+      if (error && isMissingFlowDesignerColumn(error)) {
+        const fallback = await buildQuery(false);
+        data = (fallback.data || []).map((row) => ({
+          ...row,
+          description: '',
+          form_schema: [],
+          updated_at: row.created_at,
+        }));
+        error = fallback.error;
+      }
 
-      const { data, error } = await query;
       if (error) {
         if (isMissingEngineError(error)) return sendEngineNotInitialized(res);
         throw error;
@@ -392,6 +665,279 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
   });
 
   /* ------------------------------------------------------------------ */
+  /* 1.1 审批流模板管理（Phase A：仅 super_admin 可写）                   */
+  /* ------------------------------------------------------------------ */
+  router.get('/oa/approval-flow-defs', authMiddleware, requireAdminClient, async (req, res) => {
+    try {
+      const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+      const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 20));
+      const from = (page - 1) * limit;
+      const to = from + limit - 1;
+
+      const { data, error, count } = await supabaseAdmin
+        .from('approval_flows')
+        .select('*', { count: 'exact' })
+        .order('updated_at', { ascending: false })
+        .range(from, to);
+
+      if (error) {
+        if (isMissingEngineError(error) || isMissingFlowDesignerColumn(error)) {
+          return sendEngineNotInitialized(res);
+        }
+        throw error;
+      }
+
+      return res.json({
+        success: true,
+        data: (data || []).map((row) => summarizeFlowRow(row)),
+        pagination: {
+          page,
+          limit,
+          total: count || 0,
+          totalPages: Math.max(1, Math.ceil((count || 0) / limit)),
+        },
+      });
+    } catch (err) {
+      console.error('❌ [OA-Approval] 查询模板定义列表失败:', err.message);
+      return res.status(500).json({ success: false, error: '查询模板列表失败' });
+    }
+  });
+
+  router.get('/oa/approval-flow-defs/:id', authMiddleware, requireAdminClient, async (req, res) => {
+    try {
+      const flowId = parsePositiveId(req.params.id);
+      if (!flowId) return res.status(400).json({ success: false, error: '无效的模板 ID' });
+
+      const { data, error } = await supabaseAdmin
+        .from('approval_flows')
+        .select('*')
+        .eq('id', flowId)
+        .maybeSingle();
+
+      if (error) {
+        if (isMissingEngineError(error) || isMissingFlowDesignerColumn(error)) {
+          return sendEngineNotInitialized(res);
+        }
+        throw error;
+      }
+      if (!data) return res.status(404).json({ success: false, error: '审批流模板不存在' });
+
+      const steps = await enrichFlowSteps(supabaseAdmin, Array.isArray(data.steps) ? data.steps : []);
+      return res.json({
+        success: true,
+        data: {
+          ...summarizeFlowRow(data),
+          steps,
+          form_schema: Array.isArray(data.form_schema) ? data.form_schema : [],
+          conditions: Array.isArray(data.conditions) ? data.conditions : [],
+        },
+      });
+    } catch (err) {
+      console.error('❌ [OA-Approval] 查询模板定义详情失败:', err.message);
+      return res.status(500).json({ success: false, error: '查询模板详情失败' });
+    }
+  });
+
+  router.post('/oa/approval-flow-defs', authMiddleware, requireAdminClient, requireSuperAdmin, async (req, res) => {
+    try {
+      const validation = await validateFlowDefinition(req.body || {}, supabaseAdmin);
+      if (validation.errors) {
+        return res.status(400).json({
+          success: false,
+          error: validation.errors[0],
+          errors: validation.errors,
+        });
+      }
+
+      const now = new Date().toISOString();
+      const { data, error } = await supabaseAdmin
+        .from('approval_flows')
+        .insert({ ...validation.data, updated_at: now })
+        .select('*')
+        .single();
+
+      if (error) {
+        if (error.code === '23505') {
+          return res.status(409).json({ success: false, error: '同一业务类型下已存在同名审批流' });
+        }
+        if (isMissingEngineError(error) || isMissingFlowDesignerColumn(error)) {
+          return sendEngineNotInitialized(res);
+        }
+        throw error;
+      }
+
+      return res.json({ success: true, data: summarizeFlowRow(data) });
+    } catch (err) {
+      console.error('❌ [OA-Approval] 创建模板失败:', err.message);
+      return res.status(500).json({ success: false, error: '创建审批流模板失败' });
+    }
+  });
+
+  router.put('/oa/approval-flow-defs/:id', authMiddleware, requireAdminClient, requireSuperAdmin, async (req, res) => {
+    try {
+      const flowId = parsePositiveId(req.params.id);
+      if (!flowId) return res.status(400).json({ success: false, error: '无效的模板 ID' });
+
+      const validation = await validateFlowDefinition(req.body || {}, supabaseAdmin);
+      if (validation.errors) {
+        return res.status(400).json({
+          success: false,
+          error: validation.errors[0],
+          errors: validation.errors,
+        });
+      }
+
+      const { data, error } = await supabaseAdmin
+        .from('approval_flows')
+        .update({ ...validation.data, updated_at: new Date().toISOString() })
+        .eq('id', flowId)
+        .select('*')
+        .maybeSingle();
+
+      if (error) {
+        if (error.code === '23505') {
+          return res.status(409).json({ success: false, error: '同一业务类型下已存在同名审批流' });
+        }
+        if (isMissingEngineError(error) || isMissingFlowDesignerColumn(error)) {
+          return sendEngineNotInitialized(res);
+        }
+        throw error;
+      }
+      if (!data) return res.status(404).json({ success: false, error: '审批流模板不存在' });
+
+      return res.json({ success: true, data: summarizeFlowRow(data) });
+    } catch (err) {
+      console.error('❌ [OA-Approval] 更新模板失败:', err.message);
+      return res.status(500).json({ success: false, error: '更新审批流模板失败' });
+    }
+  });
+
+  router.delete('/oa/approval-flow-defs/:id', authMiddleware, requireAdminClient, requireSuperAdmin, async (req, res) => {
+    try {
+      const flowId = parsePositiveId(req.params.id);
+      if (!flowId) return res.status(400).json({ success: false, error: '无效的模板 ID' });
+
+      const { data: existing, error: findError } = await supabaseAdmin
+        .from('approval_flows')
+        .select('id, name, is_active')
+        .eq('id', flowId)
+        .maybeSingle();
+      if (findError) {
+        if (isMissingEngineError(findError) || isMissingFlowDesignerColumn(findError)) {
+          return sendEngineNotInitialized(res);
+        }
+        throw findError;
+      }
+      if (!existing) return res.status(404).json({ success: false, error: '审批流模板不存在' });
+
+      const { count: pendingCount, error: pendingError } = await supabaseAdmin
+        .from('approval_requests')
+        .select('id', { count: 'exact', head: true })
+        .eq('flow_id', flowId)
+        .eq('status', 'pending');
+
+      if (pendingError) {
+        if (isMissingEngineError(pendingError)) return sendEngineNotInitialized(res);
+        throw pendingError;
+      }
+      if ((pendingCount || 0) > 0) {
+        return res.status(409).json({
+          success: false,
+          error: '该审批流存在进行中的审批（pending），无法删除',
+        });
+      }
+
+      const { error: updateError } = await supabaseAdmin
+        .from('approval_flows')
+        .update({ is_active: false, updated_at: new Date().toISOString() })
+        .eq('id', flowId);
+      if (updateError) {
+        if (isMissingEngineError(updateError) || isMissingFlowDesignerColumn(updateError)) {
+          return sendEngineNotInitialized(res);
+        }
+        throw updateError;
+      }
+
+      return res.json({ success: true, data: { id: flowId, is_active: false }, message: '审批流模板已停用（软删除）' });
+    } catch (err) {
+      console.error('❌ [OA-Approval] 删除模板失败:', err.message);
+      return res.status(500).json({ success: false, error: '删除审批流模板失败' });
+    }
+  });
+
+  router.post('/oa/approval-flow-defs/:id/toggle', authMiddleware, requireAdminClient, requireSuperAdmin, async (req, res) => {
+    try {
+      const flowId = parsePositiveId(req.params.id);
+      if (!flowId) return res.status(400).json({ success: false, error: '无效的模板 ID' });
+
+      const { data: existing, error: findError } = await supabaseAdmin
+        .from('approval_flows')
+        .select('id, is_active')
+        .eq('id', flowId)
+        .maybeSingle();
+      if (findError) {
+        if (isMissingEngineError(findError) || isMissingFlowDesignerColumn(findError)) {
+          return sendEngineNotInitialized(res);
+        }
+        throw findError;
+      }
+      if (!existing) return res.status(404).json({ success: false, error: '审批流模板不存在' });
+
+      const nextActive = !existing.is_active;
+      const { data, error } = await supabaseAdmin
+        .from('approval_flows')
+        .update({ is_active: nextActive, updated_at: new Date().toISOString() })
+        .eq('id', flowId)
+        .select('*')
+        .single();
+      if (error) {
+        if (isMissingEngineError(error) || isMissingFlowDesignerColumn(error)) {
+          return sendEngineNotInitialized(res);
+        }
+        throw error;
+      }
+
+      return res.json({
+        success: true,
+        data: summarizeFlowRow(data),
+        message: nextActive ? '已启用' : '已停用',
+      });
+    } catch (err) {
+      console.error('❌ [OA-Approval] 切换模板状态失败:', err.message);
+      return res.status(500).json({ success: false, error: '切换模板状态失败' });
+    }
+  });
+
+  /* ------------------------------------------------------------------ */
+  /* 1.2 审批人搜索（仅 active 用户，limit 20）                           */
+  /* ------------------------------------------------------------------ */
+  router.get('/oa/approvers', authMiddleware, requireAdminClient, async (req, res) => {
+    try {
+      const keyword = String(req.query.keyword || '').trim();
+      let query = supabaseAdmin
+        .from('sys_users')
+        .select('id, name, department, position')
+        .eq('status', 'active')
+        .order('id', { ascending: true })
+        .limit(20);
+
+      if (keyword) {
+        const safeKeyword = keyword.replace(/[,()%_]/g, ' ').trim();
+        if (safeKeyword) {
+          query = query.ilike('name', `%${safeKeyword}%`);
+        }
+      }
+
+      const { data, error } = await query;
+      if (error) throw error;
+      return res.json({ success: true, data: data || [] });
+    } catch (err) {
+      console.error('❌ [OA-Approval] 搜索审批人失败:', err.message);
+      return res.status(500).json({ success: false, error: '搜索审批人失败' });
+    }
+  });
+
+  /* ------------------------------------------------------------------ */
   /* 2. 发起审批                                                         */
   /* ------------------------------------------------------------------ */
   router.post('/oa/approval-requests', authMiddleware, requireAdminClient, async (req, res) => {
@@ -401,57 +947,182 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
         return res.status(401).json({ success: false, error: '无法识别当前用户身份' });
       }
 
-      const resolved = resolveBusinessTypeFromBody(req.body || {});
-      if (!resolved) {
-        return res.status(400).json({
-          success: false,
-          error: '无效的审批类型，仅支持 报销/合同/用印/请假/其他',
-        });
-      }
-      const { businessType, typeLabel } = resolved;
-      const title = String(req.body?.title || '').trim();
-      if (!title) {
-        return res.status(400).json({ success: false, error: '审批标题不能为空' });
+      const body = req.body || {};
+      const requestedFlowId = body.flow_id !== undefined && body.flow_id !== null && body.flow_id !== ''
+        ? parsePositiveId(body.flow_id)
+        : null;
+      if (body.flow_id !== undefined && body.flow_id !== null && body.flow_id !== '' && !requestedFlowId) {
+        return res.status(400).json({ success: false, error: '无效的 flow_id' });
       }
 
-      const flowRes = await supabaseAdmin
-        .from('approval_flows')
-        .select('id, business_type, steps')
-        .eq('business_type', businessType)
-        .eq('is_active', true)
-        .order('id', { ascending: true })
-        .limit(1)
-        .maybeSingle();
+      let businessType = '';
+      let typeLabel = '';
+      let flow = null;
 
-      if (flowRes.error) {
-        if (isMissingEngineError(flowRes.error)) return sendEngineNotInitialized(res);
-        throw flowRes.error;
-      }
-      if (!flowRes.data) {
-        return res.status(400).json({
-          success: false,
-          error: `未配置「${typeLabel}」的启用审批流模板`,
-        });
+      if (requestedFlowId) {
+        const flowRes = await supabaseAdmin
+          .from('approval_flows')
+          .select('id, name, business_type, steps, form_schema')
+          .eq('id', requestedFlowId)
+          .eq('is_active', true)
+          .maybeSingle();
+
+        if (flowRes.error) {
+          if (isMissingEngineError(flowRes.error) || isMissingFlowDesignerColumn(flowRes.error)) {
+            return sendEngineNotInitialized(res);
+          }
+          throw flowRes.error;
+        }
+        if (!flowRes.data) {
+          return res.status(400).json({ success: false, error: '审批流模板不存在或已停用' });
+        }
+        flow = flowRes.data;
+        businessType = flow.business_type;
+        if (body.business_type && String(body.business_type).trim() !== businessType) {
+          return res.status(400).json({ success: false, error: '审批流模板与业务类型不匹配' });
+        }
+        typeLabel = BUSINESS_TO_TYPE[businessType] || businessType;
+      } else {
+        const resolved = resolveBusinessTypeFromBody(body);
+        if (!resolved) {
+          return res.status(400).json({
+            success: false,
+            error: '无效的审批类型，仅支持 报销/合同/用印/请假/其他 或 custom_<英数>',
+          });
+        }
+        businessType = resolved.businessType;
+        typeLabel = resolved.typeLabel;
+
+        let flowRes = await supabaseAdmin
+          .from('approval_flows')
+          .select('id, name, business_type, steps, form_schema')
+          .eq('business_type', businessType)
+          .eq('is_active', true)
+          .order('id', { ascending: true })
+          .limit(1)
+          .maybeSingle();
+
+        if (flowRes.error && isMissingFlowDesignerColumn(flowRes.error)) {
+          flowRes = await supabaseAdmin
+            .from('approval_flows')
+            .select('id, name, business_type, steps')
+            .eq('business_type', businessType)
+            .eq('is_active', true)
+            .order('id', { ascending: true })
+            .limit(1)
+            .maybeSingle();
+          if (!flowRes.error && flowRes.data) flowRes.data.form_schema = [];
+        }
+
+        if (flowRes.error) {
+          if (isMissingEngineError(flowRes.error)) return sendEngineNotInitialized(res);
+          throw flowRes.error;
+        }
+        if (!flowRes.data) {
+          return res.status(400).json({
+            success: false,
+            error: `未配置「${typeLabel}」的启用审批流模板`,
+          });
+        }
+        flow = flowRes.data;
       }
 
-      const built = await buildPayload(supabaseAdmin, req.body || {}, actor, null, businessType);
-      if (built.error) {
-        return res.status(400).json({ success: false, error: built.error });
-      }
-      // 保证 payload.type 为中文类型标签
-      built.payload.type = typeLabel;
+      const rawSchema = Array.isArray(flow.form_schema) ? flow.form_schema : [];
+      let payload;
 
-      const businessId = req.body?.business_id !== undefined && req.body?.business_id !== null
-        ? String(req.body.business_id).trim()
+      if (rawSchema.length > 0) {
+        // ── 新版动态表单 ──
+        const formDataRaw = isPlainObject(body.form_data) ? body.form_data : {};
+        const formSchema = rawSchema
+          .filter((field) => isPlainObject(field) && typeof field.key === 'string' && field.key)
+          .map((field) => ({
+            key: field.key,
+            type: field.type,
+            title: field.title || field.key,
+            required: Boolean(field.required),
+            ...(field.placeholder !== undefined ? { placeholder: field.placeholder } : {}),
+            ...(Array.isArray(field.options) ? { options: field.options } : {}),
+            ...(field.default !== undefined ? { default: field.default } : {}),
+          }));
+
+        const missingFields = formSchema.filter((field) => (
+          field.required && isMissingValue(formDataRaw[field.key])
+        ));
+        if (missingFields.length > 0) {
+          return res.status(400).json({
+            success: false,
+            error: `缺少必填字段：${missingFields.map((field) => field.title || field.key).join('、')}`,
+            missingFields: missingFields.map((field) => ({
+              key: field.key,
+              title: field.title || field.key,
+            })),
+          });
+        }
+
+        const formData = {};
+        const attachmentIdSet = new Set(normalizeAttachmentIdList(body.attachmentIds));
+        for (const field of formSchema) {
+          const value = formDataRaw[field.key];
+          if (field.type === 'attachment') {
+            const ids = normalizeAttachmentIdList(value);
+            ids.forEach((id) => attachmentIdSet.add(id));
+            formData[field.key] = ids;
+          } else if (value !== undefined) {
+            formData[field.key] = value;
+          }
+        }
+
+        const loaded = await loadAttachments(supabaseAdmin, [...attachmentIdSet], actor);
+        if (loaded.error) {
+          return res.status(400).json({ success: false, error: loaded.error.message });
+        }
+
+        const firstTextField = formSchema.find((field) => field.type === 'text');
+        const firstTextValue = firstTextField && formDataRaw[firstTextField.key] !== undefined &&
+          formDataRaw[firstTextField.key] !== null
+          ? String(formDataRaw[firstTextField.key]).trim()
+          : '';
+        const title = firstTextValue || String(body.title || '').trim() || String(flow.name || '').trim();
+        if (!title) {
+          return res.status(400).json({ success: false, error: '审批标题不能为空' });
+        }
+
+        payload = {
+          ...(isPlainObject(body.payload) ? body.payload : {}),
+          title,
+          type: typeLabel,
+          content: String(body.content || '').trim(),
+          form_data: formData,
+          form_schema: formSchema,
+          flow_name: flow.name || '',
+          attachmentIds: loaded.attachmentIds,
+          attachments: loaded.attachments,
+        };
+      } else {
+        // ── 旧版默认表单（form_schema 为空） ──
+        const title = String(body.title || '').trim();
+        if (!title) {
+          return res.status(400).json({ success: false, error: '审批标题不能为空' });
+        }
+        const built = await buildPayload(supabaseAdmin, body, actor, null, businessType);
+        if (built.error) {
+          return res.status(400).json({ success: false, error: built.error });
+        }
+        built.payload.type = BUSINESS_TO_TYPE[businessType] ? typeLabel : (built.payload.type || typeLabel);
+        payload = built.payload;
+      }
+
+      const businessId = body.business_id !== undefined && body.business_id !== null
+        ? String(body.business_id).trim()
         : null;
 
       const { data, error } = await supabaseAdmin.rpc('create_approval_request', {
-        p_flow_id: flowRes.data.id,
+        p_flow_id: flow.id,
         p_business_type: businessType,
         p_business_id: businessId,
         p_applicant_id: actor.id,
         p_applicant_name: actor.name,
-        p_payload: built.payload,
+        p_payload: payload,
       });
 
       return respondRpc(res, data, error, '创建审批');

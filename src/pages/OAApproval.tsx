@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import {
   FileText, Send, CheckCircle, Ban, Loader2, Plus,
@@ -69,6 +69,41 @@ interface ApprovalDetailData {
   request: OAApproval;
   steps: ApprovalStep[];
   cc: ApprovalCc[];
+}
+
+type FormFieldType = 'text' | 'textarea' | 'number' | 'date' | 'select' | 'attachment';
+
+interface FlowFormField {
+  key: string;
+  type: FormFieldType;
+  title: string;
+  required?: boolean;
+  placeholder?: string;
+  options?: string[];
+  default?: any;
+}
+
+interface FlowDefLite {
+  id: number;
+  name: string;
+  description?: string;
+  business_type: string;
+  form_schema?: FlowFormField[];
+  is_active?: boolean;
+}
+
+const BUSINESS_TO_TYPE_LABEL: Record<string, string> = {
+  reimbursement: '报销',
+  contract: '合同',
+  seal: '用印',
+  leave: '请假',
+  other: '其他',
+};
+
+function businessTypeLabel(type: string): string {
+  if (BUSINESS_TO_TYPE_LABEL[type]) return BUSINESS_TO_TYPE_LABEL[type];
+  if (type.startsWith('custom_')) return `自定义(${type})`;
+  return type;
 }
 
 interface PaginationState {
@@ -185,6 +220,14 @@ export default function OAApproval() {
   const [createContent, setCreateContent] = useState('');
   const [creating, setCreating] = useState(false);
 
+  // v20.17.0：审批模板选择 + 动态表单
+  const [flowDefs, setFlowDefs] = useState<FlowDefLite[]>([]);
+  const [flowsLoading, setFlowsLoading] = useState(false);
+  const [selectedFlowId, setSelectedFlowId] = useState('');
+  const [flowTypeFilter, setFlowTypeFilter] = useState('');
+  const [formData, setFormData] = useState<Record<string, any>>({});
+  const [fieldAttachments, setFieldAttachments] = useState<Record<string, OAAttachment[]>>({});
+
   // 修改重提弹窗
   const [resubmitItem, setResubmitItem] = useState<OAApproval | null>(null);
   const [resubmitTitle, setResubmitTitle] = useState('');
@@ -209,6 +252,61 @@ export default function OAApproval() {
 
   // 处理中（撤回/删除）
   const [processing, setProcessing] = useState(false);
+
+  const selectedFlow = flowDefs.find((flow) => String(flow.id) === selectedFlowId) || null;
+  const selectedSchema: FlowFormField[] = selectedFlow && Array.isArray(selectedFlow.form_schema)
+    ? selectedFlow.form_schema
+    : [];
+  const flowTypeChoices = [...new Set(flowDefs.map((flow) => flow.business_type))];
+  const filteredFlows = flowTypeFilter
+    ? flowDefs.filter((flow) => flow.business_type === flowTypeFilter)
+    : flowDefs;
+
+  // ════════════════════════════════════════════════════════
+  // 加载启用中的审批流模板（发起审批时选择）
+  // ════════════════════════════════════════════════════════
+  const loadFlowDefs = useCallback(async () => {
+    setFlowsLoading(true);
+    try {
+      const resp = await fetch('/api/oa/approval-flows');
+      const json = await resp.json();
+      if (resp.ok && json.success && Array.isArray(json.data)) {
+        const list = json.data as FlowDefLite[];
+        setFlowDefs(list);
+        return list;
+      }
+    } catch {
+      // 模板加载失败时保留旧版表单可用
+    } finally {
+      setFlowsLoading(false);
+    }
+    return [] as FlowDefLite[];
+  }, []);
+
+  useEffect(() => {
+    const pendingLaunchFlowId = sessionStorage.getItem('oa_launch_flow_id');
+    if (!pendingLaunchFlowId) return;
+    sessionStorage.removeItem('oa_launch_flow_id');
+    void loadFlowDefs().then((list) => {
+      const flow = list.find((item) => String(item.id) === pendingLaunchFlowId);
+      if (!flow) {
+        toast.error('未找到指定审批模板，请手动选择');
+        return;
+      }
+      setCreateTitle('');
+      setCreateType('');
+      setCreateContent('');
+      setAttachments([]);
+      setFormData({});
+      setFieldAttachments({});
+      setSelectedFlowId(String(flow.id));
+      const schema = Array.isArray(flow.form_schema) ? flow.form_schema : [];
+      if (schema.length === 0) {
+        setCreateType(BUSINESS_TO_TYPE_LABEL[flow.business_type] || flow.business_type);
+      }
+      setShowCreate(true);
+    });
+  }, [loadFlowDefs]);
 
   // ════════════════════════════════════════════════════════
   // 加载列表：新引擎 API；若引擎 SQL 尚未初始化则回退旧接口
@@ -294,8 +392,9 @@ export default function OAApproval() {
 
   // ════════════════════════════════════════════════════════
   // v16.3: 前端直传 OSS — STS 凭证 + 分片上传 + 进度条（保持不变）
+  // v20.17.0：支持动态表单 attachment 字段指定 targetFieldKey
   // ════════════════════════════════════════════════════════
-  const handleAttachmentUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAttachmentUpload = async (e: React.ChangeEvent<HTMLInputElement>, targetFieldKey?: string) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -347,7 +446,14 @@ export default function OAApproval() {
       });
       const saveJson = await saveResp.json();
       if (saveJson.success) {
-        setAttachments(prev => [...prev, saveJson.data]);
+        if (targetFieldKey) {
+          setFieldAttachments(prev => ({
+            ...prev,
+            [targetFieldKey]: [...(prev[targetFieldKey] || []), saveJson.data],
+          }));
+        } else {
+          setAttachments(prev => [...prev, saveJson.data]);
+        }
         toast.success('附件上传成功 (' + formatSize(file.size) + ', 耗时 ' + elapsed + 's)');
       } else {
         toast.error('文件已上传但记录失败: ' + (saveJson.error || '未知错误'));
@@ -385,14 +491,56 @@ export default function OAApproval() {
   };
 
   // ════════════════════════════════════════════════════════
-  // 发起审批（新引擎）
+  // 发起审批（新引擎，v20.17.0 支持模板选择 + 动态表单）
   // ════════════════════════════════════════════════════════
-  const openCreateModal = () => {
+  const resetCreateFormState = () => {
     setCreateTitle('');
     setCreateType('');
     setCreateContent('');
     setAttachments([]);
+    setSelectedFlowId('');
+    setFlowTypeFilter('');
+    setFormData({});
+    setFieldAttachments({});
+  };
+
+  const openCreateModal = () => {
+    resetCreateFormState();
     setShowCreate(true);
+    void loadFlowDefs();
+  };
+
+  const handleSelectFlow = (flowIdValue: string) => {
+    setSelectedFlowId(flowIdValue);
+    setFormData({});
+    setFieldAttachments({});
+    setAttachments([]);
+    const flow = flowDefs.find((item) => String(item.id) === flowIdValue);
+    if (!flow) return;
+    const schema = Array.isArray(flow.form_schema) ? flow.form_schema : [];
+    if (schema.length === 0) {
+      const mappedType = BUSINESS_TO_TYPE_LABEL[flow.business_type];
+      if (mappedType) setCreateType(mappedType);
+      else if (flow.business_type.startsWith('custom_')) setCreateType(flow.business_type);
+    }
+  };
+
+  const validateDynamicForm = (): string[] => {
+    const missing: string[] = [];
+    for (const field of selectedSchema) {
+      if (!field.required) continue;
+      if (field.type === 'attachment') {
+        if ((fieldAttachments[field.key] || []).length === 0) {
+          missing.push(field.title || field.key);
+        }
+      } else {
+        const value = formData[field.key];
+        if (value === undefined || value === null || String(value).trim() === '') {
+          missing.push(field.title || field.key);
+        }
+      }
+    }
+    return missing;
   };
 
   const handleCreate = async () => {
@@ -400,29 +548,68 @@ export default function OAApproval() {
       toast.error('请等待附件上传完成后再提交');
       return;
     }
-    if (!createTitle.trim()) { toast.error('请填写审批标题'); return; }
-    if (!createType) { toast.error('请选择审批类型'); return; }
+
+    const usingDynamicForm = Boolean(selectedFlow && selectedSchema.length > 0);
+
+    if (usingDynamicForm) {
+      const missing = validateDynamicForm();
+      if (missing.length > 0) {
+        toast.error(`缺少必填字段：${missing.join('、')}`);
+        return;
+      }
+    } else {
+      if (!createTitle.trim()) { toast.error('请填写审批标题'); return; }
+      if (!createType) { toast.error('请选择审批类型'); return; }
+    }
 
     setCreating(true);
     try {
-      const resp = await fetch('/api/oa/approval-requests', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      let requestBody: Record<string, any>;
+      if (usingDynamicForm && selectedFlow) {
+        const payloadFormData: Record<string, any> = {};
+        const allAttachmentIds = new Set<number>();
+        for (const field of selectedSchema) {
+          if (field.type === 'attachment') {
+            const list = fieldAttachments[field.key] || [];
+            const ids = list.map((att) => att.id);
+            payloadFormData[field.key] = ids;
+            ids.forEach((id) => allAttachmentIds.add(id));
+          } else if (formData[field.key] !== undefined) {
+            payloadFormData[field.key] = formData[field.key];
+          }
+        }
+        const firstTextField = selectedSchema.find((field) => field.type === 'text');
+        const derivedTitle = firstTextField
+          ? String(formData[firstTextField.key] || '').trim()
+          : '';
+        requestBody = {
+          flow_id: selectedFlow.id,
+          business_type: selectedFlow.business_type,
+          title: derivedTitle || selectedFlow.name,
+          content: '',
+          form_data: payloadFormData,
+          attachmentIds: [...allAttachmentIds],
+        };
+      } else {
+        requestBody = {
           title: createTitle.trim(),
           type: createType,
           content: createContent.trim(),
           attachmentIds: attachments.map(a => a.id),
-        }),
+        };
+        if (selectedFlow) requestBody.flow_id = selectedFlow.id;
+      }
+
+      const resp = await fetch('/api/oa/approval-requests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(requestBody),
       });
       const json = await resp.json();
       if (resp.ok && json.success) {
         toast.success('审批已提交');
         setShowCreate(false);
-        setCreateTitle('');
-        setCreateType('');
-        setCreateContent('');
-        setAttachments([]);
+        resetCreateFormState();
         setTab('mine');
         setPage(1);
         loadApprovals();
@@ -652,7 +839,7 @@ export default function OAApproval() {
             <p className="text-xs text-slate-500 mt-0.5">通用审批流引擎 · 多级审批 · 附件存阿里云 OSS</p>
           </div>
           <div className="ml-auto">
-            <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-600 font-mono font-medium border border-emerald-100">v20.16.0</span>
+            <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-600 font-mono font-medium border border-emerald-100">v20.17.0</span>
           </div>
         </div>
       </div>
@@ -958,7 +1145,7 @@ export default function OAApproval() {
           onClick={() => setShowCreate(false)}
         >
           <div
-            className="bg-white rounded-2xl shadow-2xl max-w-lg w-full p-6"
+            className="bg-white rounded-2xl shadow-2xl max-w-xl w-full p-6 max-h-[90vh] overflow-y-auto"
             onClick={e => e.stopPropagation()}
           >
             <div className="flex items-center justify-between mb-5">
@@ -974,103 +1161,277 @@ export default function OAApproval() {
               </button>
             </div>
 
-            <div className="mb-4">
+            {/* v20.17.0：先选模板（支持按 business_type 过滤） */}
+            <div className="mb-4 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
               <label className="block text-xs font-medium text-slate-600 mb-1.5">
-                审批标题 <span className="text-red-400">*</span>
+                选择审批模板
               </label>
-              <input
-                type="text"
-                data-testid="oa-create-title"
-                className={`${inputClass} w-full`}
-                placeholder="请输入审批标题…"
-                value={createTitle}
-                onChange={e => setCreateTitle(e.target.value)}
-                autoFocus
-              />
+              <div className="flex gap-2">
+                <select
+                  className={`${inputClass} w-32 shrink-0`}
+                  value={flowTypeFilter}
+                  onChange={e => {
+                    setFlowTypeFilter(e.target.value);
+                    setSelectedFlowId('');
+                    setFormData({});
+                    setFieldAttachments({});
+                    setAttachments([]);
+                  }}
+                >
+                  <option value="">全部类型</option>
+                  {flowTypeChoices.map(type => (
+                    <option key={type} value={type}>{businessTypeLabel(type)}</option>
+                  ))}
+                </select>
+                <select
+                  data-testid="oa-create-flow-select"
+                  className={`${inputClass} flex-1 min-w-0`}
+                  value={selectedFlowId}
+                  onChange={e => handleSelectFlow(e.target.value)}
+                  disabled={flowsLoading}
+                >
+                  <option value="">不使用模板（旧版快速发起）</option>
+                  {filteredFlows.map(flow => (
+                    <option key={flow.id} value={String(flow.id)}>
+                      {flow.name}（{businessTypeLabel(flow.business_type)}）
+                      {Array.isArray(flow.form_schema) && flow.form_schema.length > 0
+                        ? ` · ${flow.form_schema.length} 个字段`
+                        : ' · 旧版表单'}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {flowsLoading && (
+                <p className="text-[11px] text-slate-400 mt-1.5">正在加载审批模板…</p>
+              )}
+              {selectedFlow && selectedSchema.length === 0 && (
+                <p className="text-[11px] text-amber-600 mt-1.5">当前模板使用旧版默认表单（标题 / 类型 / 说明 / 附件）</p>
+              )}
             </div>
 
-            <div className="mb-4">
-              <label className="block text-xs font-medium text-slate-600 mb-1.5">
-                审批类型 <span className="text-red-400">*</span>
-              </label>
-              <div className="flex gap-2 flex-wrap">
-                {APPROVAL_TYPES.map(t => (
-                  <button
-                    key={t}
-                    type="button"
-                    data-testid={`oa-create-type-${t}`}
-                    onClick={() => setCreateType(t)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-all ${
-                      createType === t
-                        ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
-                        : 'bg-white text-slate-500 border-slate-200 hover:border-slate-300'
-                    }`}
-                  >
-                    {t}
-                  </button>
+            {selectedFlow && selectedSchema.length > 0 ? (
+              <div className="mb-5 space-y-4">
+                {selectedSchema.map(field => (
+                  <div key={field.key} data-testid={`oa-form-field-${field.key}`}>
+                    <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                      {field.title}
+                      {field.required && <span className="text-red-400"> *</span>}
+                    </label>
+
+                    {field.type === 'text' && (
+                      <input
+                        type="text"
+                        data-testid={`oa-form-input-${field.key}`}
+                        className={inputClass}
+                        placeholder={field.placeholder || `请输入${field.title}`}
+                        value={formData[field.key] ?? field.default ?? ''}
+                        onChange={e => setFormData(prev => ({ ...prev, [field.key]: e.target.value }))}
+                      />
+                    )}
+
+                    {field.type === 'textarea' && (
+                      <textarea
+                        data-testid={`oa-form-input-${field.key}`}
+                        className={`${textareaClass} w-full h-20`}
+                        placeholder={field.placeholder || `请输入${field.title}`}
+                        value={formData[field.key] ?? field.default ?? ''}
+                        onChange={e => setFormData(prev => ({ ...prev, [field.key]: e.target.value }))}
+                      />
+                    )}
+
+                    {field.type === 'number' && (
+                      <input
+                        type="number"
+                        data-testid={`oa-form-input-${field.key}`}
+                        className={inputClass}
+                        placeholder={field.placeholder || `请输入${field.title}`}
+                        value={formData[field.key] ?? field.default ?? ''}
+                        onChange={e => setFormData(prev => ({ ...prev, [field.key]: e.target.value }))}
+                      />
+                    )}
+
+                    {field.type === 'date' && (
+                      <input
+                        type="date"
+                        data-testid={`oa-form-input-${field.key}`}
+                        className={inputClass}
+                        value={formData[field.key] ?? field.default ?? ''}
+                        onChange={e => setFormData(prev => ({ ...prev, [field.key]: e.target.value }))}
+                      />
+                    )}
+
+                    {field.type === 'select' && (
+                      <div className="flex gap-2 flex-wrap">
+                        {(field.options || []).map(option => (
+                          <button
+                            key={option}
+                            type="button"
+                            data-testid={`oa-form-option-${field.key}-${option}`}
+                            onClick={() => setFormData(prev => ({ ...prev, [field.key]: option }))}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-all ${
+                              formData[field.key] === option
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
+                                : 'bg-white text-slate-500 border-slate-200 hover:border-slate-300'
+                            }`}
+                          >
+                            {option}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {field.type === 'attachment' && (
+                      <div>
+                        {(fieldAttachments[field.key] || []).length > 0 && (
+                          <div className="mb-2 space-y-1">
+                            {(fieldAttachments[field.key] || []).map(att => (
+                              <div key={att.id} className="flex items-center justify-between text-xs bg-slate-50 rounded-lg px-3 py-1.5 border border-slate-100">
+                                <span className="text-slate-600 truncate max-w-[300px]">{att.file_name}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setFieldAttachments(prev => ({
+                                    ...prev,
+                                    [field.key]: (prev[field.key] || []).filter(a => a.id !== att.id),
+                                  }))}
+                                  className="text-red-400 hover:text-red-600 ml-2 shrink-0"
+                                >
+                                  <X size={14} />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {uploading && uploadFileName ? (
+                          <div className="w-full">
+                            <div className="flex items-center justify-between text-xs text-slate-500 mb-1.5">
+                              <span className="truncate max-w-[70%]">{uploadFileName}</span>
+                              <span className="font-mono text-emerald-600 font-medium">{uploadProgress}%</span>
+                            </div>
+                            <div className="w-full bg-slate-200 rounded-full h-2 overflow-hidden">
+                              <div
+                                className="bg-emerald-500 h-2 rounded-full transition-all duration-300 ease-out"
+                                style={{ width: `${uploadProgress}%` }}
+                              />
+                            </div>
+                          </div>
+                        ) : (
+                          <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border-2 border-dashed
+                            text-xs font-medium cursor-pointer transition-all
+                            border-slate-300 text-slate-500 hover:border-emerald-300 hover:text-emerald-600 hover:bg-emerald-50/30">
+                            <Upload size={14} /> 上传附件
+                            <input
+                              type="file"
+                              className="hidden"
+                              onChange={e => handleAttachmentUpload(e, field.key)}
+                            />
+                          </label>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 ))}
               </div>
-            </div>
+            ) : (
+              <>
+                <div className="mb-4">
+                  <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                    审批标题 <span className="text-red-400">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    data-testid="oa-create-title"
+                    className={`${inputClass} w-full`}
+                    placeholder="请输入审批标题…"
+                    value={createTitle}
+                    onChange={e => setCreateTitle(e.target.value)}
+                    autoFocus
+                  />
+                </div>
 
-            <div className="mb-4">
-              <label className="block text-xs font-medium text-slate-600 mb-1.5">
-                审批说明
-              </label>
-              <textarea
-                data-testid="oa-create-content"
-                className={`${textareaClass} w-full h-20`}
-                placeholder="可选，补充说明审批内容…"
-                value={createContent}
-                onChange={e => setCreateContent(e.target.value)}
-                maxLength={2000}
-              />
-            </div>
-
-            <div className="mb-5">
-              <label className="block text-xs font-medium text-slate-600 mb-2">
-                📎 附件（存阿里云 OSS）
-              </label>
-              {attachments.length > 0 && (
-                <div className="mb-2 space-y-1">
-                  {attachments.map(att => (
-                    <div key={att.id} className="flex items-center justify-between text-xs bg-slate-50 rounded-lg px-3 py-1.5 border border-slate-100">
-                      <span className="text-slate-600 truncate max-w-[300px]">{att.file_name}</span>
+                <div className="mb-4">
+                  <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                    审批类型 <span className="text-red-400">*</span>
+                  </label>
+                  <div className="flex gap-2 flex-wrap">
+                    {APPROVAL_TYPES.map(t => (
                       <button
-                        onClick={() => setAttachments(prev => prev.filter(a => a.id !== att.id))}
-                        className="text-red-400 hover:text-red-600 ml-2 shrink-0"
+                        key={t}
+                        type="button"
+                        data-testid={`oa-create-type-${t}`}
+                        onClick={() => setCreateType(t)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-all ${
+                          createType === t
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
+                            : 'bg-white text-slate-500 border-slate-200 hover:border-slate-300'
+                        }`}
                       >
-                        <X size={14} />
+                        {t}
                       </button>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
-              )}
 
-              {uploading && uploadFileName ? (
-                <div className="w-full">
-                  <div className="flex items-center justify-between text-xs text-slate-500 mb-1.5">
-                    <span className="truncate max-w-[70%]">{uploadFileName}</span>
-                    <span className="font-mono text-emerald-600 font-medium">{uploadProgress}%</span>
-                  </div>
-                  <div className="w-full bg-slate-200 rounded-full h-2 overflow-hidden">
-                    <div
-                      className="bg-emerald-500 h-2 rounded-full transition-all duration-300 ease-out"
-                      style={{ width: `${uploadProgress}%` }}
-                    />
-                  </div>
+                <div className="mb-4">
+                  <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                    审批说明
+                  </label>
+                  <textarea
+                    data-testid="oa-create-content"
+                    className={`${textareaClass} w-full h-20`}
+                    placeholder="可选，补充说明审批内容…"
+                    value={createContent}
+                    onChange={e => setCreateContent(e.target.value)}
+                    maxLength={2000}
+                  />
                 </div>
-              ) : (
-                <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border-2 border-dashed
-                  text-xs font-medium cursor-pointer transition-all
-                  border-slate-300 text-slate-500 hover:border-emerald-300 hover:text-emerald-600 hover:bg-emerald-50/30">
-                  <Upload size={14} /> 选择文件
-                  <input type="file" className="hidden" onChange={handleAttachmentUpload} />
-                </label>
-              )}
-              {!uploading && (
-                <span className="ml-2 text-[11px] text-slate-400">不限大小 · 分片直传 OSS</span>
-              )}
-            </div>
+
+                <div className="mb-5">
+                  <label className="block text-xs font-medium text-slate-600 mb-2">
+                    📎 附件（存阿里云 OSS）
+                  </label>
+                  {attachments.length > 0 && (
+                    <div className="mb-2 space-y-1">
+                      {attachments.map(att => (
+                        <div key={att.id} className="flex items-center justify-between text-xs bg-slate-50 rounded-lg px-3 py-1.5 border border-slate-100">
+                          <span className="text-slate-600 truncate max-w-[300px]">{att.file_name}</span>
+                          <button
+                            onClick={() => setAttachments(prev => prev.filter(a => a.id !== att.id))}
+                            className="text-red-400 hover:text-red-600 ml-2 shrink-0"
+                          >
+                            <X size={14} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {uploading && uploadFileName ? (
+                    <div className="w-full">
+                      <div className="flex items-center justify-between text-xs text-slate-500 mb-1.5">
+                        <span className="truncate max-w-[70%]">{uploadFileName}</span>
+                        <span className="font-mono text-emerald-600 font-medium">{uploadProgress}%</span>
+                      </div>
+                      <div className="w-full bg-slate-200 rounded-full h-2 overflow-hidden">
+                        <div
+                          className="bg-emerald-500 h-2 rounded-full transition-all duration-300 ease-out"
+                          style={{ width: `${uploadProgress}%` }}
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border-2 border-dashed
+                      text-xs font-medium cursor-pointer transition-all
+                      border-slate-300 text-slate-500 hover:border-emerald-300 hover:text-emerald-600 hover:bg-emerald-50/30">
+                      <Upload size={14} /> 选择文件
+                      <input type="file" className="hidden" onChange={handleAttachmentUpload} />
+                    </label>
+                  )}
+                  {!uploading && (
+                    <span className="ml-2 text-[11px] text-slate-400">不限大小 · 分片直传 OSS</span>
+                  )}
+                </div>
+              </>
+            )}
 
             <div className="flex justify-end gap-2">
               <button
@@ -1082,7 +1443,7 @@ export default function OAApproval() {
               <button
                 data-testid="oa-create-submit"
                 onClick={handleCreate}
-                disabled={creating || uploading || !createTitle.trim() || !createType}
+                disabled={creating || uploading || (selectedSchema.length > 0 ? false : (!createTitle.trim() || !createType))}
                 className="px-5 py-2 rounded-lg bg-emerald-600 text-white text-sm font-medium
                            hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed
                            transition-all flex items-center gap-1.5 shadow-sm shadow-emerald-200"
@@ -1339,6 +1700,73 @@ export default function OAApproval() {
                       </p>
                     )}
                   </section>
+
+                  {/* v20.17.0：动态表单字段值（使用 form_schema 的 title 作为 label） */}
+                  {(() => {
+                    const payload = detailData.request.payload && typeof detailData.request.payload === 'object'
+                      ? detailData.request.payload as Record<string, any>
+                      : {};
+                    const rawFormData = payload.form_data;
+                    if (!rawFormData || typeof rawFormData !== 'object' || Array.isArray(rawFormData)) {
+                      return null;
+                    }
+                    const entries = Object.entries(rawFormData);
+                    if (entries.length === 0) return null;
+                    const schema = Array.isArray(payload.form_schema) ? payload.form_schema : [];
+                    const attachments = Array.isArray(payload.attachments) ? payload.attachments : [];
+
+                    return (
+                      <section>
+                        <h4 className="text-xs font-semibold text-slate-600 mb-2">表单信息</h4>
+                        <div className="rounded-xl border border-slate-200 divide-y divide-slate-100">
+                          {entries.map(([key, value]) => {
+                            const fieldDef = schema.find((field: any) => field?.key === key);
+                            const label = fieldDef?.title || key;
+                            const isAttachment = fieldDef?.type === 'attachment' || (
+                              Array.isArray(value) &&
+                              value.length > 0 &&
+                              value.every((item: any) => typeof item === 'number')
+                            );
+                            let valueNode: ReactNode;
+                            if (isAttachment) {
+                              const ids = (Array.isArray(value) ? value : [value])
+                                .map(Number)
+                                .filter(Number.isFinite);
+                              const atts = attachments.filter((att: any) => ids.includes(Number(att?.id)));
+                              valueNode = atts.length > 0 ? (
+                                <div className="flex flex-wrap gap-2">
+                                  {atts.map((att: any) => (
+                                    <button
+                                      key={att.id}
+                                      type="button"
+                                      onClick={() => handleDownload(att)}
+                                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs bg-blue-50 text-blue-600 border border-blue-100 hover:bg-blue-100 transition-colors"
+                                    >
+                                      <File size={12} />
+                                      <span className="max-w-[180px] truncate">{att.file_name}</span>
+                                      <Download size={12} />
+                                    </button>
+                                  ))}
+                                </div>
+                              ) : <span className="text-slate-400">无附件</span>;
+                            } else if (Array.isArray(value)) {
+                              valueNode = <span>{value.join('、')}</span>;
+                            } else if (value === undefined || value === null || value === '') {
+                              valueNode = <span className="text-slate-400">-</span>;
+                            } else {
+                              valueNode = <span className="whitespace-pre-wrap break-words">{String(value)}</span>;
+                            }
+                            return (
+                              <div key={key} data-testid={`oa-detail-form-${key}`} className="flex gap-3 px-3 py-2 text-xs">
+                                <span className="w-24 shrink-0 text-slate-400">{label}</span>
+                                <div className="min-w-0 flex-1 text-slate-700">{valueNode}</div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </section>
+                    );
+                  })()}
 
                   {/* 审批链时间线 */}
                   <section>

@@ -7,7 +7,7 @@ import {
 // ============================================================
 // 类型
 // ============================================================
-export type PageKey = 'home' | 'myReports' | 'reportApproval' | 'qualifications' | 'siteHub' | 'print' | 'knowledgeBase' | 'myFiles' | 'oaApproval' | 'invoiceExtractor' | 'contractExtractor' | 'contractLedger' | 'settings';
+export type PageKey = 'home' | 'myReports' | 'reportApproval' | 'qualifications' | 'siteHub' | 'print' | 'knowledgeBase' | 'myFiles' | 'oaApproval' | 'oaFlowDesigner' | 'invoiceExtractor' | 'contractExtractor' | 'contractLedger' | 'settings';
 
 export interface NavItem {
   key: PageKey;
@@ -26,6 +26,7 @@ export const NAV_ITEMS: NavItem[] = [
   { key: 'knowledgeBase', label: '📚 企业知识库', icon: BookOpen },
   { key: 'myFiles',     label: '🗂️ 个人知识库', icon: FolderOpen },
   { key: 'oaApproval',  label: '📋 OA 审批',   icon: ClipboardList },
+  { key: 'oaFlowDesigner', label: '⚙️ 审批流设计', icon: Settings },
   { key: 'invoiceExtractor', label: '🧾 发票提取器', icon: Receipt },
   { key: 'contractExtractor', label: '📄 合同提取', icon: FileText },
   { key: 'contractLedger', label: '📑 合同台账', icon: FileSpreadsheet },
@@ -175,7 +176,7 @@ export default function Sidebar({
           {/* 底部：版本号
               ⚠️ 发版纪律：每次大的发版任务，必须顺手递增这里的版本号，
                  并保持与 package.json / README 等对外版本号一致。 */}
-          <div className="text-[10px] text-slate-400 text-center pb-1">System v20.16.0</div>
+          <div className="text-[10px] text-slate-400 text-center pb-1">System v20.17.0</div>
 
           {/* 折叠切换 */}
           <button
