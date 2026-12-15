@@ -64,6 +64,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     // ── 断言 OA 审批页面核心元素可见 ──
     await expect(page.getByRole('heading', { name: '📋 OA 审批' })).toBeVisible({ timeout: 10000 });
     await expect(page.getByRole('button', { name: '我发起的' })).toBeVisible({ timeout: 5000 });
+    await expect(page.getByRole('button', { name: '待我审批' })).toBeVisible({ timeout: 5000 });
+    await expect(page.getByRole('button', { name: '抄送我的' })).toBeVisible({ timeout: 5000 });
     await expect(page.getByRole('button', { name: '发起审批' })).toBeVisible({ timeout: 5000 });
 
     // ── 截图保存 ──
@@ -1593,8 +1595,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     const homeNav = page.getByRole('button', { name: '工作台首页' });
     await expect(homeNav).toHaveCSS('background-color', 'rgb(239, 246, 255)'); // blue-50
 
-    // v20.15.2 版本号
-    await expect(page.getByText('System v20.15.2')).toBeVisible();
+    // v20.16.0 版本号
+    await expect(page.getByText('System v20.16.0')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();

@@ -65,7 +65,7 @@ function enforceUploadSizeLimit(req, res, next) {
 const httpServer = http.createServer(app);
 const wss = new ws.WebSocketServer({ server: httpServer, path: '/ws' });
 
-function broadcastWeeklyReportEvent(payload) {
+function broadcastRealtimeEvent(payload) {
   const message = JSON.stringify({
     ...payload,
     timestamp: new Date().toISOString(),
@@ -80,6 +80,15 @@ function broadcastWeeklyReportEvent(payload) {
   });
 
   return delivered;
+}
+
+function broadcastWeeklyReportEvent(payload) {
+  return broadcastRealtimeEvent(payload);
+}
+
+// v20.16.0：通用审批流 WebSocket 广播（抄送等）
+function broadcastApprovalEvent(payload) {
+  return broadcastRealtimeEvent(payload);
 }
 
 wss.on('connection', (socket) => {
@@ -2065,6 +2074,19 @@ app.use(
     supabaseAdmin,
     authMiddleware,
     callAIText,
+  }),
+);
+
+// ============================================================
+// v20.16.0：通用审批流引擎 Phase 1 路由
+// ============================================================
+const { createOaApprovalRouter } = require('./oaApproval');
+app.use(
+  '/api',
+  createOaApprovalRouter({
+    supabaseAdmin,
+    authMiddleware,
+    broadcastApprovalEvent,
   }),
 );
 
@@ -10867,6 +10889,73 @@ app.post('/api/oa/attachments', authMiddleware, async (req, res) => {
   }
 });
 
+// v20.16.0：旧附件下载权限校验 — 仅发起人 / 审批链上的审批人 / 抄送人可下载
+async function canDownloadOaAttachment(attachment, req) {
+  const client = supabaseAdmin || supabase;
+  const identities = new Set(
+    [req.user?.id, req.user?.userId, req.user?.user_id]
+      .filter((value) => value !== undefined && value !== null && String(value).trim() !== '')
+      .map((value) => String(value).trim()),
+  );
+  if (identities.size === 0) return false;
+
+  // 上传者本人（通常为发起人）
+  if (attachment.uploader_id && identities.has(String(attachment.uploader_id))) {
+    return true;
+  }
+
+  // 旧版 OA 审批：申请人或当前审批人
+  if (attachment.approval_id) {
+    const { data: legacy } = await client
+      .from('oa_approvals')
+      .select('id, applicant_id, current_approver_id')
+      .eq('id', attachment.approval_id)
+      .maybeSingle();
+    if (legacy) {
+      if (legacy.applicant_id && identities.has(String(legacy.applicant_id))) return true;
+      if (legacy.current_approver_id && identities.has(String(legacy.current_approver_id))) return true;
+    }
+  }
+
+  // 新版审批引擎：附件 ID 保存在 approval_requests.payload.attachmentIds
+  const attachmentNumId = Number(attachment.id);
+  if (!Number.isInteger(attachmentNumId)) return false;
+
+  const { data: requests } = await client
+    .from('approval_requests')
+    .select('id, applicant_id, current_approver_id, status')
+    .contains('payload', { attachmentIds: [attachmentNumId] });
+
+  for (const request of requests || []) {
+    if (request.applicant_id && identities.has(String(request.applicant_id))) return true;
+    if (
+      request.status === 'pending' &&
+      request.current_approver_id &&
+      identities.has(String(request.current_approver_id))
+    ) {
+      return true;
+    }
+
+    const identityList = [...identities];
+    const [{ data: steps }, { data: ccs }] = await Promise.all([
+      client
+        .from('approval_steps')
+        .select('approver_id')
+        .eq('request_id', request.id)
+        .in('approver_id', identityList),
+      client
+        .from('approval_cc')
+        .select('cc_user_id')
+        .eq('request_id', request.id)
+        .in('cc_user_id', identityList),
+    ]);
+
+    if ((steps && steps.length > 0) || (ccs && ccs.length > 0)) return true;
+  }
+
+  return false;
+}
+
 // GET /api/oa/attachments/:id/download — 生成 OSS 签名下载链接（1小时有效）
 app.get('/api/oa/attachments/:id/download', authMiddleware, async (req, res) => {
   try {
@@ -10877,12 +10966,17 @@ app.get('/api/oa/attachments/:id/download', authMiddleware, async (req, res) => 
     const client = supabaseAdmin || supabase;
     const { data: attachment, error: findErr } = await client
       .from('oa_attachments')
-      .select('id, file_name, oss_key')
+      .select('id, file_name, oss_key, uploader_id, approval_id')
       .eq('id', req.params.id)
       .single();
 
     if (findErr || !attachment) {
       return res.status(404).json({ success: false, error: '附件不存在' });
+    }
+
+    const allowed = await canDownloadOaAttachment(attachment, req);
+    if (!allowed) {
+      return res.status(403).json({ success: false, error: '无权下载该附件' });
     }
 
     const signedUrl = ossClient.signatureUrl(attachment.oss_key, { expires: 3600 });

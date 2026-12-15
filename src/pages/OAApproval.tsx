@@ -2,8 +2,8 @@ import { useState, useEffect, useCallback } from 'react';
 import { toast } from 'sonner';
 import {
   FileText, Send, CheckCircle, Ban, Loader2, Plus,
-  Clock, UserCheck, ListFilter, ClipboardList,
-  Upload, File, Download, X, Trash2,
+  Clock, UserCheck, ClipboardList, Upload, File, Download, X,
+  Trash2, RotateCcw, Undo2, Bell, ChevronLeft, ChevronRight,
 } from 'lucide-react';
 
 // ============================================================
@@ -12,21 +12,70 @@ import {
 interface OAAttachment {
   id: number;
   file_name: string;
-  oss_key: string;
+  oss_key?: string;
   file_size: number;
+  created_at?: string;
 }
+
+interface ApprovalStep {
+  id: number;
+  request_id: number;
+  step_index: number;
+  approver_id: string;
+  approver_name: string;
+  action: string | null;
+  acted_at: string | null;
+  comment: string | null;
+  status: string;
+}
+
+interface ApprovalCc {
+  id: number;
+  request_id: number;
+  cc_user_id: string;
+  cc_user_name?: string;
+  read_at: string | null;
+}
+
+type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'returned' | 'cancelled';
 
 interface OAApproval {
   id: number;
+  source?: 'engine' | 'legacy';
   title: string;
   type: string;
+  business_type?: string;
   applicant_id: string;
   applicant_name: string;
-  status: 'pending' | 'approved' | 'rejected';
+  status: ApprovalStatus;
+  current_step_index?: number;
   current_approver_id: string | null;
+  currentApproverName?: string;
+  currentApprover?: { id: string; name: string } | null;
   content: string;
+  reject_reason?: string | null;
+  payload?: Record<string, any>;
   created_at: string;
-  oa_attachments: OAAttachment[];
+  updated_at?: string;
+  attachments?: OAAttachment[];
+  oa_attachments?: OAAttachment[];
+  steps?: ApprovalStep[];
+  totalSteps?: number;
+  ccId?: number;
+  ccReadAt?: string | null;
+}
+
+interface ApprovalDetailData {
+  request: OAApproval;
+  steps: ApprovalStep[];
+  cc: ApprovalCc[];
+}
+
+interface PaginationState {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
 }
 
 const APPROVAL_TYPES = ['报销', '合同', '用印', '请假', '其他'] as const;
@@ -44,13 +93,89 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function formatTime(value?: string | null): string {
+  if (!value) return '-';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return date.toLocaleString('zh-CN');
+}
+
+function statusBadge(status: string) {
+  switch (status) {
+    case 'pending':
+      return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-amber-50 text-amber-700 border border-amber-200">
+        <span className="size-1.5 rounded-full bg-amber-400" />待审批</span>;
+    case 'approved':
+      return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-green-50 text-green-700 border border-green-200">
+        <span className="size-1.5 rounded-full bg-green-500" />已通过</span>;
+    case 'rejected':
+      return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-red-50 text-red-700 border border-red-200">
+        <span className="size-1.5 rounded-full bg-red-500" />已驳回</span>;
+    case 'returned':
+      return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-orange-50 text-orange-700 border border-orange-200">
+        <span className="size-1.5 rounded-full bg-orange-400" />已退回</span>;
+    case 'cancelled':
+      return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
+        <span className="size-1.5 rounded-full bg-slate-400" />已撤回</span>;
+    default:
+      return <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">{status}</span>;
+  }
+}
+
+function stepStatusLabel(status: string): string {
+  switch (status) {
+    case 'pending': return '待审批';
+    case 'approved': return '已通过';
+    case 'rejected': return '已驳回';
+    case 'returned': return '已退回';
+    case 'skipped': return '已跳过';
+    case 'cancelled': return '已取消';
+    default: return status;
+  }
+}
+
+function stepStatusClass(status: string): string {
+  switch (status) {
+    case 'approved': return 'bg-green-50 text-green-700 border-green-200';
+    case 'rejected': return 'bg-red-50 text-red-700 border-red-200';
+    case 'returned': return 'bg-orange-50 text-orange-700 border-orange-200';
+    case 'cancelled': return 'bg-slate-100 text-slate-500 border-slate-200';
+    case 'pending': return 'bg-amber-50 text-amber-700 border-amber-200';
+    default: return 'bg-slate-100 text-slate-500 border-slate-200';
+  }
+}
+
+function buildLegacySteps(item: OAApproval): ApprovalStep[] {
+  const stepStatus = item.status === 'approved'
+    ? 'approved'
+    : item.status === 'rejected'
+      ? 'rejected'
+      : item.status === 'pending'
+        ? 'pending'
+        : 'cancelled';
+  return [{
+    id: -Math.abs(Number(item.id) || 1),
+    request_id: item.id,
+    step_index: 0,
+    approver_id: item.current_approver_id || '',
+    approver_name: item.currentApproverName || item.current_approver_id || '历史审批人',
+    action: item.status === 'approved' ? 'approve' : item.status === 'rejected' ? 'reject' : null,
+    acted_at: null,
+    comment: null,
+    status: stepStatus,
+  }];
+}
+
 // ============================================================
 // 组件
 // ============================================================
 export default function OAApproval() {
   // 列表
-  const [tab, setTab] = useState<'mine' | 'pending'>('mine');
+  const [tab, setTab] = useState<'mine' | 'pending' | 'cc'>('mine');
+  const [page, setPage] = useState(1);
+  const [limit] = useState(20);
   const [approvals, setApprovals] = useState<OAApproval[]>([]);
+  const [pagination, setPagination] = useState<PaginationState>({ page: 1, limit: 20, total: 0, totalPages: 1 });
   const [loading, setLoading] = useState(true);
 
   // 发起审批弹窗
@@ -60,25 +185,77 @@ export default function OAApproval() {
   const [createContent, setCreateContent] = useState('');
   const [creating, setCreating] = useState(false);
 
-  // 附件上传（v16.0：前端直传 OSS）
+  // 修改重提弹窗
+  const [resubmitItem, setResubmitItem] = useState<OAApproval | null>(null);
+  const [resubmitTitle, setResubmitTitle] = useState('');
+  const [resubmitContent, setResubmitContent] = useState('');
+  const [resubmitting, setResubmitting] = useState(false);
+
+  // 附件上传（v16.0：前端直传 OSS，上传链路保持不变）
   const [attachments, setAttachments] = useState<OAAttachment[]>([]);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadFileName, setUploadFileName] = useState('');
 
-  // 处理中
+  // 通过 / 驳回 / 退回修改 弹窗
+  const [actionDialog, setActionDialog] = useState<{ mode: 'approve' | 'reject' | 'return'; item: OAApproval } | null>(null);
+  const [actionComment, setActionComment] = useState('');
+  const [actionSubmitting, setActionSubmitting] = useState(false);
+
+  // 详情抽屉
+  const [detailItem, setDetailItem] = useState<OAApproval | null>(null);
+  const [detailData, setDetailData] = useState<ApprovalDetailData | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+
+  // 处理中（撤回/删除）
   const [processing, setProcessing] = useState(false);
 
   // ════════════════════════════════════════════════════════
-  // 加载列表
+  // 加载列表：新引擎 API；若引擎 SQL 尚未初始化则回退旧接口
   // ════════════════════════════════════════════════════════
-  const loadApprovals = useCallback(async () => {
-    setLoading(true);
+  const loadLegacyFallback = useCallback(async () => {
+    if (tab === 'cc') {
+      setApprovals([]);
+      return;
+    }
     try {
       const resp = await fetch(`/api/oa/approvals?tab=${tab}`);
       const json = await resp.json();
-      if (json.success) {
+      if (resp.ok && json.success) {
+        const items: OAApproval[] = (json.data || []).map((row: any) => ({
+          ...row,
+          source: 'legacy',
+          title: row.title || '',
+          type: row.type || '',
+          content: row.content || '',
+          attachments: row.oa_attachments || [],
+          totalSteps: 1,
+        }));
+        setApprovals(items);
+        setPagination({ page: 1, limit, total: items.length, totalPages: 1 });
+      } else {
+        setApprovals([]);
+      }
+    } catch {
+      setApprovals([]);
+    }
+  }, [tab, limit]);
+
+  const loadApprovals = useCallback(async () => {
+    setLoading(true);
+    try {
+      const resp = await fetch(`/api/oa/approval-requests?tab=${tab}&page=${page}&limit=${limit}`);
+      const json = await resp.json();
+      if (resp.ok && json.success) {
         setApprovals(json.data || []);
+        setPagination(json.pagination || {
+          page,
+          limit,
+          total: (json.data || []).length,
+          totalPages: 1,
+        });
+      } else if (json.code === 'ENGINE_NOT_INITIALIZED') {
+        await loadLegacyFallback();
       } else {
         toast.error('加载失败: ' + (json.error || '未知错误'));
       }
@@ -87,19 +264,40 @@ export default function OAApproval() {
     } finally {
       setLoading(false);
     }
-  }, [tab]);
+  }, [tab, page, limit, loadLegacyFallback]);
 
   useEffect(() => { loadApprovals(); }, [loadApprovals]);
 
+  // WebSocket：接收审批抄送事件后刷新列表
+  useEffect(() => {
+    let socket: WebSocket | null = null;
+    try {
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      socket = new WebSocket(`${protocol}//${window.location.host}/ws`);
+      socket.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg.type === 'approval_cc' || String(msg.type || '').startsWith('approval_')) {
+            loadApprovals();
+          }
+        } catch {
+          // ignore non-json messages
+        }
+      };
+    } catch {
+      // WebSocket 不可用时不影响主流程
+    }
+    return () => {
+      try { socket?.close(); } catch { /* ignore */ }
+    };
+  }, [loadApprovals]);
+
   // ════════════════════════════════════════════════════════
-  // v16.3: 前端直传 OSS — STS 凭证 + 分片上传 + 详细日志 + 真实进度条
+  // v16.3: 前端直传 OSS — STS 凭证 + 分片上传 + 进度条（保持不变）
   // ════════════════════════════════════════════════════════
   const handleAttachmentUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-
-    console.log('🚀 [OA上传] 开始上传，文件大小:', file.size, '字节 (', formatSize(file.size), ')');
-    console.log('🚀 [OA上传] 文件名:', file.name, '类型:', file.type);
 
     setUploading(true);
     setUploadProgress(0);
@@ -107,26 +305,15 @@ export default function OAApproval() {
     const inputEl = e.target;
 
     try {
-      // 1. 获取 STS 临时凭证
-      console.log('🔄 [OA上传] 正在获取 STS 临时凭证...');
       const tokenResp = await fetch('/api/oa/oss-token');
-      console.log('🌐 [OA上传] STS 接口 HTTP 状态:', tokenResp.status);
       const tokenJson = await tokenResp.json();
-      console.log('🔑 [OA上传] STS 凭证已获取, success:', tokenJson.success);
       if (!tokenJson.success) {
-        console.error('❌ [OA上传] 获取上传凭证失败:', tokenJson);
         toast.error('获取上传凭证失败: ' + (tokenJson.error || '未知错误'));
         return;
       }
       const { credentials, region, bucket } = tokenJson;
-      console.log('🔑 [OA上传] region:', region, 'bucket:', bucket);
-      console.log('🔑 [OA上传] STS accessKeyId 前缀:', credentials.accessKeyId?.slice(0, 8) + '...');
-      console.log('🔑 [OA上传] STS securityToken 长度:', credentials.securityToken?.length || 0);
 
-      // 2. 创建 OSS 客户端（使用 STS 临时凭证）
-      console.log('📦 [OA上传] 正在加载 ali-oss SDK...');
       const OSS = (await import('ali-oss')).default;
-      console.log('📦 [OA上传] ali-oss SDK 加载完成，正在实例化 OSS 客户端...');
       const client = new OSS({
         region,
         accessKeyId: credentials.accessKeyId,
@@ -135,30 +322,20 @@ export default function OAApproval() {
         bucket,
         secure: true,
       });
-      console.log('📦 [OA上传] OSS 实例已创建，region:', region, 'bucket:', bucket);
 
-      // 3. 生成 OSS 存储路径
       const now = new Date();
       const year = now.getFullYear();
       const month = String(now.getMonth() + 1).padStart(2, '0');
       const ossKey = `oa_attachments/${year}/${month}/${Date.now()}_${Math.random().toString(36).slice(2, 8)}_${file.name}`;
-      console.log('🗂️ [OA上传] OSS 存储路径:', ossKey);
 
-      // 4. 分片上传 + 进度回调
-      console.log('📤 [OA上传] 开始 multipartUpload，文件大小:', formatSize(file.size));
       const startTime = Date.now();
       await client.multipartUpload(ossKey, file, {
         progress: (p: number) => {
-          const pct = Math.floor(p * 100);
-          console.log('📈 [OA上传] 上传进度:', pct + '%');
-          setUploadProgress(pct);
+          setUploadProgress(Math.floor(p * 100));
         },
       });
       const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
-      console.log(`✅ [OA上传] 上传完成: ${ossKey}, size: ${file.size}, 耗时: ${elapsed}s`);
 
-      // 5. 上传成功后，调用后端存库（仅传元数据）
-      console.log('💾 [OA上传] 正在保存附件记录到后端...');
       const saveResp = await fetch('/api/oa/attachments', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -169,25 +346,18 @@ export default function OAApproval() {
         }),
       });
       const saveJson = await saveResp.json();
-      console.log('💾 [OA上传] 后端保存结果:', saveJson.success);
       if (saveJson.success) {
         setAttachments(prev => [...prev, saveJson.data]);
         toast.success('附件上传成功 (' + formatSize(file.size) + ', 耗时 ' + elapsed + 's)');
       } else {
-        console.error('❌ [OA上传] 文件已上传但记录失败:', saveJson);
         toast.error('文件已上传但记录失败: ' + (saveJson.error || '未知错误'));
       }
     } catch (err: any) {
-      console.error('❌ [OA上传] 上传失败 —— 完整错误:', err);
-      console.error('❌ [OA上传] 错误消息:', err.message);
-      console.error('❌ [OA上传] 错误堆栈:', err.stack);
-      toast.error('上传失败，请检查网络或打开控制台查看详情: ' + (err.message || '网络错误'));
+      toast.error('上传失败: ' + (err.message || '网络错误'));
     } finally {
-      console.log('🏁 [OA上传] finally 清理，重置上传状态');
       setUploading(false);
       setUploadProgress(0);
       setUploadFileName('');
-      // 重置 input
       if (inputEl) inputEl.value = '';
     }
   };
@@ -215,10 +385,17 @@ export default function OAApproval() {
   };
 
   // ════════════════════════════════════════════════════════
-  // 发起审批
+  // 发起审批（新引擎）
   // ════════════════════════════════════════════════════════
+  const openCreateModal = () => {
+    setCreateTitle('');
+    setCreateType('');
+    setCreateContent('');
+    setAttachments([]);
+    setShowCreate(true);
+  };
+
   const handleCreate = async () => {
-    // v16.11.2: 防呆 — 禁止在上传未完成时提交
     if (uploading) {
       toast.error('请等待附件上传完成后再提交');
       return;
@@ -228,7 +405,7 @@ export default function OAApproval() {
 
     setCreating(true);
     try {
-      const resp = await fetch('/api/oa/approvals', {
+      const resp = await fetch('/api/oa/approval-requests', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -239,7 +416,7 @@ export default function OAApproval() {
         }),
       });
       const json = await resp.json();
-      if (json.success) {
+      if (resp.ok && json.success) {
         toast.success('审批已提交');
         setShowCreate(false);
         setCreateTitle('');
@@ -247,6 +424,7 @@ export default function OAApproval() {
         setCreateContent('');
         setAttachments([]);
         setTab('mine');
+        setPage(1);
         loadApprovals();
       } else {
         toast.error('提交失败: ' + (json.error || '未知错误'));
@@ -259,16 +437,87 @@ export default function OAApproval() {
   };
 
   // ════════════════════════════════════════════════════════
-  // 审批通过
+  // 修改重提
   // ════════════════════════════════════════════════════════
-  const handleApprove = async (id: number) => {
-    if (processing) return;
-    setProcessing(true);
+  const openResubmitModal = (item: OAApproval) => {
+    setResubmitItem(item);
+    setResubmitTitle(item.title || '');
+    setResubmitContent(item.content || '');
+    setAttachments(item.attachments || []);
+  };
+
+  const handleResubmit = async () => {
+    if (!resubmitItem) return;
+    if (uploading) {
+      toast.error('请等待附件上传完成后再提交');
+      return;
+    }
+    if (!resubmitTitle.trim()) { toast.error('请填写审批标题'); return; }
+
+    setResubmitting(true);
     try {
-      const resp = await fetch(`/api/oa/approvals/${id}/approve`, { method: 'PUT' });
+      const resp = await fetch(`/api/oa/approval-requests/${resubmitItem.id}/resubmit`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: resubmitTitle.trim(),
+          content: resubmitContent.trim(),
+          attachmentIds: attachments.map(a => a.id),
+        }),
+      });
       const json = await resp.json();
-      if (json.success) {
-        toast.success('已通过');
+      if (resp.ok && json.success) {
+        toast.success(json.data?.message || '已重新提交');
+        setResubmitItem(null);
+        setAttachments([]);
+        loadApprovals();
+      } else {
+        toast.error('重提失败: ' + (json.error || '未知错误'));
+      }
+    } catch (err: any) {
+      toast.error('重提异常: ' + (err.message || '无法连接服务器'));
+    } finally {
+      setResubmitting(false);
+    }
+  };
+
+  // ════════════════════════════════════════════════════════
+  // 通过 / 驳回 / 退回修改（弹窗确认）
+  // ════════════════════════════════════════════════════════
+  const openActionDialog = (mode: 'approve' | 'reject' | 'return', item: OAApproval) => {
+    setActionComment('');
+    setActionDialog({ mode, item });
+  };
+
+  const submitAction = async () => {
+    if (!actionDialog) return;
+    const { mode, item } = actionDialog;
+    const comment = actionComment.trim();
+    const isLegacy = item.source === 'legacy';
+    const requiresReason = mode !== 'approve' && !isLegacy;
+    if (requiresReason && !comment) {
+      toast.error(mode === 'reject' ? '驳回必须填写原因' : '退回修改必须填写原因');
+      return;
+    }
+
+    setActionSubmitting(true);
+    try {
+      let resp: Response;
+      if (isLegacy) {
+        const legacyPath = mode === 'approve' ? 'approve' : 'reject';
+        resp = await fetch(`/api/oa/approvals/${item.id}/${legacyPath}`, { method: 'PUT' });
+      } else {
+        resp = await fetch(`/api/oa/approval-requests/${item.id}/${mode}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ comment, reason: comment }),
+        });
+      }
+      const json = await resp.json();
+      if (resp.ok && json.success) {
+        toast.success(json.data?.message || (mode === 'approve' ? '已通过' : mode === 'reject' ? '已驳回' : '已退回修改'));
+        setActionDialog(null);
+        setActionComment('');
         loadApprovals();
       } else {
         toast.error('操作失败: ' + (json.error || '未知错误'));
@@ -276,44 +525,41 @@ export default function OAApproval() {
     } catch (err: any) {
       toast.error('操作异常: ' + (err.message || '无法连接服务器'));
     } finally {
-      setProcessing(false);
+      setActionSubmitting(false);
     }
   };
 
   // ════════════════════════════════════════════════════════
-  // 审批驳回
+  // 撤回（新引擎）/ 删除（旧版接口）
   // ════════════════════════════════════════════════════════
-  const handleReject = async (id: number) => {
+  const handleCancel = async (item: OAApproval) => {
     if (processing) return;
-    if (!window.confirm('确定要驳回该审批吗？')) return;
+    if (!window.confirm('确定要撤回该审批吗？撤回后不可恢复。')) return;
     setProcessing(true);
     try {
-      const resp = await fetch(`/api/oa/approvals/${id}/reject`, { method: 'PUT' });
+      const resp = await fetch(`/api/oa/approval-requests/${item.id}/cancel`, { method: 'POST' });
       const json = await resp.json();
-      if (json.success) {
-        toast.success('已驳回');
+      if (resp.ok && json.success) {
+        toast.success(json.data?.message || '审批已撤回');
         loadApprovals();
       } else {
-        toast.error('操作失败: ' + (json.error || '未知错误'));
+        toast.error('撤回失败: ' + (json.error || '未知错误'));
       }
     } catch (err: any) {
-      toast.error('操作异常: ' + (err.message || '无法连接服务器'));
+      toast.error('撤回异常: ' + (err.message || '无法连接服务器'));
     } finally {
       setProcessing(false);
     }
   };
 
-  // ════════════════════════════════════════════════════════
-  // v16.14: 删除审批（仅申请人可删）
-  // ════════════════════════════════════════════════════════
-  const handleDelete = async (id: number) => {
+  const handleDeleteLegacy = async (item: OAApproval) => {
     if (processing) return;
-    if (!window.confirm('⚠️ 确定要删除该审批记录吗？该操作不可逆。')) return;
+    if (!window.confirm('确定要删除该历史审批记录吗？该操作不可逆。')) return;
     setProcessing(true);
     try {
-      const resp = await fetch(`/api/oa/approvals/${id}`, { method: 'DELETE' });
+      const resp = await fetch(`/api/oa/approvals/${item.id}`, { method: 'DELETE' });
       const json = await resp.json();
-      if (json.success) {
+      if (resp.ok && json.success) {
         toast.success('审批记录已删除');
         loadApprovals();
       } else {
@@ -327,21 +573,68 @@ export default function OAApproval() {
   };
 
   // ════════════════════════════════════════════════════════
-  // 状态徽章
+  // 抄送已读
   // ════════════════════════════════════════════════════════
-  const statusBadge = (status: string) => {
-    switch (status) {
-      case 'pending':
-        return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-amber-50 text-amber-700 border border-amber-200">
-          <span className="size-1.5 rounded-full bg-amber-400" />待审批</span>;
-      case 'approved':
-        return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-green-50 text-green-700 border border-green-200">
-          <span className="size-1.5 rounded-full bg-green-500" />已通过</span>;
-      case 'rejected':
-        return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-red-50 text-red-700 border border-red-200">
-          <span className="size-1.5 rounded-full bg-red-500" />已驳回</span>;
+  const markCcRead = async (item: OAApproval) => {
+    if (!item.ccId || item.ccReadAt) return;
+    try {
+      const resp = await fetch(`/api/oa/approval-requests/${item.id}/cc/${item.ccId}/read`, { method: 'POST' });
+      const json = await resp.json();
+      if (resp.ok && json.success) {
+        setApprovals(prev => prev.map(a => (
+          a.id === item.id && a.source === item.source
+            ? { ...a, ccReadAt: json.data?.read_at || new Date().toISOString() }
+            : a
+        )));
+        if (detailItem && detailItem.id === item.id && detailItem.source === item.source) {
+          setDetailItem(prev => (prev ? { ...prev, ccReadAt: json.data?.read_at || new Date().toISOString() } : prev));
+        }
+      }
+    } catch {
+      // ignore
     }
   };
+
+  // ════════════════════════════════════════════════════════
+  // 审批详情抽屉
+  // ════════════════════════════════════════════════════════
+  const openDetail = async (item: OAApproval) => {
+    setDetailItem(item);
+    setDetailData(null);
+    setDetailLoading(true);
+    try {
+      if (item.source === 'legacy') {
+        setDetailData({
+          request: item,
+          steps: buildLegacySteps(item),
+          cc: [],
+        });
+      } else {
+        const resp = await fetch(`/api/oa/approval-requests/${item.id}`);
+        const json = await resp.json();
+        if (!resp.ok || !json.success) {
+          throw new Error(json.error || '加载详情失败');
+        }
+        setDetailData(json.data);
+        if (tab === 'cc' && item.ccId && !item.ccReadAt) {
+          await markCcRead(item);
+        }
+      }
+    } catch (err: any) {
+      toast.error(err?.message || '加载审批详情失败');
+    } finally {
+      setDetailLoading(false);
+    }
+  };
+
+  const closeDetail = () => {
+    setDetailItem(null);
+    setDetailData(null);
+    setDetailLoading(false);
+  };
+
+  const currentPage = pagination.page || page;
+  const totalPages = pagination.totalPages || 1;
 
   // ============================================================
   // 渲染
@@ -356,22 +649,21 @@ export default function OAApproval() {
           </div>
           <div>
             <h1 className="text-lg font-bold text-slate-900">📋 OA 审批</h1>
-            <p className="text-xs text-slate-500 mt-0.5">审批流管理 · 附件存阿里云 OSS</p>
+            <p className="text-xs text-slate-500 mt-0.5">通用审批流引擎 · 多级审批 · 附件存阿里云 OSS</p>
           </div>
           <div className="ml-auto">
-            <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-600 font-mono font-medium border border-emerald-100">v17.3.0</span>
+            <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-600 font-mono font-medium border border-emerald-100">v20.16.0</span>
           </div>
         </div>
       </div>
 
       <div className="px-4 md:px-6 py-5 max-w-[1200px]">
-        {/* ════════════════════════════════════════════════════════ */}
         {/* Tab + 发起按钮 */}
-        {/* ════════════════════════════════════════════════════════ */}
         <div className="flex items-center justify-between mb-5 flex-wrap gap-3">
           <div className="flex items-center gap-1 bg-white rounded-xl border border-slate-200 p-1">
             <button
-              onClick={() => setTab('mine')}
+              data-testid="oa-tab-mine"
+              onClick={() => { setTab('mine'); setPage(1); }}
               className={`px-4 py-2 rounded-lg text-sm font-medium transition-all flex items-center gap-2 ${
                 tab === 'mine' ? 'bg-emerald-50 text-emerald-700' : 'text-slate-500 hover:text-slate-700'
               }`}
@@ -380,23 +672,39 @@ export default function OAApproval() {
               我发起的
             </button>
             <button
-              onClick={() => setTab('pending')}
+              data-testid="oa-tab-pending"
+              onClick={() => { setTab('pending'); setPage(1); }}
               className={`px-4 py-2 rounded-lg text-sm font-medium transition-all flex items-center gap-2 ${
                 tab === 'pending' ? 'bg-amber-50 text-amber-700' : 'text-slate-500 hover:text-slate-700'
               }`}
             >
               <Clock size={15} />
               待我审批
-              {approvals.filter(a => a.status === 'pending').length > 0 && (
+              {tab === 'pending' && approvals.filter(a => a.status === 'pending').length > 0 && (
                 <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-200 text-amber-800 font-bold">
                   {approvals.filter(a => a.status === 'pending').length}
+                </span>
+              )}
+            </button>
+            <button
+              data-testid="oa-tab-cc"
+              onClick={() => { setTab('cc'); setPage(1); }}
+              className={`px-4 py-2 rounded-lg text-sm font-medium transition-all flex items-center gap-2 ${
+                tab === 'cc' ? 'bg-sky-50 text-sky-700' : 'text-slate-500 hover:text-slate-700'
+              }`}
+            >
+              <Bell size={15} />
+              抄送我的
+              {tab === 'cc' && approvals.filter(a => !a.ccReadAt).length > 0 && (
+                <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-sky-200 text-sky-800 font-bold">
+                  {approvals.filter(a => !a.ccReadAt).length}
                 </span>
               )}
             </button>
           </div>
 
           <button
-            onClick={() => setShowCreate(true)}
+            onClick={openCreateModal}
             className="px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-medium
                        hover:bg-emerald-500 transition-all flex items-center gap-2 shadow-sm shadow-emerald-200"
           >
@@ -405,9 +713,7 @@ export default function OAApproval() {
           </button>
         </div>
 
-        {/* ════════════════════════════════════════════════════════ */}
         {/* 审批列表 */}
-        {/* ════════════════════════════════════════════════════════ */}
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
           {loading ? (
             <div className="flex items-center justify-center py-20">
@@ -416,107 +722,231 @@ export default function OAApproval() {
           ) : approvals.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-20 text-slate-400 gap-3">
               <ClipboardList size={48} className="text-slate-200" />
-              <p className="text-sm">{tab === 'mine' ? '你还没有发起过审批' : '没有待审批的事项'}</p>
+              <p className="text-sm">
+                {tab === 'mine' ? '你还没有发起过审批' : tab === 'pending' ? '没有待审批的事项' : '暂无抄送给你的审批'}
+              </p>
             </div>
           ) : (
             <div className="divide-y divide-slate-100">
-              {approvals.map(item => (
-                <div key={item.id} className="p-5 hover:bg-slate-50/50 transition-colors">
-                  <div className="flex items-start justify-between gap-4">
-                    {/* 左侧信息 */}
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 mb-1.5 flex-wrap">
-                        <h3 className="text-sm font-semibold text-slate-800">{item.title}</h3>
-                        <span className="inline-block px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600 border border-slate-200">
-                          {item.type}
-                        </span>
-                        {statusBadge(item.status)}
-                      </div>
-
-                      <div className="flex items-center gap-3 text-xs text-slate-400 mt-1.5 flex-wrap">
-                        <span className="flex items-center gap-1">
-                          <UserCheck size={12} />
-                          {item.applicant_name}
-                        </span>
-                        <span>
-                          {new Date(item.created_at).toLocaleString('zh-CN')}
-                        </span>
-                      </div>
-
-                      {item.content && (
-                        <p className="text-xs text-slate-500 mt-2 bg-slate-50 rounded-lg p-2.5 border border-slate-100">
-                          {item.content}
-                        </p>
-                      )}
-
-                      {/* 附件列表 */}
-                      {item.oa_attachments && item.oa_attachments.length > 0 && (
-                        <div className="mt-2 flex items-center gap-2 flex-wrap">
-                          {item.oa_attachments.map(att => (
-                            <button
-                              key={att.id}
-                              onClick={() => handleDownload(att)}
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs
-                                         bg-blue-50 text-blue-600 border border-blue-100
-                                         hover:bg-blue-100 transition-colors"
-                              title={`下载 ${att.file_name}`}
-                            >
-                              <File size={12} />
-                              <span className="max-w-[120px] truncate">{att.file_name}</span>
-                              <Download size={12} />
-                            </button>
-                          ))}
+              {approvals.map(item => {
+                const itemAttachments = item.attachments || item.oa_attachments || [];
+                const isLegacy = item.source === 'legacy';
+                const rowKey = `${item.source || 'engine'}-${item.id}`;
+                return (
+                  <div key={rowKey} data-testid={`oa-item-${rowKey}`} className="p-5 hover:bg-slate-50/50 transition-colors">
+                    <div className="flex items-start justify-between gap-4">
+                      {/* 左侧信息 */}
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-2 mb-1.5 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => openDetail(item)}
+                            className="text-sm font-semibold text-slate-800 hover:text-emerald-700 text-left"
+                          >
+                            {item.title}
+                          </button>
+                          {isLegacy && (
+                            <span className="inline-block px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-500 border border-slate-200">
+                              旧版
+                            </span>
+                          )}
+                          <span className="inline-block px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600 border border-slate-200">
+                            {item.type}
+                          </span>
+                          {statusBadge(item.status)}
+                          {tab === 'cc' && item.ccId && (
+                            item.ccReadAt
+                              ? <span className="text-[11px] text-slate-400">已读</span>
+                              : <span className="text-[11px] text-sky-600 font-medium">未读</span>
+                          )}
                         </div>
-                      )}
-                    </div>
 
-                    {/* 右侧操作按钮 */}
-                    {/* 待审批：通过/驳回 */}
-                    {tab === 'pending' && item.status === 'pending' && (
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          onClick={() => handleApprove(item.id)}
-                          disabled={processing}
-                          className="px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-600 text-xs font-medium
-                                     hover:bg-emerald-100 border border-emerald-200 transition-colors
-                                     flex items-center gap-1.5 disabled:opacity-50"
-                        >
-                          <CheckCircle size={13} />
-                          通过
-                        </button>
-                        <button
-                          onClick={() => handleReject(item.id)}
-                          disabled={processing}
-                          className="px-3 py-1.5 rounded-lg bg-red-50 text-red-500 text-xs font-medium
-                                     hover:bg-red-100 border border-red-200 transition-colors
-                                     flex items-center gap-1.5 disabled:opacity-50"
-                        >
-                          <Ban size={13} />
-                          驳回
-                        </button>
+                        <div className="flex items-center gap-3 text-xs text-slate-400 mt-1.5 flex-wrap">
+                          <span className="flex items-center gap-1">
+                            <UserCheck size={12} />
+                            {item.applicant_name || item.applicant_id}
+                          </span>
+                          <span>{formatTime(item.created_at)}</span>
+                          {item.current_approver_id && item.status === 'pending' && (
+                            <span className="text-amber-600">
+                              当前审批人：{item.currentApproverName || item.currentApprover?.name || item.current_approver_id}
+                            </span>
+                          )}
+                          {typeof item.totalSteps === 'number' && item.totalSteps > 0 && !isLegacy && (
+                            <span>第 {(item.current_step_index ?? 0) + 1} / {item.totalSteps} 级</span>
+                          )}
+                        </div>
+
+                        {item.content && (
+                          <p className="text-xs text-slate-500 mt-2 bg-slate-50 rounded-lg p-2.5 border border-slate-100 whitespace-pre-wrap">
+                            {item.content}
+                          </p>
+                        )}
+
+                        {item.reject_reason && (
+                          <p className="text-xs text-orange-700 mt-2 bg-orange-50 rounded-lg p-2.5 border border-orange-100">
+                            {item.status === 'rejected' ? '驳回原因' : '退回原因'}：{item.reject_reason}
+                          </p>
+                        )}
+
+                        {itemAttachments.length > 0 && (
+                          <div className="mt-2 flex items-center gap-2 flex-wrap">
+                            {itemAttachments.map(att => (
+                              <button
+                                key={att.id}
+                                onClick={() => handleDownload(att)}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs
+                                           bg-blue-50 text-blue-600 border border-blue-100
+                                           hover:bg-blue-100 transition-colors"
+                                title={`下载 ${att.file_name}`}
+                              >
+                                <File size={12} />
+                                <span className="max-w-[120px] truncate">{att.file_name}</span>
+                                <Download size={12} />
+                              </button>
+                            ))}
+                          </div>
+                        )}
                       </div>
-                    )}
-                    {/* v16.14: 我发起的 → 删除按钮 */}
-                    {tab === 'mine' && (
-                      <div className="flex items-center gap-2 shrink-0">
+
+                      {/* 右侧操作按钮 */}
+                      <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end max-w-[260px]">
                         <button
-                          onClick={() => handleDelete(item.id)}
-                          disabled={processing}
-                          className="px-3 py-1.5 rounded-lg bg-red-50 text-red-500 text-xs font-medium
-                                     hover:bg-red-100 border border-red-200 transition-colors
-                                     flex items-center gap-1.5 disabled:opacity-50"
+                          type="button"
+                          onClick={() => openDetail(item)}
+                          className="px-3 py-1.5 rounded-lg bg-slate-50 text-slate-600 text-xs font-medium hover:bg-slate-100 border border-slate-200 transition-colors"
                         >
-                          <Trash2 size={13} />
-                          删除
+                          详情
                         </button>
+
+                        {/* 待我审批：通过 / 驳回 / 退回修改 */}
+                        {tab === 'pending' && item.status === 'pending' && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openActionDialog('approve', item)}
+                              disabled={processing}
+                              className="px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-600 text-xs font-medium
+                                         hover:bg-emerald-100 border border-emerald-200 transition-colors
+                                         flex items-center gap-1.5 disabled:opacity-50"
+                            >
+                              <CheckCircle size={13} />
+                              通过
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openActionDialog('reject', item)}
+                              disabled={processing}
+                              className="px-3 py-1.5 rounded-lg bg-red-50 text-red-500 text-xs font-medium
+                                         hover:bg-red-100 border border-red-200 transition-colors
+                                         flex items-center gap-1.5 disabled:opacity-50"
+                            >
+                              <Ban size={13} />
+                              驳回
+                            </button>
+                            {!isLegacy && (
+                              <button
+                                type="button"
+                                onClick={() => openActionDialog('return', item)}
+                                disabled={processing}
+                                className="px-3 py-1.5 rounded-lg bg-orange-50 text-orange-600 text-xs font-medium
+                                           hover:bg-orange-100 border border-orange-200 transition-colors
+                                           flex items-center gap-1.5 disabled:opacity-50"
+                              >
+                                <Undo2 size={13} />
+                                退回修改
+                              </button>
+                            )}
+                          </>
+                        )}
+
+                        {/* 我发起的 */}
+                        {tab === 'mine' && (
+                          <>
+                            {isLegacy ? (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteLegacy(item)}
+                                disabled={processing}
+                                className="px-3 py-1.5 rounded-lg bg-red-50 text-red-500 text-xs font-medium
+                                           hover:bg-red-100 border border-red-200 transition-colors
+                                           flex items-center gap-1.5 disabled:opacity-50"
+                              >
+                                <Trash2 size={13} />
+                                删除
+                              </button>
+                            ) : item.status === 'pending' ? (
+                              <button
+                                type="button"
+                                data-testid="oa-action-cancel"
+                                onClick={() => handleCancel(item)}
+                                disabled={processing}
+                                className="px-3 py-1.5 rounded-lg bg-slate-50 text-slate-600 text-xs font-medium
+                                           hover:bg-slate-100 border border-slate-200 transition-colors
+                                           flex items-center gap-1.5 disabled:opacity-50"
+                              >
+                                <Undo2 size={13} />
+                                撤回
+                              </button>
+                            ) : item.status === 'returned' ? (
+                              <button
+                                type="button"
+                                data-testid="oa-action-resubmit"
+                                onClick={() => openResubmitModal(item)}
+                                disabled={processing}
+                                className="px-3 py-1.5 rounded-lg bg-orange-50 text-orange-600 text-xs font-medium
+                                           hover:bg-orange-100 border border-orange-200 transition-colors
+                                           flex items-center gap-1.5 disabled:opacity-50"
+                              >
+                                <RotateCcw size={13} />
+                                修改重提
+                              </button>
+                            ) : null}
+                          </>
+                        )}
+
+                        {/* 抄送我的 */}
+                        {tab === 'cc' && item.ccId && !item.ccReadAt && (
+                          <button
+                            type="button"
+                            onClick={() => markCcRead(item)}
+                            className="px-3 py-1.5 rounded-lg bg-sky-50 text-sky-600 text-xs font-medium
+                                       hover:bg-sky-100 border border-sky-200 transition-colors"
+                          >
+                            标记已读
+                          </button>
+                        )}
                       </div>
-                    )}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
+
+        {/* 分页 */}
+        {totalPages > 1 && (
+          <div className="flex items-center justify-center gap-3 mt-4 text-xs text-slate-500">
+            <button
+              type="button"
+              disabled={currentPage <= 1}
+              onClick={() => setPage(p => Math.max(1, p - 1))}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 bg-white disabled:opacity-40"
+            >
+              <ChevronLeft size={14} /> 上一页
+            </button>
+            <span>第 {currentPage} / {totalPages} 页（共 {pagination.total} 条）</span>
+            <button
+              type="button"
+              disabled={currentPage >= totalPages}
+              onClick={() => setPage(p => Math.min(totalPages, p + 1))}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 bg-white disabled:opacity-40"
+            >
+              下一页 <ChevronRight size={14} />
+            </button>
+          </div>
+        )}
       </div>
 
       {/* ════════════════════════════════════════════════════════ */}
@@ -544,13 +974,13 @@ export default function OAApproval() {
               </button>
             </div>
 
-            {/* 标题 */}
             <div className="mb-4">
               <label className="block text-xs font-medium text-slate-600 mb-1.5">
                 审批标题 <span className="text-red-400">*</span>
               </label>
               <input
                 type="text"
+                data-testid="oa-create-title"
                 className={`${inputClass} w-full`}
                 placeholder="请输入审批标题…"
                 value={createTitle}
@@ -559,7 +989,6 @@ export default function OAApproval() {
               />
             </div>
 
-            {/* 类型 */}
             <div className="mb-4">
               <label className="block text-xs font-medium text-slate-600 mb-1.5">
                 审批类型 <span className="text-red-400">*</span>
@@ -569,6 +998,7 @@ export default function OAApproval() {
                   <button
                     key={t}
                     type="button"
+                    data-testid={`oa-create-type-${t}`}
                     onClick={() => setCreateType(t)}
                     className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-all ${
                       createType === t
@@ -582,12 +1012,12 @@ export default function OAApproval() {
               </div>
             </div>
 
-            {/* 内容 */}
             <div className="mb-4">
               <label className="block text-xs font-medium text-slate-600 mb-1.5">
                 审批说明
               </label>
               <textarea
+                data-testid="oa-create-content"
                 className={`${textareaClass} w-full h-20`}
                 placeholder="可选，补充说明审批内容…"
                 value={createContent}
@@ -596,13 +1026,10 @@ export default function OAApproval() {
               />
             </div>
 
-            {/* 附件 */}
             <div className="mb-5">
               <label className="block text-xs font-medium text-slate-600 mb-2">
                 📎 附件（存阿里云 OSS）
               </label>
-
-              {/* 已上传附件 */}
               {attachments.length > 0 && (
                 <div className="mb-2 space-y-1">
                   {attachments.map(att => (
@@ -619,7 +1046,6 @@ export default function OAApproval() {
                 </div>
               )}
 
-              {/* 上传按钮 + 进度条 */}
               {uploading && uploadFileName ? (
                 <div className="w-full">
                   <div className="flex items-center justify-between text-xs text-slate-500 mb-1.5">
@@ -634,17 +1060,11 @@ export default function OAApproval() {
                   </div>
                 </div>
               ) : (
-                <label className={`
-                  inline-flex items-center gap-2 px-4 py-2 rounded-lg border-2 border-dashed
+                <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border-2 border-dashed
                   text-xs font-medium cursor-pointer transition-all
-                  border-slate-300 text-slate-500 hover:border-emerald-300 hover:text-emerald-600 hover:bg-emerald-50/30
-                `}>
+                  border-slate-300 text-slate-500 hover:border-emerald-300 hover:text-emerald-600 hover:bg-emerald-50/30">
                   <Upload size={14} /> 选择文件
-                  <input
-                    type="file"
-                    className="hidden"
-                    onChange={handleAttachmentUpload}
-                  />
+                  <input type="file" className="hidden" onChange={handleAttachmentUpload} />
                 </label>
               )}
               {!uploading && (
@@ -652,7 +1072,6 @@ export default function OAApproval() {
               )}
             </div>
 
-            {/* 操作按钮 */}
             <div className="flex justify-end gap-2">
               <button
                 onClick={() => setShowCreate(false)}
@@ -661,6 +1080,7 @@ export default function OAApproval() {
                 取消
               </button>
               <button
+                data-testid="oa-create-submit"
                 onClick={handleCreate}
                 disabled={creating || uploading || !createTitle.trim() || !createType}
                 className="px-5 py-2 rounded-lg bg-emerald-600 text-white text-sm font-medium
@@ -670,6 +1090,335 @@ export default function OAApproval() {
                 {creating ? <Loader2 size={14} className="animate-spin" /> : uploading ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
                 {creating ? '提交中…' : uploading ? '⏳ 附件上传中，请稍候…' : '提交审批'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ════════════════════════════════════════════════════════ */}
+      {/* 修改重提弹窗 */}
+      {/* ════════════════════════════════════════════════════════ */}
+      {resubmitItem && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setResubmitItem(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl max-w-lg w-full p-6"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-5">
+              <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
+                <RotateCcw size={16} className="text-orange-500" />
+                修改并重新提交
+              </h3>
+              <button
+                onClick={() => setResubmitItem(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {resubmitItem.reject_reason && (
+              <p className="mb-4 text-xs text-orange-700 bg-orange-50 rounded-lg p-2.5 border border-orange-100">
+                退回原因：{resubmitItem.reject_reason}
+              </p>
+            )}
+
+            <div className="mb-4">
+              <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                审批类型
+              </label>
+              <div className="text-sm text-slate-700">{resubmitItem.type}</div>
+            </div>
+
+            <div className="mb-4">
+              <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                审批标题 <span className="text-red-400">*</span>
+              </label>
+              <input
+                type="text"
+                data-testid="oa-resubmit-title"
+                className={`${inputClass} w-full`}
+                value={resubmitTitle}
+                onChange={e => setResubmitTitle(e.target.value)}
+              />
+            </div>
+
+            <div className="mb-4">
+              <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                审批说明
+              </label>
+              <textarea
+                data-testid="oa-resubmit-content"
+                className={`${textareaClass} w-full h-20`}
+                value={resubmitContent}
+                onChange={e => setResubmitContent(e.target.value)}
+                maxLength={2000}
+              />
+            </div>
+
+            <div className="mb-5">
+              <label className="block text-xs font-medium text-slate-600 mb-2">
+                📎 附件（存阿里云 OSS）
+              </label>
+              {attachments.length > 0 && (
+                <div className="mb-2 space-y-1">
+                  {attachments.map(att => (
+                    <div key={att.id} className="flex items-center justify-between text-xs bg-slate-50 rounded-lg px-3 py-1.5 border border-slate-100">
+                      <span className="text-slate-600 truncate max-w-[300px]">{att.file_name}</span>
+                      <button
+                        onClick={() => setAttachments(prev => prev.filter(a => a.id !== att.id))}
+                        className="text-red-400 hover:text-red-600 ml-2 shrink-0"
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {uploading && uploadFileName ? (
+                <div className="w-full">
+                  <div className="flex items-center justify-between text-xs text-slate-500 mb-1.5">
+                    <span className="truncate max-w-[70%]">{uploadFileName}</span>
+                    <span className="font-mono text-emerald-600 font-medium">{uploadProgress}%</span>
+                  </div>
+                  <div className="w-full bg-slate-200 rounded-full h-2 overflow-hidden">
+                    <div
+                      className="bg-emerald-500 h-2 rounded-full transition-all duration-300 ease-out"
+                      style={{ width: `${uploadProgress}%` }}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border-2 border-dashed
+                  text-xs font-medium cursor-pointer transition-all
+                  border-slate-300 text-slate-500 hover:border-emerald-300 hover:text-emerald-600 hover:bg-emerald-50/30">
+                  <Upload size={14} /> 添加附件
+                  <input type="file" className="hidden" onChange={handleAttachmentUpload} />
+                </label>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => setResubmitItem(null)}
+                className="px-4 py-2 rounded-lg text-slate-600 text-sm hover:bg-slate-100 transition-colors"
+              >
+                取消
+              </button>
+              <button
+                data-testid="oa-resubmit-submit"
+                onClick={handleResubmit}
+                disabled={resubmitting || uploading || !resubmitTitle.trim()}
+                className="px-5 py-2 rounded-lg bg-emerald-600 text-white text-sm font-medium
+                           hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed
+                           transition-all flex items-center gap-1.5 shadow-sm shadow-emerald-200"
+              >
+                {resubmitting ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
+                {resubmitting ? '提交中…' : '重新提交'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ════════════════════════════════════════════════════════ */}
+      {/* 通过 / 驳回 / 退回修改 确认弹窗 */}
+      {/* ════════════════════════════════════════════════════════ */}
+      {actionDialog && (
+        <div
+          className="fixed inset-0 z-[70] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setActionDialog(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6"
+            onClick={e => e.stopPropagation()}
+          >
+            <h3 className="text-sm font-bold text-slate-800 mb-3">
+              {actionDialog.mode === 'approve' ? '通过审批' : actionDialog.mode === 'reject' ? '驳回审批' : '退回修改'}
+              <span className="ml-2 font-normal text-slate-500">「{actionDialog.item.title}」</span>
+            </h3>
+            <label className="block text-xs font-medium text-slate-600 mb-1.5">
+              {actionDialog.mode === 'approve' ? '审批意见（可选）' : actionDialog.mode === 'reject' ? '驳回原因（必填）' : '退回原因（必填）'}
+            </label>
+            <textarea
+              data-testid="oa-action-comment"
+              className={`${textareaClass} w-full h-24`}
+              placeholder={actionDialog.mode === 'approve' ? '可填写审批意见…' : '请填写原因…'}
+              value={actionComment}
+              onChange={e => setActionComment(e.target.value)}
+              maxLength={2000}
+              autoFocus
+            />
+            <div className="flex justify-end gap-2 mt-4">
+              <button
+                onClick={() => setActionDialog(null)}
+                className="px-4 py-2 rounded-lg text-slate-600 text-sm hover:bg-slate-100 transition-colors"
+              >
+                取消
+              </button>
+              <button
+                data-testid="oa-action-submit"
+                onClick={submitAction}
+                disabled={actionSubmitting}
+                className={`px-5 py-2 rounded-lg text-white text-sm font-medium transition-all flex items-center gap-1.5 disabled:opacity-50 ${
+                  actionDialog.mode === 'approve'
+                    ? 'bg-emerald-600 hover:bg-emerald-500'
+                    : actionDialog.mode === 'reject'
+                      ? 'bg-red-500 hover:bg-red-400'
+                      : 'bg-orange-500 hover:bg-orange-400'
+                }`}
+              >
+                {actionSubmitting && <Loader2 size={14} className="animate-spin" />}
+                确认{actionDialog.mode === 'approve' ? '通过' : actionDialog.mode === 'reject' ? '驳回' : '退回'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ════════════════════════════════════════════════════════ */}
+      {/* 审批详情抽屉 */}
+      {/* ════════════════════════════════════════════════════════ */}
+      {detailItem && (
+        <div
+          data-testid="oa-detail-drawer"
+          className="fixed inset-0 z-[80] flex justify-end"
+        >
+          <div className="absolute inset-0 bg-black/40" onClick={closeDetail} />
+          <div className="relative h-full w-full max-w-xl bg-white shadow-2xl overflow-y-auto">
+            <div className="sticky top-0 z-10 bg-white/95 backdrop-blur border-b border-slate-200 px-5 py-4 flex items-center justify-between">
+              <div className="min-w-0">
+                <p className="text-[11px] text-slate-400">审批详情</p>
+                <h3 className="text-base font-bold text-slate-800 truncate">{detailItem.title}</h3>
+              </div>
+              <button
+                onClick={closeDetail}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 shrink-0"
+                aria-label="关闭详情"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-5">
+              {detailLoading ? (
+                <div className="flex items-center justify-center py-16">
+                  <Loader2 size={28} className="animate-spin text-slate-300" />
+                </div>
+              ) : detailData ? (
+                <>
+                  {/* 基本信息 */}
+                  <section className="rounded-xl border border-slate-200 p-4 space-y-2">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600 border border-slate-200">
+                        {detailData.request.type}
+                      </span>
+                      {statusBadge(detailData.request.status)}
+                      {detailData.request.source === 'legacy' && (
+                        <span className="px-1.5 py-0.5 rounded text-[10px] bg-slate-100 text-slate-500 border border-slate-200">旧版</span>
+                      )}
+                    </div>
+                    <div className="text-xs text-slate-500 space-y-1">
+                      <p>发起人：{detailData.request.applicant_name || detailData.request.applicant_id}</p>
+                      <p>发起时间：{formatTime(detailData.request.created_at)}</p>
+                      {detailData.request.currentApproverName && detailData.request.status === 'pending' && (
+                        <p>当前审批人：{detailData.request.currentApproverName}</p>
+                      )}
+                      {detailData.request.reject_reason && (
+                        <p className="text-orange-700">
+                          {detailData.request.status === 'rejected' ? '驳回原因' : '退回原因'}：{detailData.request.reject_reason}
+                        </p>
+                      )}
+                    </div>
+                    {detailData.request.content && (
+                      <p className="text-xs text-slate-600 bg-slate-50 rounded-lg p-3 border border-slate-100 whitespace-pre-wrap">
+                        {detailData.request.content}
+                      </p>
+                    )}
+                  </section>
+
+                  {/* 审批链时间线 */}
+                  <section>
+                    <h4 className="text-xs font-semibold text-slate-600 mb-2">审批链</h4>
+                    {detailData.steps.length === 0 ? (
+                      <p className="text-xs text-slate-400">暂无审批步骤</p>
+                    ) : (
+                      <ol className="space-y-2">
+                        {detailData.steps.map(step => (
+                          <li key={step.id} className="flex gap-3 rounded-xl border border-slate-200 p-3">
+                            <div className="size-6 shrink-0 rounded-full bg-slate-100 text-slate-500 text-[11px] font-bold flex items-center justify-center">
+                              {step.step_index + 1}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-sm font-medium text-slate-800">
+                                  {step.approver_name || step.approver_id || '审批人'}
+                                </span>
+                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium border ${stepStatusClass(step.status)}`}>
+                                  {stepStatusLabel(step.status)}
+                                </span>
+                              </div>
+                              {step.acted_at && (
+                                <p className="text-[11px] text-slate-400 mt-1">处理时间：{formatTime(step.acted_at)}</p>
+                              )}
+                              {step.comment && (
+                                <p className="text-xs text-slate-600 mt-1.5 bg-slate-50 rounded-lg p-2 border border-slate-100 whitespace-pre-wrap">
+                                  {step.action === 'return' ? '退回意见：' : step.action === 'reject' ? '驳回原因：' : '审批意见：'}
+                                  {step.comment}
+                                </p>
+                              )}
+                            </div>
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                  </section>
+
+                  {/* 抄送 */}
+                  {detailData.cc.length > 0 && (
+                    <section>
+                      <h4 className="text-xs font-semibold text-slate-600 mb-2">抄送人</h4>
+                      <div className="flex flex-wrap gap-2">
+                        {detailData.cc.map(cc => (
+                          <span key={cc.id} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs bg-sky-50 text-sky-700 border border-sky-100">
+                            <Bell size={12} />
+                            {cc.cc_user_name || cc.cc_user_id}
+                            <span className="text-[10px] text-slate-400">{cc.read_at ? '已读' : '未读'}</span>
+                          </span>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
+                  {/* 附件 */}
+                  <section>
+                    <h4 className="text-xs font-semibold text-slate-600 mb-2">附件</h4>
+                    {(detailData.request.attachments || []).length === 0 ? (
+                      <p className="text-xs text-slate-400">无附件</p>
+                    ) : (
+                      <div className="flex flex-wrap gap-2">
+                        {(detailData.request.attachments || []).map(att => (
+                          <button
+                            key={att.id}
+                            onClick={() => handleDownload(att)}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs bg-blue-50 text-blue-600 border border-blue-100 hover:bg-blue-100 transition-colors"
+                          >
+                            <File size={12} />
+                            <span className="max-w-[200px] truncate">{att.file_name}</span>
+                            <span className="text-[10px] text-blue-400">{formatSize(att.file_size)}</span>
+                            <Download size={12} />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                </>
+              ) : (
+                <p className="text-xs text-slate-400">暂无详情</p>
+              )}
             </div>
           </div>
         </div>
