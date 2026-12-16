@@ -73,7 +73,16 @@ interface ApprovalDetailData {
 
 type FormFieldType =
   | 'text' | 'textarea' | 'number' | 'date' | 'select' | 'attachment'
-  | 'radio' | 'checkbox' | 'dateRange' | 'user' | 'department' | 'description';
+  | 'radio' | 'checkbox' | 'dateRange' | 'user' | 'department' | 'description'
+  | 'table';
+
+interface TableColumnDef {
+  key: string;
+  type: 'text' | 'number' | 'date' | 'select';
+  title: string;
+  required?: boolean;
+  options?: string[];
+}
 
 interface FlowFormField {
   key: string;
@@ -83,6 +92,7 @@ interface FlowFormField {
   colSpan?: number;
   placeholder?: string;
   options?: string[];
+  columns?: TableColumnDef[];
   default?: any;
 }
 
@@ -150,6 +160,17 @@ function businessTypeLabel(type: string): string {
 
 function flowEmoji(businessType: string): string {
   return BUSINESS_TYPE_EMOJI[businessType] || '✨';
+}
+
+// v20.19.0：明细表格 required 时预填 1 行空行，其余默认 0 行
+function buildInitialFormData(schema: FlowFormField[]): Record<string, any> {
+  const data: Record<string, any> = {};
+  for (const field of schema) {
+    if (field.type === 'table' && field.required) {
+      data[field.key] = [{}];
+    }
+  }
+  return data;
 }
 
 /** v20.17.1：审批步数摘要，如「2 级审批 · 1 级抄送」 */
@@ -382,15 +403,15 @@ export default function OAApproval() {
         toast.error('未找到指定审批模板，请手动选择');
         return;
       }
+      const schema = Array.isArray(flow.form_schema) ? flow.form_schema : [];
       setCreateTitle('');
       setCreateType('');
       setCreateContent('');
       setAttachments([]);
-      setFormData({});
+      setFormData(buildInitialFormData(schema));
       setFieldAttachments({});
       setFlowSearch('');
       setSelectedFlowId(String(flow.id));
-      const schema = Array.isArray(flow.form_schema) ? flow.form_schema : [];
       if (schema.length === 0) {
         setCreateType(BUSINESS_TO_TYPE_LABEL[flow.business_type] || flow.business_type);
       }
@@ -611,12 +632,15 @@ export default function OAApproval() {
     setCreateTitle('');
     setCreateType('');
     setCreateContent('');
-    setFormData({});
     setFieldAttachments({});
     setAttachments([]);
     const flow = flowDefs.find((item) => String(item.id) === flowIdValue);
-    if (!flow) return;
+    if (!flow) {
+      setFormData({});
+      return;
+    }
     const schema = Array.isArray(flow.form_schema) ? flow.form_schema : [];
+    setFormData(buildInitialFormData(schema));
     if (schema.length === 0) {
       const mappedType = BUSINESS_TO_TYPE_LABEL[flow.business_type];
       if (mappedType) setCreateType(mappedType);
@@ -639,7 +663,28 @@ export default function OAApproval() {
   const validateDynamicForm = (): string[] => {
     const missing: string[] = [];
     for (const field of selectedSchema) {
-      if (!field.required || field.type === 'description') continue;
+      if (field.type === 'description') continue;
+      if (field.type === 'table') {
+        const rows = Array.isArray(formData[field.key]) ? formData[field.key] : [];
+        const cols = Array.isArray(field.columns) ? field.columns : [];
+        if (field.required && rows.length === 0) {
+          missing.push(`${field.title || field.key}（至少填写 1 行）`);
+          continue;
+        }
+        rows.forEach((row: any, rowIndex: number) => {
+          cols.forEach((col) => {
+            const raw = row?.[col.key];
+            const empty = raw === undefined || raw === null || String(raw).trim() === '';
+            if (empty) {
+              if (col.required) missing.push(`第 ${rowIndex + 1} 行 · ${col.title || col.key}`);
+            } else if (col.type === 'select' && Array.isArray(col.options) && !col.options.includes(String(raw))) {
+              missing.push(`第 ${rowIndex + 1} 行 · ${col.title || col.key}（选项无效）`);
+            }
+          });
+        });
+        continue;
+      }
+      if (!field.required) continue;
       if (field.type === 'attachment') {
         if ((fieldAttachments[field.key] || []).length === 0) {
           missing.push(field.title || field.key);
@@ -961,7 +1006,7 @@ export default function OAApproval() {
             <p className="text-xs text-slate-500 mt-0.5">通用审批流引擎 · 多级审批 · 附件存阿里云 OSS</p>
           </div>
           <div className="ml-auto">
-            <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-600 font-mono font-medium border border-emerald-100">v20.18.0</span>
+            <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-600 font-mono font-medium border border-emerald-100">v20.19.0</span>
           </div>
         </div>
       </div>
@@ -1098,14 +1143,11 @@ export default function OAApproval() {
                                        transition-all flex items-start gap-3"
                           >
                             <div className="size-10 shrink-0 rounded-xl bg-slate-50 group-hover:bg-emerald-50 flex items-center justify-center text-xl">
-                              {flowEmoji(flow.business_type)}
+                              {FLOW_CATEGORY_EMOJI[resolveFlowCategory(flow)] || '📁'}
                             </div>
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-2">
                                 <span className="text-sm font-semibold text-slate-800 truncate">{flow.name}</span>
-                                <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 border border-slate-200">
-                                  {businessTypeLabel(flow.business_type)}
-                                </span>
                                 {isEmptySchema && (
                                   <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 border border-slate-200">
                                     旧版表单
@@ -1392,19 +1434,19 @@ export default function OAApproval() {
         <div className="px-4 md:px-6 pb-6 max-w-[1200px]">
           <div
             data-testid="oa-create-form-view"
-            className="bg-white rounded-2xl border border-slate-200 shadow-sm max-w-3xl p-6"
+            className="bg-white rounded-2xl border border-slate-200 shadow-sm max-w-5xl p-6"
           >
             <div className="flex items-center justify-between gap-3 mb-5">
               <div className="flex items-center gap-3 min-w-0">
                 <div className="size-10 shrink-0 rounded-xl bg-emerald-50 flex items-center justify-center text-xl">
-                  {selectedFlow ? flowEmoji(selectedFlow.business_type) : '📝'}
+                  {selectedFlow ? (FLOW_CATEGORY_EMOJI[resolveFlowCategory(selectedFlow)] || '📁') : '📝'}
                 </div>
                 <div className="min-w-0">
                   <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
                     <span className="truncate">{selectedFlow ? selectedFlow.name : '快速发起审批'}</span>
                     {selectedFlow && (
                       <span className="shrink-0 px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600 border border-slate-200">
-                        {businessTypeLabel(selectedFlow.business_type)}
+                        {resolveFlowCategory(selectedFlow)}
                       </span>
                     )}
                   </h3>
@@ -1632,6 +1674,96 @@ export default function OAApproval() {
                         ))}
                       </select>
                     )}
+
+                    {field.type === 'table' && (() => {
+                      const columns = Array.isArray(field.columns) ? field.columns : [];
+                      const rows: Record<string, any>[] = Array.isArray(formData[field.key]) ? formData[field.key] : [];
+                      const updateRows = (nextRows: Record<string, any>[]) => {
+                        setFormData(prev => ({ ...prev, [field.key]: nextRows }));
+                      };
+                      const updateCell = (rowIndex: number, colKey: string, value: string) => {
+                        updateRows(rows.map((row, i) => (i === rowIndex ? { ...row, [colKey]: value } : row)));
+                      };
+                      return (
+                        <div
+                          data-testid={`oa-form-table-${field.key}`}
+                          className="overflow-x-auto rounded-lg border border-slate-200"
+                        >
+                          <table className="min-w-full text-xs">
+                            <thead className="bg-slate-50 text-slate-500">
+                              <tr>
+                                {columns.map(col => (
+                                  <th key={col.key} className="px-3 py-2 text-left font-medium whitespace-nowrap">
+                                    {col.title || col.key}
+                                    {col.required && <span className="text-red-400"> *</span>}
+                                  </th>
+                                ))}
+                                <th className="px-2 py-2 w-10" />
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {rows.length === 0 ? (
+                                <tr>
+                                  <td colSpan={columns.length + 1} className="px-3 py-4 text-center text-slate-400">
+                                    暂无明细，请点击下方「添加一行」
+                                  </td>
+                                </tr>
+                              ) : rows.map((row, rowIndex) => (
+                                <tr key={rowIndex} data-testid={`oa-form-table-row-${field.key}-${rowIndex}`}>
+                                  {columns.map(col => (
+                                    <td key={col.key} className="px-2 py-2 align-top">
+                                      {col.type === 'select' ? (
+                                        <select
+                                          data-testid={`oa-form-table-cell-${field.key}-${rowIndex}-${col.key}`}
+                                          className={`${inputClass} w-full min-w-[100px]`}
+                                          value={row[col.key] ?? ''}
+                                          onChange={e => updateCell(rowIndex, col.key, e.target.value)}
+                                        >
+                                          <option value="">请选择</option>
+                                          {(col.options || []).map(option => (
+                                            <option key={option} value={option}>{option}</option>
+                                          ))}
+                                        </select>
+                                      ) : (
+                                        <input
+                                          type={col.type === 'number' ? 'number' : col.type === 'date' ? 'date' : 'text'}
+                                          data-testid={`oa-form-table-cell-${field.key}-${rowIndex}-${col.key}`}
+                                          className={`${inputClass} w-full min-w-[90px]`}
+                                          placeholder={col.title || col.key}
+                                          value={row[col.key] ?? ''}
+                                          onChange={e => updateCell(rowIndex, col.key, e.target.value)}
+                                        />
+                                      )}
+                                    </td>
+                                  ))}
+                                  <td className="px-2 py-2 align-top">
+                                    <button
+                                      type="button"
+                                      data-testid={`oa-form-table-remove-${field.key}-${rowIndex}`}
+                                      onClick={() => updateRows(rows.filter((_, i) => i !== rowIndex))}
+                                      title="删除行"
+                                      className="p-1.5 rounded-lg text-red-400 hover:bg-red-50"
+                                    >
+                                      <Trash2 size={14} />
+                                    </button>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                          <div className="border-t border-slate-100 p-2">
+                            <button
+                              type="button"
+                              data-testid={`oa-form-table-add-${field.key}`}
+                              onClick={() => updateRows([...rows, {}])}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100"
+                            >
+                              <Plus size={13} /> 添加一行
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     {field.type === 'attachment' && (
                       <div>
@@ -2115,6 +2247,43 @@ export default function OAApproval() {
                                   ))}
                                 </div>
                               ) : <span className="text-slate-400">无附件</span>;
+                            } else if (fieldType === 'table') {
+                              const columns: TableColumnDef[] = Array.isArray(fieldDef?.columns) ? fieldDef.columns : [];
+                              const rows: Record<string, any>[] = Array.isArray(value) ? value : [];
+                              valueNode = rows.length === 0 ? (
+                                <span className="text-slate-400">无明细</span>
+                              ) : (
+                                <div
+                                  data-testid={`oa-detail-table-${key}`}
+                                  className="overflow-x-auto rounded-lg border border-slate-200"
+                                >
+                                  <table className="min-w-full text-xs">
+                                    <thead className="bg-slate-50 text-slate-500">
+                                      <tr>
+                                        {columns.map(col => (
+                                          <th key={col.key} className="px-2.5 py-1.5 text-left font-medium whitespace-nowrap">
+                                            {col.title || col.key}
+                                          </th>
+                                        ))}
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-100">
+                                      {rows.map((row, rowIndex) => (
+                                        <tr key={rowIndex} data-testid={`oa-detail-table-row-${key}-${rowIndex}`}>
+                                          {columns.map(col => {
+                                            const cell = row?.[col.key];
+                                            return (
+                                              <td key={col.key} className="px-2.5 py-1.5 text-slate-700 whitespace-nowrap">
+                                                {cell === undefined || cell === null || cell === '' ? '-' : String(cell)}
+                                              </td>
+                                            );
+                                          })}
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              );
                             } else if (
                               fieldType === 'dateRange' ||
                               (value && typeof value === 'object' && !Array.isArray(value) && ('start' in (value as any) || 'end' in (value as any)))

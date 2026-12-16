@@ -58,13 +58,15 @@ function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-// v20.18.0：字段类型扩展（6 种新类型）
+// v20.18.0：字段类型扩展（6 种新类型）；v20.19.0：新增明细表格 table
 const LEGACY_FIELD_TYPES = ['text', 'textarea', 'number', 'date', 'select', 'attachment'];
-const NEW_FIELD_TYPES = ['radio', 'checkbox', 'dateRange', 'user', 'department', 'description'];
+const NEW_FIELD_TYPES = ['radio', 'checkbox', 'dateRange', 'user', 'department', 'description', 'table'];
 const FORM_FIELD_TYPES = new Set([...LEGACY_FIELD_TYPES, ...NEW_FIELD_TYPES]);
+const TABLE_COLUMN_TYPES = new Set(['text', 'number', 'date', 'select']);
 const FORM_FIELD_COLSPANS = new Set([1, 2, 3, 6]);
 const FLOW_BUSINESS_TYPE_REGEX = /^(reimbursement|contract|seal|leave|other|custom_[A-Za-z0-9]+)$/;
 const FORM_FIELD_KEY_REGEX = /^[a-z][a-z0-9_]{0,39}$/;
+const TABLE_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
 function normalizeColSpan(value) {
   const num = Number(value);
@@ -117,6 +119,7 @@ function isMissingValue(value) {
 // v20.18.0：按字段类型判断必填是否缺失
 function isFieldValueMissing(field, value) {
   if (field.type === 'description') return false;
+  if (field.type === 'table') return false; // 明细表格在 normalizeTableValue 中做行级校验
   if (field.type === 'dateRange') {
     if (!isPlainObject(value)) return true;
     return String(value.start || '').trim() === '' || String(value.end || '').trim() === '';
@@ -125,6 +128,68 @@ function isFieldValueMissing(field, value) {
     return !Array.isArray(value) || value.length === 0;
   }
   return isMissingValue(value);
+}
+
+// v20.19.0：明细表格 form_data 行校验与规范化
+function normalizeTableValue(field, rawValue) {
+  const rows = rawValue === undefined || rawValue === null ? [] : rawValue;
+  if (!Array.isArray(rows)) {
+    return { error: `字段「${field.title}」必须为对象数组` };
+  }
+  const columns = Array.isArray(field.columns) ? field.columns : [];
+  if (field.required && rows.length === 0) {
+    return { error: `字段「${field.title}」为必填，至少填写 1 行明细` };
+  }
+
+  const normalizedRows = [];
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+    const row = rows[rowIndex];
+    if (!isPlainObject(row)) {
+      return { error: `「${field.title}」第 ${rowIndex + 1} 行格式错误` };
+    }
+    const normalizedRow = {};
+    for (const col of columns) {
+      if (!isPlainObject(col)) continue;
+      const colKey = String(col.key || '');
+      if (!colKey) continue;
+      const raw = row[colKey];
+      const isEmpty = raw === undefined || raw === null || String(raw).trim() === '';
+      const colLabel = col.title || colKey;
+
+      if (isEmpty) {
+        if (col.required) {
+          return { error: `「${field.title}」第 ${rowIndex + 1} 行 · ${colLabel} 不能为空` };
+        }
+        continue; // 空的可选列省略
+      }
+
+      if (col.type === 'number') {
+        const num = Number(raw);
+        if (!Number.isFinite(num)) {
+          return { error: `「${field.title}」第 ${rowIndex + 1} 行 · ${colLabel} 必须为数字` };
+        }
+        normalizedRow[colKey] = num;
+      } else if (col.type === 'date') {
+        const str = String(raw).trim();
+        if (!TABLE_DATE_REGEX.test(str) || Number.isNaN(Date.parse(str))) {
+          return { error: `「${field.title}」第 ${rowIndex + 1} 行 · ${colLabel} 日期格式须为 YYYY-MM-DD` };
+        }
+        normalizedRow[colKey] = str;
+      } else if (col.type === 'select') {
+        const str = String(raw).trim();
+        const options = Array.isArray(col.options) ? col.options.map(String) : [];
+        if (!options.includes(str)) {
+          return { error: `「${field.title}」第 ${rowIndex + 1} 行 · ${colLabel} 的值「${str}」不在可选范围内` };
+        }
+        normalizedRow[colKey] = str;
+      } else {
+        normalizedRow[colKey] = String(raw).trim();
+      }
+    }
+    normalizedRows.push(normalizedRow);
+  }
+
+  return { value: normalizedRows };
 }
 
 function normalizeAttachmentIdList(value) {
@@ -432,9 +497,10 @@ async function validateFlowDefinition(body, client) {
   else if (!FLOW_CATEGORY_SET.has(category)) {
     errors.push(`所属分类只能为白名单之一：${FLOW_CATEGORIES.join(' / ')}`);
   }
-  const businessType = String(body?.business_type ?? '').trim();
-  if (!businessType) errors.push('业务类型不能为空');
-  else if (!FLOW_BUSINESS_TYPE_REGEX.test(businessType)) {
+  let businessType = String(body?.business_type ?? '').trim();
+  // v20.19.0：前端隐藏业务类型后，POST 缺省自动填 'other'
+  if (!businessType) businessType = 'other';
+  if (!FLOW_BUSINESS_TYPE_REGEX.test(businessType)) {
     errors.push('业务类型只能为 reimbursement / contract / seal / leave / other / custom_<英数>');
   }
   const isActive = body?.is_active === undefined ? true : Boolean(body.is_active);
@@ -492,6 +558,58 @@ async function validateFlowDefinition(body, client) {
         }
       }
 
+      // v20.19.0：明细表格 table 的列配置校验
+      let columns;
+      if (type === 'table') {
+        const rawColumns = Array.isArray(item.columns) ? item.columns : [];
+        if (rawColumns.length === 0) {
+          errors.push(`${prefix}为 table 类型，columns 必须为非空数组`);
+        } else {
+          columns = [];
+          const seenColumnKeys = new Set();
+          rawColumns.forEach((col, colIndex) => {
+            const colPrefix = `${prefix}的第 ${colIndex + 1} 列`;
+            if (!isPlainObject(col)) {
+              errors.push(`${colPrefix}格式错误`);
+              return;
+            }
+            const colKey = String(col.key ?? '').trim();
+            const colType = String(col.type ?? '').trim();
+            const colTitle = String(col.title ?? '').trim();
+            if (!colKey) errors.push(`${colPrefix}缺少 key`);
+            else if (!FORM_FIELD_KEY_REGEX.test(colKey)) {
+              errors.push(`${colPrefix}的 key 须以小写字母开头，仅含小写字母/数字/下划线，最长 40 位`);
+            } else if (seenColumnKeys.has(colKey)) {
+              errors.push(`${colPrefix}的 key「${colKey}」重复`);
+            } else {
+              seenColumnKeys.add(colKey);
+            }
+            if (!TABLE_COLUMN_TYPES.has(colType)) {
+              errors.push(`${colPrefix}的 type 仅支持 text / number / date / select`);
+            }
+            if (!colTitle) errors.push(`${colPrefix}缺少 title`);
+
+            let colOptions;
+            if (colType === 'select') {
+              const rawColOptions = Array.isArray(col.options) ? col.options : [];
+              colOptions = rawColOptions.map((opt) => String(opt ?? '').trim()).filter(Boolean);
+              if (colOptions.length === 0) {
+                errors.push(`${colPrefix}为 select 类型，必须配置非空 options`);
+              }
+            }
+
+            const normalizedCol = {
+              key: colKey,
+              type: colType,
+              title: colTitle,
+              required: Boolean(col.required),
+            };
+            if (colType === 'select' && colOptions) normalizedCol.options = colOptions;
+            columns.push(normalizedCol);
+          });
+        }
+      }
+
       const normalized = {
         key,
         type,
@@ -503,6 +621,7 @@ async function validateFlowDefinition(body, client) {
         normalized.placeholder = String(item.placeholder);
       }
       if (optionsRequiredTypes.has(type) && options) normalized.options = options;
+      if (type === 'table' && columns) normalized.columns = columns;
       if (item.default !== undefined) normalized.default = item.default;
       formSchema.push(normalized);
     });
@@ -1194,6 +1313,17 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
             colSpan: normalizeColSpan(field.colSpan),
             ...(field.placeholder !== undefined ? { placeholder: field.placeholder } : {}),
             ...(Array.isArray(field.options) ? { options: field.options } : {}),
+            ...(Array.isArray(field.columns) ? {
+              columns: field.columns
+                .filter((col) => isPlainObject(col))
+                .map((col) => ({
+                  key: col.key,
+                  type: col.type,
+                  title: col.title || col.key,
+                  required: Boolean(col.required),
+                  ...(Array.isArray(col.options) ? { options: col.options } : {}),
+                })),
+            } : {}),
             ...(field.default !== undefined ? { default: field.default } : {}),
           }));
 
@@ -1233,6 +1363,12 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
                 end: String(value.end || ''),
               };
             }
+          } else if (field.type === 'table') {
+            const normalizedTable = normalizeTableValue(field, value);
+            if (normalizedTable.error) {
+              return res.status(400).json({ success: false, error: normalizedTable.error });
+            }
+            formData[field.key] = normalizedTable.value;
           } else if (value !== undefined) {
             formData[field.key] = value;
           }

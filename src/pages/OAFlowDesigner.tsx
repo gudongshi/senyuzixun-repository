@@ -13,7 +13,18 @@ import { useAppNavigation } from '../contexts/AppNavigationContext';
 // ============================================================
 type FieldType =
   | 'text' | 'textarea' | 'number' | 'date' | 'select' | 'attachment'
-  | 'radio' | 'checkbox' | 'dateRange' | 'user' | 'department' | 'description';
+  | 'radio' | 'checkbox' | 'dateRange' | 'user' | 'department' | 'description'
+  | 'table';
+
+type TableColumnType = 'text' | 'number' | 'date' | 'select';
+
+interface TableColumnDef {
+  key: string;
+  type: TableColumnType;
+  title: string;
+  required?: boolean;
+  options?: string[];
+}
 
 interface FormFieldDef {
   key: string;
@@ -23,6 +34,7 @@ interface FormFieldDef {
   colSpan?: number;
   placeholder?: string;
   options?: string[];
+  columns?: TableColumnDef[];
   default?: any;
 }
 
@@ -60,6 +72,14 @@ interface ApproverUser {
   position?: string;
 }
 
+interface TableColumnModal {
+  key: string;
+  type: TableColumnType;
+  title: string;
+  required: boolean;
+  optionsText: string;
+}
+
 interface FieldModalState {
   index: number | null;
   type: FieldType;
@@ -70,6 +90,7 @@ interface FieldModalState {
   colSpan: number;
   placeholder: string;
   options: string[];
+  columns: TableColumnModal[];
 }
 
 interface StepModalState {
@@ -95,6 +116,7 @@ const FIELD_TYPES: Array<{ value: FieldType; label: string; icon: string }> = [
   { value: 'user', label: '人员选择', icon: '👤' },
   { value: 'department', label: '部门选择', icon: '🏢' },
   { value: 'description', label: '说明文字', icon: 'ℹ️' },
+  { value: 'table', label: '明细表格', icon: '▦' },
   { value: 'attachment', label: '附件', icon: '📎' },
 ];
 
@@ -110,8 +132,37 @@ const FIELD_TYPE_LABEL: Record<string, string> = {
   user: '人员选择',
   department: '部门选择',
   description: '说明文字',
+  table: '明细表格',
   attachment: '附件',
 };
+
+const TABLE_COLUMN_TYPE_OPTIONS: Array<{ value: TableColumnType; label: string }> = [
+  { value: 'text', label: '单行文本' },
+  { value: 'number', label: '数字' },
+  { value: 'date', label: '日期' },
+  { value: 'select', label: '下拉单选' },
+];
+
+function nextTableColumnKey(columns: Array<{ key: string }>): string {
+  const used = new Set(columns.map((col) => col.key));
+  let index = columns.length + 1;
+  let candidate = `col_${index}`;
+  while (used.has(candidate)) {
+    index += 1;
+    candidate = `col_${index}`;
+  }
+  return candidate;
+}
+
+function createEmptyTableColumn(columns: Array<{ key: string }>): TableColumnModal {
+  return {
+    key: nextTableColumnKey(columns),
+    type: 'text',
+    title: '',
+    required: false,
+    optionsText: '',
+  };
+}
 
 // v20.18.0：审批流展示分类（与 business_type 解耦）
 const FLOW_CATEGORIES = ['行政管理', '人力资源', '项目管理', '采购管理', '财务管理', '其他'] as const;
@@ -152,6 +203,8 @@ const BUSINESS_TYPE_LABEL: Record<string, string> = Object.fromEntries(
 
 const FIELD_KEY_REGEX = /^[a-z][a-z0-9_]{0,39}$/;
 const BUSINESS_TYPE_REGEX = /^(reimbursement|contract|seal|leave|other|custom_[A-Za-z0-9]+)$/;
+
+const DEFAULT_BUSINESS_TYPE = 'other';
 
 const inputClass = 'w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-slate-700 text-sm focus:outline-none focus:border-emerald-400 focus:ring-1 focus:ring-emerald-400/20 transition-colors';
 
@@ -216,8 +269,8 @@ export default function OAFlowDesigner() {
   const [refName, setRefName] = useState('');
   const [refDescription, setRefDescription] = useState('');
   const [refCategory, setRefCategory] = useState<string>('其他');
-  const [businessChoice, setBusinessChoice] = useState('reimbursement');
-  const [customBusinessType, setCustomBusinessType] = useState('');
+  // v20.19.0：业务类型 UI 隐藏；编辑已有模板时保留原值，新建统一 'other'
+  const [refBusinessType, setRefBusinessType] = useState(DEFAULT_BUSINESS_TYPE);
   const [refIsActive, setRefIsActive] = useState(true);
   const [formFields, setFormFields] = useState<FormFieldDef[]>([]);
   const [flowSteps, setFlowSteps] = useState<FlowStepDef[]>([]);
@@ -256,8 +309,7 @@ export default function OAFlowDesigner() {
     setRefName('');
     setRefDescription('');
     setRefCategory('其他');
-    setBusinessChoice('reimbursement');
-    setCustomBusinessType('');
+    setRefBusinessType(DEFAULT_BUSINESS_TYPE);
     setRefIsActive(true);
     setFormFields([]);
     setFlowSteps([]);
@@ -291,13 +343,11 @@ export default function OAFlowDesigner() {
           ? detail.category
           : '其他'
       );
-      if (detail.business_type.startsWith('custom_')) {
-        setBusinessChoice('custom');
-        setCustomBusinessType(detail.business_type);
-      } else {
-        setBusinessChoice(detail.business_type || 'other');
-        setCustomBusinessType('');
-      }
+      setRefBusinessType(
+        detail.business_type && BUSINESS_TYPE_REGEX.test(detail.business_type)
+          ? detail.business_type
+          : DEFAULT_BUSINESS_TYPE
+      );
       setRefIsActive(detail.is_active !== false);
       setFormFields(
         (Array.isArray(detail.form_schema) ? detail.form_schema : []).map((field) => ({
@@ -374,11 +424,19 @@ export default function OAFlowDesigner() {
       colSpan: 6,
       placeholder: '',
       options: [''],
+      columns: [],
     });
   };
 
   const openEditField = (index: number) => {
     const field = formFields[index];
+    const columns: TableColumnModal[] = (Array.isArray(field.columns) ? field.columns : []).map((col) => ({
+      key: col.key,
+      type: (TABLE_COLUMN_TYPE_OPTIONS.some((item) => item.value === col.type) ? col.type : 'text') as TableColumnType,
+      title: col.title || '',
+      required: Boolean(col.required),
+      optionsText: Array.isArray(col.options) ? col.options.join(',') : '',
+    }));
     setFieldModal({
       index,
       type: field.type,
@@ -389,6 +447,9 @@ export default function OAFlowDesigner() {
       colSpan: normalizeColSpan(field.colSpan),
       placeholder: field.placeholder || '',
       options: Array.isArray(field.options) && field.options.length > 0 ? [...field.options] : [''],
+      columns: field.type === 'table' && columns.length === 0
+        ? [createEmptyTableColumn([])]
+        : columns,
     });
   };
 
@@ -426,6 +487,50 @@ export default function OAFlowDesigner() {
       toast.error('该字段类型必须至少配置一个选项');
       return;
     }
+    // v20.19.0：明细表格列配置校验
+    let tableColumns: TableColumnDef[] | undefined;
+    if (fieldModal.type === 'table') {
+      if (fieldModal.columns.length === 0) {
+        toast.error('明细表格至少需要配置 1 列');
+        return;
+      }
+      const colKeys = new Set<string>();
+      tableColumns = [];
+      for (let colIndex = 0; colIndex < fieldModal.columns.length; colIndex++) {
+        const col = fieldModal.columns[colIndex];
+        const colKey = col.key.trim();
+        const colTitle = col.title.trim();
+        if (!FIELD_KEY_REGEX.test(colKey)) {
+          toast.error(`第 ${colIndex + 1} 列的 key 不合法（小写字母开头，仅含小写字母/数字/下划线）`);
+          return;
+        }
+        if (colKeys.has(colKey)) {
+          toast.error(`第 ${colIndex + 1} 列的 key「${colKey}」重复`);
+          return;
+        }
+        colKeys.add(colKey);
+        if (!colTitle) {
+          toast.error(`请填写第 ${colIndex + 1} 列的标题`);
+          return;
+        }
+        const colOptions = col.optionsText
+          .split(/[,，\n]/)
+          .map((item) => item.trim())
+          .filter(Boolean);
+        if (col.type === 'select' && colOptions.length === 0) {
+          toast.error(`第 ${colIndex + 1} 列为下拉单选，必须至少配置一个选项`);
+          return;
+        }
+        tableColumns.push({
+          key: colKey,
+          type: col.type,
+          title: colTitle,
+          required: col.required,
+          ...(col.type === 'select' ? { options: colOptions } : {}),
+        });
+      }
+    }
+
     const nextField: FormFieldDef = {
       key,
       type: fieldModal.type,
@@ -435,6 +540,7 @@ export default function OAFlowDesigner() {
     };
     if (fieldModal.placeholder.trim()) nextField.placeholder = fieldModal.placeholder.trim();
     if (OPTIONS_FIELD_TYPES.includes(fieldModal.type)) nextField.options = options;
+    if (fieldModal.type === 'table' && tableColumns) nextField.columns = tableColumns;
 
     setFormFields((prev) => {
       if (fieldModal.index === null) return [...prev, nextField];
@@ -559,13 +665,10 @@ export default function OAFlowDesigner() {
       return;
     }
 
-    const businessType = businessChoice === 'custom'
-      ? customBusinessType.trim()
-      : businessChoice;
-    if (!BUSINESS_TYPE_REGEX.test(businessType)) {
-      toast.error('业务类型只能为报销/合同/用印/请假/其他，或自定义 custom_<英数>');
-      return;
-    }
+    // v20.19.0：方案 B — 业务类型 UI 隐藏，新建默认 other，编辑保留原值
+    const businessType = editingId && BUSINESS_TYPE_REGEX.test(refBusinessType)
+      ? refBusinessType
+      : DEFAULT_BUSINESS_TYPE;
 
     const keys = new Set<string>();
     for (const field of formFields) {
@@ -581,6 +684,33 @@ export default function OAFlowDesigner() {
       if (OPTIONS_FIELD_TYPES.includes(field.type) && (!Array.isArray(field.options) || field.options.length === 0)) {
         toast.error(`字段「${field.title}」必须配置选项`);
         return;
+      }
+      if (field.type === 'table') {
+        const cols = Array.isArray(field.columns) ? field.columns : [];
+        if (cols.length === 0) {
+          toast.error(`明细表格「${field.title}」至少需要配置 1 列`);
+          return;
+        }
+        const colKeys = new Set<string>();
+        for (const col of cols) {
+          if (!FIELD_KEY_REGEX.test(col.key)) {
+            toast.error(`明细表格「${field.title}」存在不合法的列 key`);
+            return;
+          }
+          if (colKeys.has(col.key)) {
+            toast.error(`明细表格「${field.title}」列 key「${col.key}」重复`);
+            return;
+          }
+          colKeys.add(col.key);
+          if (!col.title.trim()) {
+            toast.error(`明细表格「${field.title}」存在未填写标题的列`);
+            return;
+          }
+          if (col.type === 'select' && (!Array.isArray(col.options) || col.options.length === 0)) {
+            toast.error(`明细表格「${field.title}」的下拉列「${col.title}」必须配置选项`);
+            return;
+          }
+        }
       }
     }
 
@@ -604,6 +734,15 @@ export default function OAFlowDesigner() {
         colSpan: normalizeColSpan(field.colSpan),
         required: field.type === 'description' ? false : Boolean(field.required),
         ...(OPTIONS_FIELD_TYPES.includes(field.type) ? { options: field.options || [] } : {}),
+        ...(field.type === 'table' ? {
+          columns: (field.columns || []).map((col) => ({
+            key: col.key,
+            type: col.type,
+            title: col.title,
+            required: Boolean(col.required),
+            ...(col.type === 'select' ? { options: col.options || [] } : {}),
+          })),
+        } : {}),
       })),
       steps: flowSteps.map((step) => ({
         key: step.key,
@@ -743,7 +882,7 @@ export default function OAFlowDesigner() {
                       <div className="flex items-center gap-2 flex-wrap">
                         <h3 className="text-sm font-semibold text-slate-800">{flow.name}</h3>
                         <span className="px-2 py-0.5 rounded-full text-[11px] bg-slate-100 text-slate-600 border border-slate-200">
-                          {businessTypeLabel(flow.business_type)}
+                          {flow.category && (FLOW_CATEGORIES as readonly string[]).includes(flow.category) ? flow.category : '其他'}
                         </span>
                         {flow.is_active ? (
                           <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-green-50 text-green-700 border border-green-200">启用</span>
@@ -928,53 +1067,23 @@ export default function OAFlowDesigner() {
               />
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1.5">
-                  所属分类 <span className="text-red-400">*</span>
-                </label>
-                <select
-                  data-testid="oa-flow-category"
-                  className={inputClass}
-                  value={refCategory}
-                  onChange={(e) => setRefCategory(e.target.value)}
-                >
-                  {FLOW_CATEGORIES.map((category) => (
-                    <option key={category} value={category}>{category}</option>
-                  ))}
-                </select>
-                <p className="text-[11px] text-slate-400 mt-1">用于模板列表与发起审批卡片的分组展示</p>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1.5">
-                  业务类型 <span className="text-red-400">*</span>
-                </label>
-                <select
-                  data-testid="oa-flow-business-type"
-                  className={inputClass}
-                  value={businessChoice}
-                  onChange={(e) => setBusinessChoice(e.target.value)}
-                >
-                  {BUSINESS_TYPE_OPTIONS.map((item) => (
-                    <option key={item.value} value={item.value}>{item.label}</option>
-                  ))}
-                  <option value="custom">自定义</option>
-                </select>
-                <p className="text-[11px] text-slate-400 mt-1">业务类型用于流程引擎路由与条件分支，与分类解耦</p>
-                {businessChoice === 'custom' && (
-                  <div className="mt-2">
-                    <input
-                      type="text"
-                      className={inputClass}
-                      placeholder="custom_xxx（仅限英文字母与数字）"
-                      value={customBusinessType}
-                      onChange={(e) => setCustomBusinessType(e.target.value)}
-                    />
-                    <p className="text-[11px] text-slate-400 mt-1">格式：custom_ 开头，后接英文字母或数字，例如 custom_trip</p>
-                  </div>
-                )}
-              </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                所属分类 <span className="text-red-400">*</span>
+              </label>
+              <select
+                data-testid="oa-flow-category"
+                className={inputClass}
+                value={refCategory}
+                onChange={(e) => setRefCategory(e.target.value)}
+              >
+                {FLOW_CATEGORIES.map((category) => (
+                  <option key={category} value={category}>{category}</option>
+                ))}
+              </select>
+              <p className="text-[11px] text-slate-400 mt-1">
+                所属分类用于分组展示；业务类型已隐藏，系统自动使用默认业务标识
+              </p>
             </div>
 
             <div className="flex items-center gap-3">
@@ -1037,6 +1146,14 @@ export default function OAFlowDesigner() {
                           >
                             列宽：{normalizeColSpan(field.colSpan)}
                           </span>
+                          {field.type === 'table' && (
+                            <span
+                              data-testid={`oa-field-columns-count-${field.key}`}
+                              className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-100"
+                            >
+                              {Array.isArray(field.columns) ? field.columns.length : 0} 列
+                            </span>
+                          )}
                           {field.required && (
                             <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-50 text-red-500 border border-red-100">必填</span>
                           )}
@@ -1046,6 +1163,11 @@ export default function OAFlowDesigner() {
                         )}
                         {field.type === 'description' && field.placeholder && (
                           <p className="text-[11px] text-slate-400 mt-1">说明：{field.placeholder}</p>
+                        )}
+                        {field.type === 'table' && Array.isArray(field.columns) && field.columns.length > 0 && (
+                          <p className="text-[11px] text-slate-400 mt-1">
+                            列：{field.columns.map((col) => `${col.title}(${FIELD_TYPE_LABEL[col.type] || col.type}${col.required ? '·必填' : ''})`).join(' / ')}
+                          </p>
                         )}
                       </div>
                     </div>
@@ -1161,7 +1283,7 @@ export default function OAFlowDesigner() {
       {/* 字段弹窗 */}
       {fieldModal && (
         <div className="fixed inset-0 z-[70] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setFieldModal(null)}>
-          <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full p-6" onClick={(e) => e.stopPropagation()}>
+          <div className={`bg-white rounded-2xl shadow-2xl ${fieldModal.type === 'table' ? 'max-w-2xl' : 'max-w-lg'} w-full p-6 max-h-[90vh] overflow-y-auto`} onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-sm font-bold text-slate-800">{fieldModal.index === null ? '添加表单字段' : '编辑表单字段'}</h3>
               <button type="button" onClick={() => setFieldModal(null)} className="p-1 rounded-lg text-slate-400 hover:bg-slate-100">
@@ -1177,11 +1299,18 @@ export default function OAFlowDesigner() {
                     <button
                       key={type.value}
                       type="button"
-                      onClick={() => setFieldModal((prev) => (prev ? {
-                        ...prev,
-                        type: type.value,
-                        required: type.value === 'description' ? false : prev.required,
-                      } : prev))}
+                      onClick={() => setFieldModal((prev) => {
+                        if (!prev) return prev;
+                        const nextColumns = type.value === 'table' && prev.columns.length === 0
+                          ? [createEmptyTableColumn([])]
+                          : prev.columns;
+                        return {
+                          ...prev,
+                          type: type.value,
+                          required: type.value === 'description' ? false : prev.required,
+                          columns: nextColumns,
+                        };
+                      })}
                       className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-all ${
                         fieldModal.type === type.value
                           ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
@@ -1243,7 +1372,7 @@ export default function OAFlowDesigner() {
                 </label>
               )}
 
-              {fieldModal.type !== 'attachment' && (
+              {fieldModal.type !== 'attachment' && fieldModal.type !== 'table' && (
                 <div>
                   <label className="block text-xs font-medium text-slate-600 mb-1.5">
                     {fieldModal.type === 'description' ? '说明文字' : '占位提示（placeholder）'}
@@ -1301,6 +1430,143 @@ export default function OAFlowDesigner() {
                     >
                       <Plus size={13} /> 添加选项
                     </button>
+                  </div>
+                </div>
+              )}
+
+              {/* v20.19.0：明细表格列配置 */}
+              {fieldModal.type === 'table' && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h4 className="text-xs font-semibold text-slate-700">表格列配置</h4>
+                      <p className="text-[11px] text-slate-400 mt-0.5">至少 1 列；每列配置 key / 类型 / 标题 / 必填 / 选项</p>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="oa-table-column-add"
+                      onClick={() => setFieldModal((prev) => (prev ? {
+                        ...prev,
+                        columns: [...prev.columns, createEmptyTableColumn(prev.columns)],
+                      } : prev))}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100"
+                    >
+                      <Plus size={13} /> 添加列
+                    </button>
+                  </div>
+
+                  <div className="space-y-2">
+                    {fieldModal.columns.map((col, colIndex) => (
+                      <div
+                        key={colIndex}
+                        data-testid={`oa-table-column-${colIndex}`}
+                        className="rounded-lg border border-slate-200 bg-white p-3 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-medium text-slate-500">第 {colIndex + 1} 列</span>
+                          <button
+                            type="button"
+                            data-testid={`oa-table-column-remove-${colIndex}`}
+                            onClick={() => setFieldModal((prev) => {
+                              if (!prev) return prev;
+                              const next = prev.columns.filter((_, i) => i !== colIndex);
+                              return { ...prev, columns: next.length > 0 ? next : [] };
+                            })}
+                            className="p-1 rounded-lg text-red-400 hover:bg-red-50"
+                            title="删除列"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] text-slate-500 mb-1">列 key <span className="text-red-400">*</span></label>
+                            <input
+                              type="text"
+                              data-testid={`oa-table-col-key-${colIndex}`}
+                              className={`${inputClass} text-xs`}
+                              placeholder="col_key"
+                              value={col.key}
+                              onChange={(e) => setFieldModal((prev) => {
+                                if (!prev) return prev;
+                                const next = [...prev.columns];
+                                next[colIndex] = { ...next[colIndex], key: e.target.value };
+                                return { ...prev, columns: next };
+                              })}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-500 mb-1">列类型</label>
+                            <select
+                              data-testid={`oa-table-col-type-${colIndex}`}
+                              className={`${inputClass} text-xs`}
+                              value={col.type}
+                              onChange={(e) => setFieldModal((prev) => {
+                                if (!prev) return prev;
+                                const next = [...prev.columns];
+                                next[colIndex] = { ...next[colIndex], type: e.target.value as TableColumnType };
+                                return { ...prev, columns: next };
+                              })}
+                            >
+                              {TABLE_COLUMN_TYPE_OPTIONS.map((option) => (
+                                <option key={option.value} value={option.value}>{option.label}</option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-500 mb-1">列标题 <span className="text-red-400">*</span></label>
+                            <input
+                              type="text"
+                              data-testid={`oa-table-col-title-${colIndex}`}
+                              className={`${inputClass} text-xs`}
+                              placeholder="例如：项目"
+                              value={col.title}
+                              onChange={(e) => setFieldModal((prev) => {
+                                if (!prev) return prev;
+                                const next = [...prev.columns];
+                                next[colIndex] = { ...next[colIndex], title: e.target.value };
+                                return { ...prev, columns: next };
+                              })}
+                            />
+                          </div>
+                          <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer self-end pb-2">
+                            <input
+                              type="checkbox"
+                              data-testid={`oa-table-col-required-${colIndex}`}
+                              checked={col.required}
+                              onChange={(e) => setFieldModal((prev) => {
+                                if (!prev) return prev;
+                                const next = [...prev.columns];
+                                next[colIndex] = { ...next[colIndex], required: e.target.checked };
+                                return { ...prev, columns: next };
+                              })}
+                            />
+                            该列必填
+                          </label>
+                        </div>
+                        {col.type === 'select' && (
+                          <div>
+                            <label className="block text-[11px] text-slate-500 mb-1">选项（逗号分隔）<span className="text-red-400"> *</span></label>
+                            <input
+                              type="text"
+                              data-testid={`oa-table-col-options-${colIndex}`}
+                              className={`${inputClass} text-xs`}
+                              placeholder="差旅,办公"
+                              value={col.optionsText}
+                              onChange={(e) => setFieldModal((prev) => {
+                                if (!prev) return prev;
+                                const next = [...prev.columns];
+                                next[colIndex] = { ...next[colIndex], optionsText: e.target.value };
+                                return { ...prev, columns: next };
+                              })}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                    {fieldModal.columns.length === 0 && (
+                      <p className="text-[11px] text-amber-600">明细表格至少需要添加 1 列</p>
+                    )}
                   </div>
                 </div>
               )}

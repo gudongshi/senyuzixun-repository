@@ -310,12 +310,12 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByTestId('oa-flow-category-财务管理')).toContainText('财务管理的流程');
     await expect(page.getByTestId('oa-flow-category-财务管理')).toContainText('费用报销流');
 
-    // 新建模板 → 基础信息：分类 + 业务类型并排
+    // 新建模板 → 基础信息：仅展示所属分类，业务类型已隐藏（方案 B）
     await page.getByTestId('oa-flow-new').click();
     await expect(page.getByTestId('oa-flow-category')).toBeVisible();
+    await expect(page.getByTestId('oa-flow-business-type')).toHaveCount(0);
     await page.getByTestId('oa-flow-category').selectOption('行政管理');
-    await page.getByTestId('oa-flow-business-type').selectOption('seal');
-    await expect(page.getByText('业务类型用于流程引擎路由与条件分支，与分类解耦')).toBeVisible();
+    await expect(page.getByText('所属分类用于分组展示；业务类型已隐藏，系统自动使用默认业务标识')).toBeVisible();
 
     // 表单设计 Tab 顶部提示
     await page.getByTestId('oa-flow-tab-2').click();
@@ -374,6 +374,15 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
       { key: 'span', type: 'dateRange', title: '用印日期' },
       { key: 'owner', type: 'user', title: '经办人' },
       { key: 'dept', type: 'department', title: '申请部门' },
+      {
+        key: 'items',
+        type: 'table',
+        title: '报销明细',
+        columns: [
+          { key: 'item', type: 'text', title: '项目', required: true },
+          { key: 'amount', type: 'number', title: '金额', required: true },
+        ],
+      },
     ];
     const formData = {
       urgent: '是',
@@ -381,6 +390,10 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
       span: { start: '2026-01-01', end: '2026-01-03' },
       owner: '84',
       dept: '行政部',
+      items: [
+        { item: '差旅', amount: 1000 },
+        { item: '办公用品', amount: 200 },
+      ],
     };
 
     await page.route(/\/api\/oa\/approval-requests\?/, (route) =>
@@ -432,9 +445,206 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByTestId('oa-detail-form-span')).toContainText('2026-01-01 ~ 2026-01-03');
     await expect(page.getByTestId('oa-detail-form-owner')).toContainText('李轶男');
     await expect(page.getByTestId('oa-detail-form-dept')).toContainText('行政部');
+    await expect(page.getByTestId('oa-detail-form-items')).toBeVisible();
+    await expect(page.getByTestId('oa-detail-table-row-items-0')).toContainText('差旅');
+    await expect(page.getByTestId('oa-detail-table-row-items-0')).toContainText('1000');
+    await expect(page.getByTestId('oa-detail-table-row-items-1')).toContainText('办公用品');
     await expect(page.getByTestId('oa-detail-form-notice')).toHaveCount(0);
 
-    console.log('✅ 冒烟测试通过：详情抽屉新字段 radio/checkbox/dateRange/user/department 展示正常');
+    console.log('✅ 冒烟测试通过：详情抽屉新字段 radio/checkbox/dateRange/user/department/table 展示正常');
+  });
+
+  test('审批流设计器（方案 B）→ 无业务类型下拉，新建含 table 字段保存 business_type=other', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    let postedBody: any = null;
+    await page.route(/\/api\/oa\/approval-flow-defs\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [],
+          pagination: { page: 1, limit: 20, total: 0, totalPages: 1 },
+        }),
+      })
+    );
+    await page.route(/\/api\/oa\/approval-flow-defs$/, async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      postedBody = route.request().postDataJSON();
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: { id: 701, name: postedBody?.name || '用印明细模板' },
+        }),
+      });
+    });
+    await page.route('**/api/oa/approvers*', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [{ id: 4, name: '张新', department: '财务部', position: '经理' }],
+        }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await expandSidebarGroup(page, 'system');
+    await page.click('text=⚙️ 审批流设计');
+    await page.getByTestId('oa-flow-new').click();
+
+    // 方案 B：无业务类型下拉，仅有分类
+    await expect(page.getByTestId('oa-flow-business-type')).toHaveCount(0);
+    await page.getByTestId('oa-flow-name').fill('用印明细模板');
+    await page.getByTestId('oa-flow-category').selectOption('行政管理');
+
+    // 添加 table 字段（2 列：text + number）
+    await page.getByTestId('oa-flow-tab-2').click();
+    await page.getByTestId('oa-flow-add-field').click();
+    await page.getByRole('button', { name: '明细表格' }).click();
+    await page.getByPlaceholder('例如：报销金额').fill('报销明细');
+    await expect(page.getByText('表格列配置')).toBeVisible();
+    await page.getByTestId('oa-table-col-title-0').fill('项目');
+    await page.getByTestId('oa-table-col-required-0').check();
+    await page.getByTestId('oa-table-column-add').click();
+    await page.getByTestId('oa-table-col-type-1').selectOption('number');
+    await page.getByTestId('oa-table-col-title-1').fill('金额');
+    await page.getByTestId('oa-table-col-required-1').check();
+    await page.getByTestId('oa-field-save').click();
+
+    const tableRow = page.getByTestId('oa-field-row-field');
+    await expect(tableRow).toContainText('明细表格');
+    await expect(tableRow).toContainText('2 列');
+    await expect(tableRow).toContainText('列宽：6');
+
+    // 添加 1 个审批步骤并保存
+    await page.getByTestId('oa-flow-tab-3').click();
+    await page.getByTestId('oa-flow-add-approval').click();
+    await page.getByRole('button', { name: /张新/ }).first().click();
+    await page.getByTestId('oa-step-save').click();
+    await page.getByTestId('oa-flow-save').click();
+
+    await expect.poll(() => postedBody).not.toBeNull();
+    expect(postedBody.category).toBe('行政管理');
+    expect(postedBody.business_type).toBe('other');
+    expect(Array.isArray(postedBody.form_schema)).toBe(true);
+    expect(postedBody.form_schema[0].type).toBe('table');
+    expect(postedBody.form_schema[0].columns.length).toBe(2);
+    expect(postedBody.form_schema[0].columns[0]).toMatchObject({ type: 'text', title: '项目', required: true });
+    expect(postedBody.form_schema[0].columns[1]).toMatchObject({ type: 'number', title: '金额', required: true });
+
+    console.log('✅ 冒烟测试通过：方案 B 隐藏业务类型，新建 table 模板自动带 business_type=other');
+  });
+
+  test('OA 审批 → 明细表格字段增删行 / 必填校验 / 提交', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    let postedRequest: any = null;
+    await page.route(/\/api\/oa\/approval-requests\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [],
+          pagination: { page: 1, limit: 20, total: 0, totalPages: 1 },
+        }),
+      })
+    );
+    await page.route(/\/api\/oa\/approval-requests$/, async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      postedRequest = route.request().postDataJSON();
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: { request: { id: 999, status: 'pending' } } }),
+      });
+    });
+    await page.route('**/api/oa/approval-flows', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [
+            {
+              id: 904,
+              name: '报销明细流程',
+              description: '明细表格测试',
+              category: '财务管理',
+              business_type: 'reimbursement',
+              is_active: true,
+              steps: [{ kind: 'approval', name: '财务审批' }],
+              form_schema: [
+                {
+                  key: 'items',
+                  type: 'table',
+                  title: '报销明细',
+                  required: true,
+                  colSpan: 6,
+                  columns: [
+                    { key: 'item', type: 'text', title: '项目', required: true },
+                    { key: 'amount', type: 'number', title: '金额', required: true },
+                    { key: 'category', type: 'select', title: '类别', required: false, options: ['差旅', '办公'] },
+                  ],
+                },
+              ],
+            },
+          ],
+        }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await expandSidebarGroup(page, 'admin');
+    await page.getByRole('button', { name: '📋 OA 审批' }).click();
+    await page.getByRole('button', { name: '发起审批' }).click();
+    await expect(page.getByTestId('oa-flow-card-904')).toBeVisible({ timeout: 10000 });
+    // 卡片不展示 business_type 徽标（不应出现「报销」业务类型标签；分类组为财务管理）
+    await expect(page.getByTestId('oa-flow-group-财务管理')).toBeVisible();
+    await page.getByTestId('oa-flow-card-904').click();
+
+    // required table 初始预填 1 行空行
+    await expect(page.getByTestId('oa-form-table-items')).toBeVisible();
+    await expect(page.getByTestId('oa-form-table-row-items-0')).toBeVisible();
+
+    // 必填列缺失提交 → 报错定位到行/列
+    await page.getByTestId('oa-create-submit').click();
+    await expect(page.getByText(/缺少必填字段：.*第 1 行 · 项目/)).toBeVisible({ timeout: 5000 });
+    expect(postedRequest).toBeNull();
+
+    // 填写第 1 行 → 添加第 2 行 → 删除再添加 → 填写并提交
+    await page.getByTestId('oa-form-table-cell-items-0-item').fill('差旅');
+    await page.getByTestId('oa-form-table-cell-items-0-amount').fill('1000');
+    await page.getByTestId('oa-form-table-cell-items-0-category').selectOption('差旅');
+    await page.getByTestId('oa-form-table-add-items').click();
+    await expect(page.getByTestId('oa-form-table-row-items-1')).toBeVisible();
+    await page.getByTestId('oa-form-table-remove-items-1').click();
+    await expect(page.getByTestId('oa-form-table-row-items-1')).toHaveCount(0);
+    await page.getByTestId('oa-form-table-add-items').click();
+    await page.getByTestId('oa-form-table-cell-items-1-item').fill('办公用品');
+    await page.getByTestId('oa-form-table-cell-items-1-amount').fill('200');
+    await page.getByTestId('oa-form-table-cell-items-1-category').selectOption('办公');
+
+    await page.screenshot({ path: 'test-results/smoke-oa-table-form.png', fullPage: true });
+    await page.getByTestId('oa-create-submit').click();
+
+    await expect.poll(() => postedRequest).not.toBeNull();
+    expect(postedRequest.form_data.items).toHaveLength(2);
+    expect(postedRequest.form_data.items[0]).toMatchObject({ item: '差旅', amount: '1000', category: '差旅' });
+    expect(postedRequest.form_data.items[1]).toMatchObject({ item: '办公用品', amount: '200', category: '办公' });
+
+    console.log('✅ 冒烟测试通过：明细表格初始行/增删行/必填定位校验/提交正常');
   });
 
   test('侧边栏分组 Accordion → 默认折叠/点击切换/刷新持久化/窄边栏兼容', async ({ page }) => {
@@ -2046,8 +2256,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByTestId('nav-group-system')).toContainText('审批流设计');
     await page.getByTestId('nav-group-toggle-system').click();
 
-    // v20.18.0 版本号
-    await expect(page.getByText('System v20.18.0')).toBeVisible();
+    // v20.19.0 版本号
+    await expect(page.getByText('System v20.19.0')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
