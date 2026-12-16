@@ -24,6 +24,7 @@ test.describe('森宇集团 — 合同台账 E2E 测试', () => {
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
 
     // 点击侧边栏"📑 合同台账"按钮
+    await page.getByTestId('nav-group-toggle-business').click();
     await page.getByRole('button', { name: '📑 合同台账' }).click();
     await page.waitForTimeout(2000);
 
@@ -45,6 +46,7 @@ test.describe('森宇集团 — 合同台账 E2E 测试', () => {
   test('列表页分页功能正常 — 实际翻到第 2 页并验证数据变化', async ({ page }) => {
     await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await page.getByTestId('nav-group-toggle-business').click();
     await page.getByRole('button', { name: '📑 合同台账' }).click();
     await page.waitForTimeout(2000);
 
@@ -88,6 +90,7 @@ test.describe('森宇集团 — 合同台账 E2E 测试', () => {
   test('年份筛选 + 关键词搜索功能正常', async ({ page }) => {
     await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await page.getByTestId('nav-group-toggle-business').click();
     await page.getByRole('button', { name: '📑 合同台账' }).click();
     await page.waitForTimeout(2000);
 
@@ -115,6 +118,7 @@ test.describe('森宇集团 — 合同台账 E2E 测试', () => {
   test('进入合同详情 → 4 个 Tab 切换 + 子表数据展示', async ({ page }) => {
     await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await page.getByTestId('nav-group-toggle-business').click();
     await page.getByRole('button', { name: '📑 合同台账' }).click();
     await page.waitForTimeout(2500);
 
@@ -157,6 +161,7 @@ test.describe('森宇集团 — 合同台账 E2E 测试', () => {
   test('"以此合同新建项目" → 预填合同 → 保存成功', async ({ page }) => {
     await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await page.getByTestId('nav-group-toggle-business').click();
     await page.getByRole('button', { name: '📑 合同台账' }).click();
     await page.waitForTimeout(2500);
 

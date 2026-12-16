@@ -8,6 +8,16 @@ import { test, expect } from '@playwright/test';
 const COOKIE_NAME = 'token';
 const COOKIE_VALUE = 'dev-mock-token';
 
+/** v20.17.2：展开侧边栏指定分组（若尚未展开） */
+async function expandSidebarGroup(page: any, groupKey: string) {
+  const toggle = page.getByTestId(`nav-group-toggle-${groupKey}`);
+  await toggle.waitFor({ state: 'visible', timeout: 15000 }).catch(() => {});
+  if ((await toggle.count()) === 0) return;
+  if ((await toggle.getAttribute('aria-expanded')) !== 'true') {
+    await toggle.click();
+  }
+}
+
 test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
   test('侧边栏导航 → 合同提取页面渲染正常', async ({ page }) => {
     // ── Step 1: 先注入 mock cookie，再导航（顺序关键） ──
@@ -30,10 +40,12 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
 
     // ── Step 4: 点击"企业知识库"──
+    await expandSidebarGroup(page, 'business');
     await page.click('text=📚 企业知识库');
     await page.waitForTimeout(800);
 
     // ── Step 5: 点击"合同提取"──
+    await expandSidebarGroup(page, 'public');
     await page.click('text=📄 合同提取');
     await page.waitForTimeout(800);
 
@@ -58,6 +70,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
 
     // ── 点击"OA 审批"──
+    await expandSidebarGroup(page, 'admin');
     await page.click('text=📋 OA 审批');
     await page.waitForTimeout(1000);
 
@@ -67,6 +80,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByRole('button', { name: '待我审批' })).toBeVisible({ timeout: 5000 });
     await expect(page.getByRole('button', { name: '抄送我的' })).toBeVisible({ timeout: 5000 });
     await expect(page.getByRole('button', { name: '发起审批' })).toBeVisible({ timeout: 5000 });
+    await expandSidebarGroup(page, 'system');
     await expect(page.getByRole('button', { name: '⚙️ 审批流设计' }).first()).toBeVisible({ timeout: 5000 });
 
     // ── 截图保存 ──
@@ -134,6 +148,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
 
     await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await expandSidebarGroup(page, 'admin');
     await page.getByRole('button', { name: '📋 OA 审批' }).click();
     await expect(page.getByRole('heading', { name: '📋 OA 审批' })).toBeVisible({ timeout: 10000 });
 
@@ -175,6 +190,58 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     console.log('✅ 冒烟测试通过：流程卡片分组/搜索、动态表单与旧模板兼容正常');
   });
 
+  test('侧边栏分组 Accordion → 默认折叠/点击切换/刷新持久化/窄边栏兼容', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+
+    const publicToggle = page.getByTestId('nav-group-toggle-public');
+    const publicGroup = page.getByTestId('nav-group-public');
+    const adminGroup = page.getByTestId('nav-group-admin');
+
+    // 默认：工作台展开，其余分组收起（子项不渲染）
+    await expect(page.getByTestId('nav-group-workbench').getByRole('button', { name: '工作台首页' })).toBeVisible();
+    await expect(publicToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(publicGroup.getByRole('button', { name: '📄 合同提取' })).toHaveCount(0);
+    await expect(adminGroup.getByRole('button', { name: '📋 OA 审批' })).toHaveCount(0);
+
+    // 点击分组标题展开 / 收起
+    await publicToggle.click();
+    await expect(publicToggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(publicGroup.getByRole('button', { name: '📄 合同提取' })).toBeVisible();
+    await publicToggle.click();
+    await expect(publicToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(publicGroup.getByRole('button', { name: '📄 合同提取' })).toHaveCount(0);
+
+    // 展开后刷新页面：localStorage 保留展开状态
+    await publicToggle.click();
+    await expect(publicToggle).toHaveAttribute('aria-expanded', 'true');
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await expect(page.getByTestId('nav-group-toggle-public')).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.getByTestId('nav-group-public').getByRole('button', { name: '📄 合同提取' })).toBeVisible();
+    await expect(page.getByTestId('nav-group-toggle-admin')).toHaveAttribute('aria-expanded', 'false');
+
+    // 当前页属于收起分组时自动展开
+    await page.getByTestId('nav-group-public').getByRole('button', { name: '📄 合同提取' }).click();
+    await expect(page.getByTestId('nav-group-toggle-public')).toHaveAttribute('aria-expanded', 'true');
+    await page.getByTestId('nav-group-toggle-public').click();
+    await expect(page.getByTestId('nav-group-toggle-public')).toHaveAttribute('aria-expanded', 'false');
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(page.getByTestId('nav-group-toggle-public')).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.getByTestId('nav-group-public').getByRole('button', { name: '📄 合同提取' })).toBeVisible();
+
+    // 窄边栏折叠：隐藏分组标题，仅保留分隔线，菜单项保持可见
+    await page.getByTitle('折叠侧边栏').click();
+    await expect(page.getByTestId('nav-group-toggle-public')).toHaveCount(0);
+    await expect(page.getByTestId('nav-group-public').getByRole('button', { name: '📄 合同提取' })).toBeVisible();
+
+    await page.screenshot({ path: 'test-results/smoke-sidebar-accordion.png' });
+    console.log('✅ 冒烟测试通过：侧边栏分组 Accordion 默认折叠/切换/持久化/窄边栏兼容');
+  });
+
   test('侧边栏导航 → 审批流设计页面渲染正常', async ({ page }) => {
     await page.context().addCookies([
       { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
@@ -182,6 +249,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
 
+    await expandSidebarGroup(page, 'system');
     await page.click('text=⚙️ 审批流设计');
     await page.waitForTimeout(800);
 
@@ -205,6 +273,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
 
     // ── 点击"企业知识库"──
+    await expandSidebarGroup(page, 'business');
     await page.click('text=📚 企业知识库');
     await page.waitForTimeout(1000);
 
@@ -236,7 +305,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
 
     // ── 当前用户为 super_admin，侧边栏应出现「系统设置」──
-    const settingsBtn = page.getByRole('button', { name: '系统设置', exact: true });
+    await expandSidebarGroup(page, 'system');
+    const settingsBtn = page.getByTestId('nav-item-settings');
     await settingsBtn.waitFor({ state: 'visible', timeout: 15000 });
     await settingsBtn.click();
     await page.waitForTimeout(800);
@@ -404,7 +474,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
 
     // 任务 3：拥有 can_admin_contract 即能看到「系统设置」
-    const settingsBtn = page.getByRole('button', { name: '系统设置', exact: true });
+    await expandSidebarGroup(page, 'system');
+    const settingsBtn = page.getByTestId('nav-item-settings');
     await settingsBtn.waitFor({ state: 'visible', timeout: 15000 });
     await settingsBtn.click();
 
@@ -638,6 +709,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
 
     await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await expandSidebarGroup(page, 'business');
     await page.getByRole('button', { name: '📑 合同台账' }).click();
     await page.locator('tbody tr').first().waitFor({ state: 'visible', timeout: 15000 });
     await page.locator('tbody tr').first().click();
@@ -1716,15 +1788,19 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     const homeNav = page.getByRole('button', { name: '工作台首页' });
     await expect(homeNav).toHaveCSS('background-color', 'rgb(239, 246, 255)'); // blue-50
 
-    // v20.17.1 侧边栏分组标题
+    // v20.17.2 侧边栏分组标题（Accordion 默认仅工作台展开）
     await expect(page.getByTestId('nav-group-public')).toContainText('公共服务');
     await expect(page.getByTestId('nav-group-business')).toContainText('业务管理');
     await expect(page.getByTestId('nav-group-admin')).toContainText('行政协同');
     await expect(page.getByTestId('nav-group-system')).toContainText('系统设置');
+    await expect(page.getByTestId('nav-group-toggle-public')).toHaveAttribute('aria-expanded', 'false');
+    await page.getByTestId('nav-group-toggle-system').click();
+    await expect(page.getByTestId('nav-group-toggle-system')).toHaveAttribute('aria-expanded', 'true');
     await expect(page.getByTestId('nav-group-system')).toContainText('审批流设计');
+    await page.getByTestId('nav-group-toggle-system').click();
 
-    // v20.17.1 版本号
-    await expect(page.getByText('System v20.17.1')).toBeVisible();
+    // v20.17.2 版本号
+    await expect(page.getByText('System v20.17.2')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
@@ -2397,6 +2473,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     });
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
 
+    await expandSidebarGroup(page, 'admin');
     await page.click('text=📄 我的周报');
     await expect(
       page.getByRole('heading', { name: '我的周报' })
@@ -2486,6 +2563,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
       waitUntil: 'domcontentloaded',
     });
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await expandSidebarGroup(page, 'admin');
     await page.click('text=📄 我的周报');
 
     await expect(
@@ -2834,6 +2912,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
       waitUntil: 'domcontentloaded',
     });
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await expandSidebarGroup(page, 'admin');
     await page.click('text=📄 我的周报');
 
     await expect(
@@ -4166,7 +4245,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     ]);
     await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
-    await page.click('text=系统设置');
+    await expandSidebarGroup(page, 'system');
+    await page.getByTestId('nav-item-settings').click();
 
     await expect(page.getByRole('heading', { name: '基础数据配置' })).toBeVisible({ timeout: 15000 });
     const countInput = page.locator('#employee-count');
@@ -4244,8 +4324,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
 
     // 侧边栏应出现「系统设置」
-    await page.waitForSelector('text=系统设置', { timeout: 15000 });
-    await page.click('text=系统设置');
+    await expandSidebarGroup(page, 'system');
+    await page.getByTestId('nav-item-settings').click();
 
     await expect(page.getByRole('heading', { name: '基础数据配置' })).toBeVisible({ timeout: 15000 });
     await expect(page.getByRole('button', { name: '保存配置' })).toBeVisible();
@@ -4289,6 +4369,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
 
     await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await expandSidebarGroup(page, 'business');
     await page.getByRole('button', { name: '📑 合同台账' }).click();
     await page.locator('tbody tr').first().waitFor({ state: 'visible', timeout: 15000 });
 
@@ -4323,6 +4404,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     ]);
     await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await expandSidebarGroup(page, 'business');
     await page.click('text=📚 企业知识库');
     await page.waitForTimeout(1000);
 

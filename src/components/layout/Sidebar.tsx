@@ -1,7 +1,7 @@
-﻿import { useState, type ReactNode } from 'react';
+﻿import { useEffect, useState, type ReactNode } from 'react';
 import {
   LayoutDashboard, ClipboardList, ShieldCheck, Globe, Settings,
-  Menu, X, LogOut, ChevronLeft, Printer, BookOpen, FolderOpen, Receipt, FileText, FileSpreadsheet, Inbox,
+  Menu, X, LogOut, ChevronLeft, ChevronDown, ChevronRight, Printer, BookOpen, FolderOpen, Receipt, FileText, FileSpreadsheet, Inbox,
 } from 'lucide-react';
 
 // ============================================================
@@ -166,6 +166,39 @@ function getVisibleNavItems(
 }
 
 // ============================================================
+// v20.17.2：分组折叠状态（localStorage 持久化）
+// ============================================================
+const GROUP_STORAGE_KEY = 'senyu-sidebar-groups-v1';
+
+function createDefaultExpandedGroups(): Record<string, boolean> {
+  const state: Record<string, boolean> = {};
+  for (const group of NAV_GROUPS) {
+    state[group.key] = group.key === 'workbench';
+  }
+  return state;
+}
+
+function readExpandedGroups(): Record<string, boolean> {
+  const state = createDefaultExpandedGroups();
+  if (typeof window === 'undefined') return state;
+  try {
+    const raw = window.localStorage.getItem(GROUP_STORAGE_KEY);
+    if (!raw) return state;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      for (const group of NAV_GROUPS) {
+        if (typeof parsed[group.key] === 'boolean') {
+          state[group.key] = parsed[group.key];
+        }
+      }
+    }
+  } catch {
+    // localStorage 不可用或内容损坏时回退默认状态
+  }
+  return state;
+}
+
+// ============================================================
 // 组件
 // ============================================================
 export default function Sidebar({
@@ -181,6 +214,34 @@ export default function Sidebar({
   pendingApprovalCount = 0,
 }: SidebarProps) {
   const visibleGroups = getVisibleNavGroups(userRole, moduleAdminFlags);
+
+  // v20.17.2：分组展开/收起状态（默认仅「工作台」分组展开）
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>(readExpandedGroups);
+
+  // 持久化到 localStorage
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(GROUP_STORAGE_KEY, JSON.stringify(expandedGroups));
+    } catch {
+      // 忽略隐私模式 / 配额异常
+    }
+  }, [expandedGroups]);
+
+  // 当前页面所在分组自动展开，避免选中项藏在收起的菜单里
+  const activeGroupKey = visibleGroups.find((group) =>
+    group.items.some((item) => item.key === activePage)
+  )?.key;
+
+  useEffect(() => {
+    if (!activeGroupKey) return;
+    setExpandedGroups((prev) => (
+      prev[activeGroupKey] ? prev : { ...prev, [activeGroupKey]: true }
+    ));
+  }, [activeGroupKey, activePage]);
+
+  const toggleGroup = (groupKey: string) => {
+    setExpandedGroups((prev) => ({ ...prev, [groupKey]: !prev[groupKey] }));
+  };
 
   return (
     <>
@@ -212,62 +273,81 @@ export default function Sidebar({
           )}
         </div>
 
-        {/* 导航菜单（v20.17.1：按业务性质分组） */}
+        {/* 导航菜单（v20.17.2：按业务性质分组 + 可折叠 Accordion） */}
         <nav className="flex-1 px-3 py-4 overflow-y-auto">
-          {visibleGroups.map((group, groupIndex) => (
-            <div
-              key={group.key}
-              data-testid={`nav-group-${group.key}`}
-              className={groupIndex > 0 ? 'mt-4' : ''}
-            >
-              {group.title && (
-                collapsed ? (
-                  groupIndex > 0 && <div className="mx-2 mb-2 border-t border-slate-100" />
-                ) : (
-                  <div className="px-3 mb-1.5 text-[11px] font-medium text-slate-400 select-none pointer-events-none">
-                    {group.title}
-                  </div>
-                )
-              )}
-              <div className="space-y-1">
-                {group.items.map((item) => {
-                  const isActive = activePage === item.key;
-                  const badge =
-                    item.key === 'reportApproval' && pendingApprovalCount > 0
-                      ? String(pendingApprovalCount)
-                      : item.badge;
-                  return (
+          {visibleGroups.map((group, groupIndex) => {
+            const isExpanded = Boolean(expandedGroups[group.key]);
+            // 窄边栏折叠 / 无标题的工作台分组：始终保持原有展示行为
+            const showItems = collapsed || !group.title || isExpanded;
+            return (
+              <div
+                key={group.key}
+                data-testid={`nav-group-${group.key}`}
+                className={groupIndex > 0 ? 'mt-3' : ''}
+              >
+                {group.title && (
+                  collapsed ? (
+                    groupIndex > 0 && <div className="mx-2 mb-2 border-t border-slate-100" />
+                  ) : (
                     <button
-                      key={item.key}
-                      onClick={() => onNavigate(item.key)}
-                      className={`
-                        w-full flex items-center rounded-xl text-sm font-medium
-                        transition-all duration-200
-                        ${collapsed ? 'justify-center px-0 py-3' : 'px-3 py-2.5 gap-3'}
-                        ${isActive
-                          ? 'bg-blue-50 text-blue-700 shadow-sm border-l-2 border-blue-600'
-                          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                        }
-                      `}
-                      title={collapsed ? item.label : undefined}
+                      type="button"
+                      onClick={() => toggleGroup(group.key)}
+                      aria-expanded={isExpanded}
+                      data-testid={`nav-group-toggle-${group.key}`}
+                      className="w-full flex items-center justify-between px-3 py-1.5 mb-1 rounded-lg
+                                 text-[11px] font-medium text-slate-400 hover:text-slate-600 hover:bg-slate-50
+                                 transition-colors select-none"
                     >
-                      <item.icon size={20} className={isActive ? 'text-blue-600' : 'text-slate-400'} />
-                      {!collapsed && (
-                        <>
-                          <span className="flex-1 text-left truncate">{item.label}</span>
-                          {badge && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-red-100 text-red-600 font-semibold">
-                              {badge}
-                            </span>
-                          )}
-                        </>
-                      )}
+                      <span className="truncate">{group.title}</span>
+                      {isExpanded
+                        ? <ChevronDown size={13} className="shrink-0" />
+                        : <ChevronRight size={13} className="shrink-0" />}
                     </button>
-                  );
-                })}
+                  )
+                )}
+                {showItems && (
+                  <div className="space-y-1">
+                    {group.items.map((item) => {
+                      const isActive = activePage === item.key;
+                      const badge =
+                        item.key === 'reportApproval' && pendingApprovalCount > 0
+                          ? String(pendingApprovalCount)
+                          : item.badge;
+                      return (
+                        <button
+                          key={item.key}
+                          data-testid={`nav-item-${item.key}`}
+                          onClick={() => onNavigate(item.key)}
+                          className={`
+                            w-full flex items-center rounded-xl text-sm font-medium
+                            transition-all duration-200
+                            ${collapsed ? 'justify-center px-0 py-3' : 'px-3 py-2.5 gap-3'}
+                            ${isActive
+                              ? 'bg-blue-50 text-blue-700 shadow-sm border-l-2 border-blue-600'
+                              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                            }
+                          `}
+                          title={collapsed ? item.label : undefined}
+                        >
+                          <item.icon size={20} className={isActive ? 'text-blue-600' : 'text-slate-400'} />
+                          {!collapsed && (
+                            <>
+                              <span className="flex-1 text-left truncate">{item.label}</span>
+                              {badge && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-red-100 text-red-600 font-semibold">
+                                  {badge}
+                                </span>
+                              )}
+                            </>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-            </div>
-          ))}
+            );
+          })}
         </nav>
 
         {/* 底部：折叠按钮 + 用户 + 登出 */}
@@ -275,7 +355,7 @@ export default function Sidebar({
           {/* 底部：版本号
               ⚠️ 发版纪律：每次大的发版任务，必须顺手递增这里的版本号，
                  并保持与 package.json / README 等对外版本号一致。 */}
-          <div className="text-[10px] text-slate-400 text-center pb-1">System v20.17.1</div>
+          <div className="text-[10px] text-slate-400 text-center pb-1">System v20.17.2</div>
 
           {/* 折叠切换 */}
           <button
