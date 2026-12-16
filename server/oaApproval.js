@@ -43,7 +43,13 @@ const BUSINESS_TO_TYPE = {
   other: '其他',
 };
 
-const VALID_BUSINESS_TYPES = new Set(Object.keys(BUSINESS_TO_TYPE));function parsePositiveId(value) {
+const VALID_BUSINESS_TYPES = new Set(Object.keys(BUSINESS_TO_TYPE));
+
+// v20.18.0：审批流展示分类白名单（与 business_type 解耦）
+const FLOW_CATEGORIES = ['行政管理', '人力资源', '项目管理', '采购管理', '财务管理', '其他'];
+const FLOW_CATEGORY_SET = new Set(FLOW_CATEGORIES);
+
+function parsePositiveId(value) {
   const num = Number(value);
   return Number.isInteger(num) && num > 0 ? num : null;
 }
@@ -52,11 +58,24 @@ function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-const FORM_FIELD_TYPES = new Set([
-  'text', 'textarea', 'number', 'date', 'select', 'attachment',
-]);
+// v20.18.0：字段类型扩展（6 种新类型）
+const LEGACY_FIELD_TYPES = ['text', 'textarea', 'number', 'date', 'select', 'attachment'];
+const NEW_FIELD_TYPES = ['radio', 'checkbox', 'dateRange', 'user', 'department', 'description'];
+const FORM_FIELD_TYPES = new Set([...LEGACY_FIELD_TYPES, ...NEW_FIELD_TYPES]);
+const FORM_FIELD_COLSPANS = new Set([1, 2, 3, 6]);
 const FLOW_BUSINESS_TYPE_REGEX = /^(reimbursement|contract|seal|leave|other|custom_[A-Za-z0-9]+)$/;
 const FORM_FIELD_KEY_REGEX = /^[a-z][a-z0-9_]{0,39}$/;
+
+function normalizeColSpan(value) {
+  const num = Number(value);
+  return FORM_FIELD_COLSPANS.has(num) ? num : 6;
+}
+
+function isMissingCategoryColumn(error) {
+  const code = String(error?.code || '');
+  const message = `${error?.message || ''} ${error?.details || ''}`;
+  return code === '42703' && /category/i.test(message);
+}
 
 function isMissingEngineError(error) {
   const code = String(error?.code || '');
@@ -74,7 +93,7 @@ function sendEngineNotInitialized(res) {
   return res.status(503).json({
     success: false,
     code: 'ENGINE_NOT_INITIALIZED',
-    error: '审批引擎尚未初始化或未完成 v20.17.0 迁移，请先在 Supabase SQL Editor 执行 docs/sql/approval-engine-v20.16.0.sql 与 docs/sql/approval-flow-designer-v20.17.0.sql',
+    error: '审批引擎尚未初始化或未完成 v20.18.0 迁移，请先在 Supabase SQL Editor 执行 docs/sql/approval-engine-v20.16.0.sql、docs/sql/approval-flow-designer-v20.17.0.sql 与 docs/sql/approval-flow-category-v20.18.0.sql',
   });
 }
 
@@ -93,6 +112,19 @@ function isMissingValue(value) {
   if (typeof value === 'string') return value.trim() === '';
   if (Array.isArray(value)) return value.length === 0;
   return false;
+}
+
+// v20.18.0：按字段类型判断必填是否缺失
+function isFieldValueMissing(field, value) {
+  if (field.type === 'description') return false;
+  if (field.type === 'dateRange') {
+    if (!isPlainObject(value)) return true;
+    return String(value.start || '').trim() === '' || String(value.end || '').trim() === '';
+  }
+  if (field.type === 'checkbox') {
+    return !Array.isArray(value) || value.length === 0;
+  }
+  return isMissingValue(value);
 }
 
 function normalizeAttachmentIdList(value) {
@@ -395,6 +427,11 @@ async function validateFlowDefinition(body, client) {
   else if (name.length > 100) errors.push('模板名称不能超过 100 个字符');
 
   const description = String(body?.description ?? '').trim();
+  const category = String(body?.category ?? '').trim();
+  if (!category) errors.push('所属分类不能为空');
+  else if (!FLOW_CATEGORY_SET.has(category)) {
+    errors.push(`所属分类只能为白名单之一：${FLOW_CATEGORIES.join(' / ')}`);
+  }
   const businessType = String(body?.business_type ?? '').trim();
   if (!businessType) errors.push('业务类型不能为空');
   else if (!FLOW_BUSINESS_TYPE_REGEX.test(businessType)) {
@@ -427,16 +464,31 @@ async function validateFlowDefinition(body, client) {
         seenKeys.add(key);
       }
       if (!title) errors.push(`${prefix}缺少 title`);
-      if (!FORM_FIELD_TYPES.has(type)) {
-        errors.push(`${prefix}的 type 无效（仅支持 text / textarea / number / date / select / attachment）`);
+      // v20.18.0：新类型白名单校验；兼容旧数据中不在白名单内的 type，不做破坏性拒绝
+      if (!type) {
+        errors.push(`${prefix}缺少 type`);
+      } else if (!FORM_FIELD_TYPES.has(type)) {
+        // 旧数据兼容：保留原 type，不阻断读取/编辑保存
       }
 
+      // v20.18.0：colSpan 可选，默认 6（整行），只能是 1/2/3/6
+      let colSpan = 6;
+      if (item.colSpan !== undefined && item.colSpan !== null && item.colSpan !== '') {
+        const rawColSpan = Number(item.colSpan);
+        if (!FORM_FIELD_COLSPANS.has(rawColSpan)) {
+          errors.push(`${prefix}的 colSpan 只能为 1 / 2 / 3 / 6`);
+        } else {
+          colSpan = rawColSpan;
+        }
+      }
+
+      const optionsRequiredTypes = new Set(['select', 'radio', 'checkbox']);
       let options;
-      if (type === 'select') {
+      if (optionsRequiredTypes.has(type)) {
         const rawOptions = Array.isArray(item.options) ? item.options : [];
         options = rawOptions.map((opt) => String(opt ?? '').trim()).filter(Boolean);
         if (options.length === 0) {
-          errors.push(`${prefix}为 select 类型，必须配置非空 options`);
+          errors.push(`${prefix}为 ${type} 类型，必须配置非空 options`);
         }
       }
 
@@ -444,12 +496,13 @@ async function validateFlowDefinition(body, client) {
         key,
         type,
         title,
-        required: Boolean(item.required),
+        required: type === 'description' ? false : Boolean(item.required),
+        colSpan,
       };
       if (item.placeholder !== undefined && String(item.placeholder).trim() !== '') {
         normalized.placeholder = String(item.placeholder);
       }
-      if (type === 'select' && options) normalized.options = options;
+      if (optionsRequiredTypes.has(type) && options) normalized.options = options;
       if (item.default !== undefined) normalized.default = item.default;
       formSchema.push(normalized);
     });
@@ -540,6 +593,7 @@ async function validateFlowDefinition(body, client) {
     data: {
       name,
       description,
+      category,
       business_type: businessType,
       is_active: isActive,
       form_schema: formSchema,
@@ -591,6 +645,12 @@ function summarizeFlowRow(row) {
   });
   return {
     ...row,
+    category: row.category || '其他',
+    form_schema: schema.map((field) => (
+      isPlainObject(field)
+        ? { ...field, colSpan: normalizeColSpan(field.colSpan) }
+        : field
+    )),
     steps_count: steps.length,
     approval_steps_count: normalizedSteps.filter((step) => step.kind === 'approval').length,
     cc_steps_count: normalizedSteps.filter((step) => step.kind === 'cc').length,
@@ -625,26 +685,37 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
       if (businessType && !FLOW_BUSINESS_TYPE_REGEX.test(businessType)) {
         return res.status(400).json({ success: false, error: '无效的 business_type' });
       }
+      const category = String(req.query.category || '').trim();
+      if (category && !FLOW_CATEGORY_SET.has(category)) {
+        return res.status(400).json({ success: false, error: `无效的 category（白名单：${FLOW_CATEGORIES.join(' / ')}）` });
+      }
 
-      const buildQuery = (withDesignerFields) => {
+      const BASE_COLS = 'id, name, business_type, steps, conditions, is_active, created_at';
+      const DESIGNER_COLS = `${BASE_COLS}, description, form_schema, updated_at`;
+
+      const runQuery = (cols, { hasCategory, hasDesignerFields }) => {
         let query = supabaseAdmin
           .from('approval_flows')
-          .select(
-            withDesignerFields
-              ? 'id, name, description, business_type, steps, conditions, form_schema, is_active, created_at, updated_at'
-              : 'id, name, business_type, steps, conditions, is_active, created_at',
-          )
+          .select(cols)
           .eq('is_active', true)
           .order('id', { ascending: true });
         if (businessType) query = query.eq('business_type', businessType);
+        if (category && hasCategory) query = query.eq('category', category);
+        if (!hasDesignerFields) query = query.order('created_at', { ascending: true });
         return query;
       };
 
-      let { data, error } = await buildQuery(true);
+      let { data, error } = await runQuery(`${DESIGNER_COLS}, category`, { hasCategory: true, hasDesignerFields: true });
+      if (error && isMissingCategoryColumn(error)) {
+        const fallback = await runQuery(DESIGNER_COLS, { hasCategory: false, hasDesignerFields: true });
+        data = (fallback.data || []).map((row) => ({ ...row, category: '其他' }));
+        error = fallback.error;
+      }
       if (error && isMissingFlowDesignerColumn(error)) {
-        const fallback = await buildQuery(false);
+        const fallback = await runQuery(BASE_COLS, { hasCategory: false, hasDesignerFields: false });
         data = (fallback.data || []).map((row) => ({
           ...row,
+          category: '其他',
           description: '',
           form_schema: [],
           updated_at: row.created_at,
@@ -674,11 +745,18 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
       const from = (page - 1) * limit;
       const to = from + limit - 1;
 
-      const { data, error, count } = await supabaseAdmin
+      // v20.18.0：可选按 category 过滤
+      const category = String(req.query.category || '').trim();
+      if (category && !FLOW_CATEGORY_SET.has(category)) {
+        return res.status(400).json({ success: false, error: `无效的 category（白名单：${FLOW_CATEGORIES.join(' / ')}）` });
+      }
+
+      let query = supabaseAdmin
         .from('approval_flows')
         .select('*', { count: 'exact' })
-        .order('updated_at', { ascending: false })
-        .range(from, to);
+        .order('updated_at', { ascending: false });
+      if (category) query = query.eq('category', category);
+      const { data, error, count } = await query.range(from, to);
 
       if (error) {
         if (isMissingEngineError(error) || isMissingFlowDesignerColumn(error)) {
@@ -723,12 +801,17 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
       if (!data) return res.status(404).json({ success: false, error: '审批流模板不存在' });
 
       const steps = await enrichFlowSteps(supabaseAdmin, Array.isArray(data.steps) ? data.steps : []);
+      const normalizedSchema = (Array.isArray(data.form_schema) ? data.form_schema : []).map((field) => (
+        isPlainObject(field)
+          ? { ...field, colSpan: normalizeColSpan(field.colSpan) }
+          : field
+      ));
       return res.json({
         success: true,
         data: {
           ...summarizeFlowRow(data),
           steps,
-          form_schema: Array.isArray(data.form_schema) ? data.form_schema : [],
+          form_schema: normalizedSchema,
           conditions: Array.isArray(data.conditions) ? data.conditions : [],
         },
       });
@@ -955,6 +1038,57 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
   });
 
   /* ------------------------------------------------------------------ */
+  /* 1.3 表单字段辅助接口（v20.18.0：user / department 类型选择器）      */
+  /* ------------------------------------------------------------------ */
+  router.get('/oa/users', authMiddleware, requireAdminClient, async (req, res) => {
+    try {
+      const keyword = String(req.query.keyword || '').trim();
+      let query = supabaseAdmin
+        .from('sys_users')
+        .select('id, name, department, position')
+        .eq('status', 'active')
+        .order('id', { ascending: true })
+        .limit(20);
+
+      if (keyword) {
+        const safeKeyword = keyword.replace(/[,()%_]/g, ' ').trim();
+        if (safeKeyword) {
+          query = query.ilike('name', `%${safeKeyword}%`);
+        }
+      }
+
+      const { data, error } = await query;
+      if (error) throw error;
+      return res.json({ success: true, data: data || [] });
+    } catch (err) {
+      console.error('❌ [OA-Approval] 查询 active 用户失败:', err.message);
+      return res.status(500).json({ success: false, error: '查询用户失败' });
+    }
+  });
+
+  router.get('/oa/departments', authMiddleware, requireAdminClient, async (req, res) => {
+    try {
+      const { data, error } = await supabaseAdmin
+        .from('sys_users')
+        .select('department')
+        .eq('status', 'active')
+        .limit(1000);
+      if (error) throw error;
+
+      const departments = [...new Set(
+        (data || [])
+          .map((row) => String(row.department || '').trim())
+          .filter(Boolean),
+      )].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+
+      return res.json({ success: true, data: departments });
+    } catch (err) {
+      console.error('❌ [OA-Approval] 查询部门列表失败:', err.message);
+      return res.status(500).json({ success: false, error: '查询部门列表失败' });
+    }
+  });
+
+  /* ------------------------------------------------------------------ */
   /* 2. 发起审批                                                         */
   /* ------------------------------------------------------------------ */
   router.post('/oa/approval-requests', authMiddleware, requireAdminClient, async (req, res) => {
@@ -1056,14 +1190,15 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
             key: field.key,
             type: field.type,
             title: field.title || field.key,
-            required: Boolean(field.required),
+            required: field.type === 'description' ? false : Boolean(field.required),
+            colSpan: normalizeColSpan(field.colSpan),
             ...(field.placeholder !== undefined ? { placeholder: field.placeholder } : {}),
             ...(Array.isArray(field.options) ? { options: field.options } : {}),
             ...(field.default !== undefined ? { default: field.default } : {}),
           }));
 
         const missingFields = formSchema.filter((field) => (
-          field.required && isMissingValue(formDataRaw[field.key])
+          field.required && isFieldValueMissing(field, formDataRaw[field.key])
         ));
         if (missingFields.length > 0) {
           return res.status(400).json({
@@ -1079,13 +1214,48 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
         const formData = {};
         const attachmentIdSet = new Set(normalizeAttachmentIdList(body.attachmentIds));
         for (const field of formSchema) {
+          if (field.type === 'description') continue; // 说明文字不存入 form_data
           const value = formDataRaw[field.key];
           if (field.type === 'attachment') {
             const ids = normalizeAttachmentIdList(value);
             ids.forEach((id) => attachmentIdSet.add(id));
             formData[field.key] = ids;
+          } else if (field.type === 'checkbox') {
+            if (value !== undefined) {
+              formData[field.key] = (Array.isArray(value) ? value : [value])
+                .map((item) => String(item))
+                .filter(Boolean);
+            }
+          } else if (field.type === 'dateRange') {
+            if (isPlainObject(value)) {
+              formData[field.key] = {
+                start: String(value.start || ''),
+                end: String(value.end || ''),
+              };
+            }
           } else if (value !== undefined) {
             formData[field.key] = value;
+          }
+        }
+
+        // v20.18.0：user 类型 form_data 只存 id，额外快照姓名便于详情展示
+        const userIds = [...new Set(
+          formSchema
+            .filter((field) => field.type === 'user' && formData[field.key] !== undefined && formData[field.key] !== '')
+            .map((field) => String(formData[field.key]).trim())
+            .filter(Boolean),
+        )];
+        const numericUserIds = userIds.map(Number).filter((num) => Number.isInteger(num) && num > 0);
+        const userLabels = {};
+        if (numericUserIds.length > 0) {
+          const { data: labelUsers, error: labelError } = await supabaseAdmin
+            .from('sys_users')
+            .select('id, name')
+            .in('id', numericUserIds);
+          if (!labelError) {
+            for (const user of labelUsers || []) {
+              userLabels[String(user.id)] = user.name || '';
+            }
           }
         }
 
@@ -1112,6 +1282,7 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
           form_data: formData,
           form_schema: formSchema,
           flow_name: flow.name || '',
+          user_labels: userLabels,
           attachmentIds: loaded.attachmentIds,
           attachments: loaded.attachments,
         };

@@ -126,6 +126,7 @@ function buildFlowBody(overrides: Record<string, any> = {}) {
   return {
     name: `[E2E] 设计器模板-${suffix}`,
     description: 'E2E 模板设计器测试',
+    category: '其他',
     business_type: `custom_e2e${suffix}`,
     is_active: true,
     form_schema: [

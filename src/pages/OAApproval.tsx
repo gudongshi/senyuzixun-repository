@@ -71,13 +71,16 @@ interface ApprovalDetailData {
   cc: ApprovalCc[];
 }
 
-type FormFieldType = 'text' | 'textarea' | 'number' | 'date' | 'select' | 'attachment';
+type FormFieldType =
+  | 'text' | 'textarea' | 'number' | 'date' | 'select' | 'attachment'
+  | 'radio' | 'checkbox' | 'dateRange' | 'user' | 'department' | 'description';
 
 interface FlowFormField {
   key: string;
   type: FormFieldType;
   title: string;
   required?: boolean;
+  colSpan?: number;
   placeholder?: string;
   options?: string[];
   default?: any;
@@ -87,10 +90,18 @@ interface FlowDefLite {
   id: number;
   name: string;
   description?: string;
+  category?: string;
   business_type: string;
   steps?: Array<{ kind?: string; [key: string]: any }>;
   form_schema?: FlowFormField[];
   is_active?: boolean;
+}
+
+interface OaUserOption {
+  id: number;
+  name: string;
+  department?: string;
+  position?: string;
 }
 
 const BUSINESS_TO_TYPE_LABEL: Record<string, string> = {
@@ -109,23 +120,32 @@ const BUSINESS_TYPE_EMOJI: Record<string, string> = {
   other: '📋',
 };
 
-const BUSINESS_GROUP_ORDER = ['reimbursement', 'contract', 'seal', 'leave', 'other', 'custom'];
+// v20.18.0：卡片按 category 分组（白名单顺序）
+const FLOW_CATEGORY_ORDER = ['行政管理', '人力资源', '项目管理', '采购管理', '财务管理', '其他'];
+const FLOW_CATEGORY_EMOJI: Record<string, string> = {
+  行政管理: '🏛️',
+  人力资源: '👥',
+  项目管理: '📊',
+  采购管理: '🛒',
+  财务管理: '💰',
+  其他: '📁',
+};
+
+const FORM_FIELD_COLSPANS = [1, 2, 3, 6];
+
+function normalizeColSpan(value: any): number {
+  const num = Number(value);
+  return FORM_FIELD_COLSPANS.includes(num) ? num : 6;
+}
+
+function resolveFlowCategory(flow: { category?: string }): string {
+  return flow.category && FLOW_CATEGORY_ORDER.includes(flow.category) ? flow.category : '其他';
+}
 
 function businessTypeLabel(type: string): string {
   if (BUSINESS_TO_TYPE_LABEL[type]) return BUSINESS_TO_TYPE_LABEL[type];
   if (type.startsWith('custom_')) return `自定义(${type})`;
   return type;
-}
-
-/** v20.17.1：卡片分组键（自定义类型统一归入 custom 组） */
-function flowGroupKey(businessType: string): string {
-  return BUSINESS_TO_TYPE_LABEL[businessType] ? businessType : 'custom';
-}
-
-/** v20.17.1：卡片分组标题（报销/合同/用印/请假/其他/自定义） */
-function flowGroupTitle(groupKey: string): string {
-  if (groupKey === 'custom') return '自定义';
-  return BUSINESS_TO_TYPE_LABEL[groupKey] || groupKey;
 }
 
 function flowEmoji(businessType: string): string {
@@ -295,19 +315,41 @@ export default function OAApproval() {
     ? selectedFlow.form_schema
     : [];
 
-  // v20.17.1：按流程名模糊搜索 + 按 business_type 分组
+  // v20.18.0：按流程名模糊搜索 + 按 category 分组（与设计器列表一致的白名单顺序）
   const searchedFlows = flowSearch.trim()
     ? flowDefs.filter((flow) =>
         flow.name.toLowerCase().includes(flowSearch.trim().toLowerCase())
       )
     : flowDefs;
-  const groupedFlows = BUSINESS_GROUP_ORDER
-    .map((groupKey) => ({
-      groupKey,
-      title: flowGroupTitle(groupKey),
-      flows: searchedFlows.filter((flow) => flowGroupKey(flow.business_type) === groupKey),
+  const groupedFlows = FLOW_CATEGORY_ORDER
+    .map((category) => ({
+      groupKey: category,
+      title: category,
+      emoji: FLOW_CATEGORY_EMOJI[category] || '📁',
+      flows: searchedFlows.filter((flow) => resolveFlowCategory(flow) === category),
     }))
     .filter((group) => group.flows.length > 0);
+
+  // v20.18.0：user / department 字段选项数据
+  const [oaUsers, setOaUsers] = useState<OaUserOption[]>([]);
+  const [departments, setDepartments] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (createView !== 'form') return;
+    if (selectedSchema.some(field => field.type === 'user')) {
+      fetch('/api/oa/users')
+        .then(resp => resp.json())
+        .then(json => { if (json?.success && Array.isArray(json.data)) setOaUsers(json.data); })
+        .catch(() => { /* ignore */ });
+    }
+    if (selectedSchema.some(field => field.type === 'department')) {
+      fetch('/api/oa/departments')
+        .then(resp => resp.json())
+        .then(json => { if (json?.success && Array.isArray(json.data)) setDepartments(json.data); })
+        .catch(() => { /* ignore */ });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [createView, selectedFlowId, flowDefs]);
 
   // ════════════════════════════════════════════════════════
   // 加载启用中的审批流模板（发起审批时选择）
@@ -597,9 +639,19 @@ export default function OAApproval() {
   const validateDynamicForm = (): string[] => {
     const missing: string[] = [];
     for (const field of selectedSchema) {
-      if (!field.required) continue;
+      if (!field.required || field.type === 'description') continue;
       if (field.type === 'attachment') {
         if ((fieldAttachments[field.key] || []).length === 0) {
+          missing.push(field.title || field.key);
+        }
+      } else if (field.type === 'checkbox') {
+        const value = formData[field.key];
+        if (!Array.isArray(value) || value.length === 0) {
+          missing.push(field.title || field.key);
+        }
+      } else if (field.type === 'dateRange') {
+        const value = formData[field.key];
+        if (!value || !String(value.start || '').trim() || !String(value.end || '').trim()) {
           missing.push(field.title || field.key);
         }
       } else {
@@ -638,6 +690,7 @@ export default function OAApproval() {
         const payloadFormData: Record<string, any> = {};
         const allAttachmentIds = new Set<number>();
         for (const field of selectedSchema) {
+          if (field.type === 'description') continue; // 说明文字不提交到 form_data
           if (field.type === 'attachment') {
             const list = fieldAttachments[field.key] || [];
             const ids = list.map((att) => att.id);
@@ -908,7 +961,7 @@ export default function OAApproval() {
             <p className="text-xs text-slate-500 mt-0.5">通用审批流引擎 · 多级审批 · 附件存阿里云 OSS</p>
           </div>
           <div className="ml-auto">
-            <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-600 font-mono font-medium border border-emerald-100">v20.17.2</span>
+            <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-600 font-mono font-medium border border-emerald-100">v20.18.0</span>
           </div>
         </div>
       </div>
@@ -1027,7 +1080,10 @@ export default function OAApproval() {
                     data-testid={`oa-flow-group-${group.groupKey}`}
                     className="mb-5 last:mb-2"
                   >
-                    <h3 className="text-xs font-medium text-slate-400 mb-2.5 px-0.5">{group.title}</h3>
+                    <h3 className="text-xs font-medium text-slate-400 mb-2.5 px-0.5 flex items-center gap-1.5">
+                      <span>{group.emoji}</span>
+                      <span>{group.title}</span>
+                    </h3>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                       {group.flows.map(flow => {
                         const isEmptySchema = !Array.isArray(flow.form_schema) || flow.form_schema.length === 0;
@@ -1047,6 +1103,9 @@ export default function OAApproval() {
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-2">
                                 <span className="text-sm font-semibold text-slate-800 truncate">{flow.name}</span>
+                                <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 border border-slate-200">
+                                  {businessTypeLabel(flow.business_type)}
+                                </span>
                                 {isEmptySchema && (
                                   <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 border border-slate-200">
                                     旧版表单
@@ -1384,9 +1443,30 @@ export default function OAApproval() {
             )}
 
             {selectedFlow && selectedSchema.length > 0 ? (
-              <div className="mb-5 space-y-4">
-                {selectedSchema.map(field => (
-                  <div key={field.key} data-testid={`oa-form-field-${field.key}`}>
+              <>
+                {/* v20.18.0：栅格布局（桌面端 6 列按 colSpan，移动端强制整行） */}
+                <style>{`@media (max-width: 767px) { .oa-dynamic-form-grid > [data-col-span] { grid-column: span 6 / span 6 !important; } }`}</style>
+                <div className="mb-5 grid grid-cols-6 gap-4 oa-dynamic-form-grid">
+                {selectedSchema.map(field => {
+                  const colSpan = normalizeColSpan(field.colSpan);
+                  const isDescription = field.type === 'description';
+                  return (
+                  <div
+                    key={field.key}
+                    data-testid={`oa-form-field-${field.key}`}
+                    data-col-span={colSpan}
+                    style={{ gridColumn: `span ${colSpan} / span ${colSpan}` }}
+                    className="min-w-0"
+                  >
+                    {isDescription ? (
+                      <div
+                        data-testid={`oa-form-description-${field.key}`}
+                        className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2.5 text-xs text-slate-500 whitespace-pre-wrap"
+                      >
+                        {field.placeholder || field.title}
+                      </div>
+                    ) : (
+                    <>
                     <label className="block text-xs font-medium text-slate-600 mb-1.5">
                       {field.title}
                       {field.required && <span className="text-red-400"> *</span>}
@@ -1396,7 +1476,7 @@ export default function OAApproval() {
                       <input
                         type="text"
                         data-testid={`oa-form-input-${field.key}`}
-                        className={inputClass}
+                        className={`${inputClass} w-full`}
                         placeholder={field.placeholder || `请输入${field.title}`}
                         value={formData[field.key] ?? field.default ?? ''}
                         onChange={e => setFormData(prev => ({ ...prev, [field.key]: e.target.value }))}
@@ -1417,7 +1497,7 @@ export default function OAApproval() {
                       <input
                         type="number"
                         data-testid={`oa-form-input-${field.key}`}
-                        className={inputClass}
+                        className={`${inputClass} w-full`}
                         placeholder={field.placeholder || `请输入${field.title}`}
                         value={formData[field.key] ?? field.default ?? ''}
                         onChange={e => setFormData(prev => ({ ...prev, [field.key]: e.target.value }))}
@@ -1428,7 +1508,7 @@ export default function OAApproval() {
                       <input
                         type="date"
                         data-testid={`oa-form-input-${field.key}`}
-                        className={inputClass}
+                        className={`${inputClass} w-full`}
                         value={formData[field.key] ?? field.default ?? ''}
                         onChange={e => setFormData(prev => ({ ...prev, [field.key]: e.target.value }))}
                       />
@@ -1452,6 +1532,105 @@ export default function OAApproval() {
                           </button>
                         ))}
                       </div>
+                    )}
+
+                    {field.type === 'radio' && (
+                      <div className="flex gap-4 flex-wrap py-1.5">
+                        {(field.options || []).map(option => (
+                          <label key={option} className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
+                            <input
+                              type="radio"
+                              name={`oa-radio-${field.key}`}
+                              data-testid={`oa-form-radio-${field.key}-${option}`}
+                              checked={formData[field.key] === option}
+                              onChange={() => setFormData(prev => ({ ...prev, [field.key]: option }))}
+                              className="accent-emerald-600"
+                            />
+                            {option}
+                          </label>
+                        ))}
+                      </div>
+                    )}
+
+                    {field.type === 'checkbox' && (
+                      <div className="flex gap-4 flex-wrap py-1.5">
+                        {(field.options || []).map(option => {
+                          const selected: string[] = Array.isArray(formData[field.key]) ? formData[field.key] : [];
+                          return (
+                            <label key={option} className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                data-testid={`oa-form-checkbox-${field.key}-${option}`}
+                                checked={selected.includes(option)}
+                                onChange={e => {
+                                  const next = e.target.checked
+                                    ? [...selected, option]
+                                    : selected.filter(item => item !== option);
+                                  setFormData(prev => ({ ...prev, [field.key]: next }));
+                                }}
+                                className="accent-emerald-600"
+                              />
+                              {option}
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {field.type === 'dateRange' && (
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="date"
+                          data-testid={`oa-form-daterange-start-${field.key}`}
+                          className={`${inputClass} flex-1 min-w-0`}
+                          value={formData[field.key]?.start || ''}
+                          onChange={e => setFormData(prev => ({
+                            ...prev,
+                            [field.key]: { start: e.target.value, end: prev[field.key]?.end || '' },
+                          }))}
+                        />
+                        <span className="text-xs text-slate-400 shrink-0">~</span>
+                        <input
+                          type="date"
+                          data-testid={`oa-form-daterange-end-${field.key}`}
+                          className={`${inputClass} flex-1 min-w-0`}
+                          value={formData[field.key]?.end || ''}
+                          onChange={e => setFormData(prev => ({
+                            ...prev,
+                            [field.key]: { start: prev[field.key]?.start || '', end: e.target.value },
+                          }))}
+                        />
+                      </div>
+                    )}
+
+                    {field.type === 'user' && (
+                      <select
+                        data-testid={`oa-form-user-${field.key}`}
+                        className={`${inputClass} w-full`}
+                        value={formData[field.key] || ''}
+                        onChange={e => setFormData(prev => ({ ...prev, [field.key]: e.target.value }))}
+                      >
+                        <option value="">请选择人员</option>
+                        {oaUsers.map(user => (
+                          <option key={user.id} value={String(user.id)}>
+                            {user.name}{user.department ? `（${user.department}）` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    {field.type === 'department' && (
+                      <select
+                        data-testid={`oa-form-department-${field.key}`}
+                        className={`${inputClass} w-full`}
+                        value={formData[field.key] || ''}
+                        onChange={e => setFormData(prev => ({ ...prev, [field.key]: e.target.value }))}
+                      >
+                        <option value="">请选择部门</option>
+                        {departments.map(dept => (
+                          <option key={dept} value={dept}>{dept}</option>
+                        ))}
+                      </select>
                     )}
 
                     {field.type === 'attachment' && (
@@ -1502,9 +1681,13 @@ export default function OAApproval() {
                         )}
                       </div>
                     )}
+                    </>
+                    )}
                   </div>
-                ))}
-              </div>
+                  );
+                })}
+                </div>
+              </>
             ) : (
               <>
                 <div className="mb-4">
@@ -1888,15 +2071,24 @@ export default function OAApproval() {
                     if (entries.length === 0) return null;
                     const schema = Array.isArray(payload.form_schema) ? payload.form_schema : [];
                     const attachments = Array.isArray(payload.attachments) ? payload.attachments : [];
+                    const userLabels = payload.user_labels && typeof payload.user_labels === 'object'
+                      ? payload.user_labels as Record<string, string>
+                      : {};
+                    const visibleEntries = entries.filter(([key]) => {
+                      const fieldDef = schema.find((field: any) => field?.key === key);
+                      return fieldDef?.type !== 'description';
+                    });
+                    if (visibleEntries.length === 0) return null;
 
                     return (
                       <section>
                         <h4 className="text-xs font-semibold text-slate-600 mb-2">表单信息</h4>
                         <div className="rounded-xl border border-slate-200 divide-y divide-slate-100">
-                          {entries.map(([key, value]) => {
+                          {visibleEntries.map(([key, value]) => {
                             const fieldDef = schema.find((field: any) => field?.key === key);
                             const label = fieldDef?.title || key;
-                            const isAttachment = fieldDef?.type === 'attachment' || (
+                            const fieldType = fieldDef?.type;
+                            const isAttachment = fieldType === 'attachment' || (
                               Array.isArray(value) &&
                               value.length > 0 &&
                               value.every((item: any) => typeof item === 'number')
@@ -1923,8 +2115,24 @@ export default function OAApproval() {
                                   ))}
                                 </div>
                               ) : <span className="text-slate-400">无附件</span>;
-                            } else if (Array.isArray(value)) {
-                              valueNode = <span>{value.join('、')}</span>;
+                            } else if (
+                              fieldType === 'dateRange' ||
+                              (value && typeof value === 'object' && !Array.isArray(value) && ('start' in (value as any) || 'end' in (value as any)))
+                            ) {
+                              const range = value as { start?: string; end?: string };
+                              valueNode = range?.start || range?.end
+                                ? <span>{range.start || '-'} ~ {range.end || '-'}</span>
+                                : <span className="text-slate-400">-</span>;
+                            } else if (fieldType === 'user') {
+                              const uid = value === undefined || value === null ? '' : String(value);
+                              valueNode = uid
+                                ? <span>{userLabels[uid] || uid}</span>
+                                : <span className="text-slate-400">-</span>;
+                            } else if (fieldType === 'checkbox' || Array.isArray(value)) {
+                              const list = Array.isArray(value) ? value : [value];
+                              valueNode = list.length > 0
+                                ? <span>{list.join('、')}</span>
+                                : <span className="text-slate-400">-</span>;
                             } else if (value === undefined || value === null || value === '') {
                               valueNode = <span className="text-slate-400">-</span>;
                             } else {
