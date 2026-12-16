@@ -3,7 +3,7 @@ import { toast } from 'sonner';
 import {
   FileText, Send, CheckCircle, Ban, Loader2, Plus,
   Clock, UserCheck, ClipboardList, Upload, File, Download, X,
-  Trash2, RotateCcw, Undo2, Bell, ChevronLeft, ChevronRight,
+  Trash2, RotateCcw, Undo2, Bell, ChevronLeft, ChevronRight, Search,
 } from 'lucide-react';
 
 // ============================================================
@@ -88,6 +88,7 @@ interface FlowDefLite {
   name: string;
   description?: string;
   business_type: string;
+  steps?: Array<{ kind?: string; [key: string]: any }>;
   form_schema?: FlowFormField[];
   is_active?: boolean;
 }
@@ -100,10 +101,46 @@ const BUSINESS_TO_TYPE_LABEL: Record<string, string> = {
   other: '其他',
 };
 
+const BUSINESS_TYPE_EMOJI: Record<string, string> = {
+  reimbursement: '💰',
+  contract: '📄',
+  seal: '🔏',
+  leave: '🏖️',
+  other: '📋',
+};
+
+const BUSINESS_GROUP_ORDER = ['reimbursement', 'contract', 'seal', 'leave', 'other', 'custom'];
+
 function businessTypeLabel(type: string): string {
   if (BUSINESS_TO_TYPE_LABEL[type]) return BUSINESS_TO_TYPE_LABEL[type];
   if (type.startsWith('custom_')) return `自定义(${type})`;
   return type;
+}
+
+/** v20.17.1：卡片分组键（自定义类型统一归入 custom 组） */
+function flowGroupKey(businessType: string): string {
+  return BUSINESS_TO_TYPE_LABEL[businessType] ? businessType : 'custom';
+}
+
+/** v20.17.1：卡片分组标题（报销/合同/用印/请假/其他/自定义） */
+function flowGroupTitle(groupKey: string): string {
+  if (groupKey === 'custom') return '自定义';
+  return BUSINESS_TO_TYPE_LABEL[groupKey] || groupKey;
+}
+
+function flowEmoji(businessType: string): string {
+  return BUSINESS_TYPE_EMOJI[businessType] || '✨';
+}
+
+/** v20.17.1：审批步数摘要，如「2 级审批 · 1 级抄送」 */
+function flowStepSummary(flow: FlowDefLite): string {
+  const steps = Array.isArray(flow.steps) ? flow.steps : [];
+  const approvalCount = steps.filter((step) => (step?.kind || 'approval') !== 'cc').length;
+  const ccCount = steps.filter((step) => step?.kind === 'cc').length;
+  const parts: string[] = [];
+  if (approvalCount > 0) parts.push(`${approvalCount} 级审批`);
+  if (ccCount > 0) parts.push(`${ccCount} 级抄送`);
+  return parts.length > 0 ? parts.join(' · ') : '默认审批流程';
 }
 
 interface PaginationState {
@@ -213,8 +250,9 @@ export default function OAApproval() {
   const [pagination, setPagination] = useState<PaginationState>({ page: 1, limit: 20, total: 0, totalPages: 1 });
   const [loading, setLoading] = useState(true);
 
-  // 发起审批弹窗
-  const [showCreate, setShowCreate] = useState(false);
+  // 发起审批（v20.17.1：页内流程卡片选择 → 表单视图，不再弹窗）
+  const [createView, setCreateView] = useState<'closed' | 'cards' | 'form'>('closed');
+  const [flowSearch, setFlowSearch] = useState('');
   const [createTitle, setCreateTitle] = useState('');
   const [createType, setCreateType] = useState('');
   const [createContent, setCreateContent] = useState('');
@@ -224,7 +262,6 @@ export default function OAApproval() {
   const [flowDefs, setFlowDefs] = useState<FlowDefLite[]>([]);
   const [flowsLoading, setFlowsLoading] = useState(false);
   const [selectedFlowId, setSelectedFlowId] = useState('');
-  const [flowTypeFilter, setFlowTypeFilter] = useState('');
   const [formData, setFormData] = useState<Record<string, any>>({});
   const [fieldAttachments, setFieldAttachments] = useState<Record<string, OAAttachment[]>>({});
 
@@ -257,10 +294,20 @@ export default function OAApproval() {
   const selectedSchema: FlowFormField[] = selectedFlow && Array.isArray(selectedFlow.form_schema)
     ? selectedFlow.form_schema
     : [];
-  const flowTypeChoices = [...new Set(flowDefs.map((flow) => flow.business_type))];
-  const filteredFlows = flowTypeFilter
-    ? flowDefs.filter((flow) => flow.business_type === flowTypeFilter)
+
+  // v20.17.1：按流程名模糊搜索 + 按 business_type 分组
+  const searchedFlows = flowSearch.trim()
+    ? flowDefs.filter((flow) =>
+        flow.name.toLowerCase().includes(flowSearch.trim().toLowerCase())
+      )
     : flowDefs;
+  const groupedFlows = BUSINESS_GROUP_ORDER
+    .map((groupKey) => ({
+      groupKey,
+      title: flowGroupTitle(groupKey),
+      flows: searchedFlows.filter((flow) => flowGroupKey(flow.business_type) === groupKey),
+    }))
+    .filter((group) => group.flows.length > 0);
 
   // ════════════════════════════════════════════════════════
   // 加载启用中的审批流模板（发起审批时选择）
@@ -299,12 +346,13 @@ export default function OAApproval() {
       setAttachments([]);
       setFormData({});
       setFieldAttachments({});
+      setFlowSearch('');
       setSelectedFlowId(String(flow.id));
       const schema = Array.isArray(flow.form_schema) ? flow.form_schema : [];
       if (schema.length === 0) {
         setCreateType(BUSINESS_TO_TYPE_LABEL[flow.business_type] || flow.business_type);
       }
-      setShowCreate(true);
+      setCreateView('form');
     });
   }, [loadFlowDefs]);
 
@@ -499,19 +547,28 @@ export default function OAApproval() {
     setCreateContent('');
     setAttachments([]);
     setSelectedFlowId('');
-    setFlowTypeFilter('');
+    setFlowSearch('');
     setFormData({});
     setFieldAttachments({});
   };
 
+  /** 进入「流程选择」卡片视图 */
   const openCreateModal = () => {
     resetCreateFormState();
-    setShowCreate(true);
+    setCreateView('cards');
     void loadFlowDefs();
+  };
+
+  const closeCreateView = () => {
+    setCreateView('closed');
+    resetCreateFormState();
   };
 
   const handleSelectFlow = (flowIdValue: string) => {
     setSelectedFlowId(flowIdValue);
+    setCreateTitle('');
+    setCreateType('');
+    setCreateContent('');
     setFormData({});
     setFieldAttachments({});
     setAttachments([]);
@@ -523,6 +580,18 @@ export default function OAApproval() {
       if (mappedType) setCreateType(mappedType);
       else if (flow.business_type.startsWith('custom_')) setCreateType(flow.business_type);
     }
+  };
+
+  /** 点击流程卡片：直接进入该流程的表单视图（页内切换，不弹窗） */
+  const handlePickFlowCard = (flow: FlowDefLite) => {
+    handleSelectFlow(String(flow.id));
+    setCreateView('form');
+  };
+
+  /** 旧版快速发起（不使用模板） */
+  const handlePickLegacyQuick = () => {
+    handleSelectFlow('');
+    setCreateView('form');
   };
 
   const validateDynamicForm = (): string[] => {
@@ -608,7 +677,7 @@ export default function OAApproval() {
       const json = await resp.json();
       if (resp.ok && json.success) {
         toast.success('审批已提交');
-        setShowCreate(false);
+        setCreateView('closed');
         resetCreateFormState();
         setTab('mine');
         setPage(1);
@@ -839,7 +908,7 @@ export default function OAApproval() {
             <p className="text-xs text-slate-500 mt-0.5">通用审批流引擎 · 多级审批 · 附件存阿里云 OSS</p>
           </div>
           <div className="ml-auto">
-            <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-600 font-mono font-medium border border-emerald-100">v20.17.0</span>
+            <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-600 font-mono font-medium border border-emerald-100">v20.17.1</span>
           </div>
         </div>
       </div>
@@ -850,7 +919,7 @@ export default function OAApproval() {
           <div className="flex items-center gap-1 bg-white rounded-xl border border-slate-200 p-1">
             <button
               data-testid="oa-tab-mine"
-              onClick={() => { setTab('mine'); setPage(1); }}
+              onClick={() => { setTab('mine'); setPage(1); setCreateView('closed'); }}
               className={`px-4 py-2 rounded-lg text-sm font-medium transition-all flex items-center gap-2 ${
                 tab === 'mine' ? 'bg-emerald-50 text-emerald-700' : 'text-slate-500 hover:text-slate-700'
               }`}
@@ -860,7 +929,7 @@ export default function OAApproval() {
             </button>
             <button
               data-testid="oa-tab-pending"
-              onClick={() => { setTab('pending'); setPage(1); }}
+              onClick={() => { setTab('pending'); setPage(1); setCreateView('closed'); }}
               className={`px-4 py-2 rounded-lg text-sm font-medium transition-all flex items-center gap-2 ${
                 tab === 'pending' ? 'bg-amber-50 text-amber-700' : 'text-slate-500 hover:text-slate-700'
               }`}
@@ -875,7 +944,7 @@ export default function OAApproval() {
             </button>
             <button
               data-testid="oa-tab-cc"
-              onClick={() => { setTab('cc'); setPage(1); }}
+              onClick={() => { setTab('cc'); setPage(1); setCreateView('closed'); }}
               className={`px-4 py-2 rounded-lg text-sm font-medium transition-all flex items-center gap-2 ${
                 tab === 'cc' ? 'bg-sky-50 text-sky-700' : 'text-slate-500 hover:text-slate-700'
               }`}
@@ -900,7 +969,126 @@ export default function OAApproval() {
           </button>
         </div>
 
+        {/* v20.17.1：流程选择卡片网格（点击卡片直接进入动态表单，不再弹窗） */}
+        {createView === 'cards' && (
+          <div
+            data-testid="oa-flow-picker"
+            className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 md:p-6"
+          >
+            <div className="flex items-center justify-between gap-3 mb-4 flex-wrap">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <Send size={16} className="text-emerald-600" />
+                  选择审批流程
+                </h2>
+                <p className="text-xs text-slate-500 mt-1">点击流程卡片，直接进入对应表单发起审批</p>
+              </div>
+              <button
+                type="button"
+                onClick={closeCreateView}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-500 hover:text-slate-700 hover:bg-slate-100 border border-slate-200 transition-colors"
+              >
+                <ChevronLeft size={14} />
+                返回列表
+              </button>
+            </div>
+
+            {/* 流程名模糊搜索 */}
+            <div className="relative max-w-md mb-5">
+              <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+              <input
+                type="text"
+                data-testid="oa-flow-search"
+                value={flowSearch}
+                onChange={e => setFlowSearch(e.target.value)}
+                placeholder="搜索流程名称…"
+                className={`${inputClass} w-full pl-9`}
+              />
+            </div>
+
+            {flowsLoading ? (
+              <div className="flex items-center justify-center py-16 text-slate-400 gap-2 text-sm">
+                <Loader2 size={20} className="animate-spin" />
+                正在加载审批流程…
+              </div>
+            ) : (
+              <>
+                {groupedFlows.length === 0 && (
+                  <div className="flex flex-col items-center justify-center py-12 text-slate-400 gap-2">
+                    <ClipboardList size={36} className="text-slate-200" />
+                    <p className="text-sm">
+                      {flowSearch.trim() ? '未找到匹配的审批流程' : '暂无启用中的审批流程'}
+                    </p>
+                  </div>
+                )}
+                {groupedFlows.map(group => (
+                  <section
+                    key={group.groupKey}
+                    data-testid={`oa-flow-group-${group.groupKey}`}
+                    className="mb-5 last:mb-2"
+                  >
+                    <h3 className="text-xs font-medium text-slate-400 mb-2.5 px-0.5">{group.title}</h3>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                      {group.flows.map(flow => {
+                        const isEmptySchema = !Array.isArray(flow.form_schema) || flow.form_schema.length === 0;
+                        return (
+                          <button
+                            key={flow.id}
+                            type="button"
+                            data-testid={`oa-flow-card-${flow.id}`}
+                            onClick={() => handlePickFlowCard(flow)}
+                            className="group text-left p-4 rounded-xl border border-slate-200 bg-white
+                                       hover:border-emerald-300 hover:shadow-md hover:bg-emerald-50/20
+                                       transition-all flex items-start gap-3"
+                          >
+                            <div className="size-10 shrink-0 rounded-xl bg-slate-50 group-hover:bg-emerald-50 flex items-center justify-center text-xl">
+                              {flowEmoji(flow.business_type)}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2">
+                                <span className="text-sm font-semibold text-slate-800 truncate">{flow.name}</span>
+                                {isEmptySchema && (
+                                  <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 border border-slate-200">
+                                    旧版表单
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs text-slate-500 mt-1 truncate">
+                                {flow.description || '暂无流程说明'}
+                              </p>
+                              <p className="text-[11px] text-slate-400 mt-1.5">
+                                {flowStepSummary(flow)}
+                              </p>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+                ))}
+
+                {/* 旧版快速发起入口（不使用模板） */}
+                <button
+                  type="button"
+                  data-testid="oa-flow-card-legacy-quick"
+                  onClick={handlePickLegacyQuick}
+                  className="w-full mt-2 text-left p-4 rounded-xl border border-dashed border-slate-300
+                             hover:border-emerald-300 hover:bg-emerald-50/20 transition-all flex items-center gap-3"
+                >
+                  <div className="size-10 shrink-0 rounded-xl bg-slate-50 flex items-center justify-center text-xl">📝</div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-semibold text-slate-700">旧版快速发起</div>
+                    <p className="text-xs text-slate-400 mt-1">不使用审批流模板，直接填写标题 / 类型 / 说明 / 附件</p>
+                  </div>
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
         {/* 审批列表 */}
+        {createView === 'closed' && (
+          <>
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
           {loading ? (
             <div className="flex items-center justify-center py-20">
@@ -1134,80 +1322,66 @@ export default function OAApproval() {
             </button>
           </div>
         )}
+          </>
+        )}
       </div>
 
       {/* ════════════════════════════════════════════════════════ */}
-      {/* 发起审批弹窗 */}
+      {/* 发起审批表单视图（v20.17.1：页内视图，非弹窗） */}
       {/* ════════════════════════════════════════════════════════ */}
-      {showCreate && (
-        <div
-          className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setShowCreate(false)}
-        >
+      {createView === 'form' && (
+        <div className="px-4 md:px-6 pb-6 max-w-[1200px]">
           <div
-            className="bg-white rounded-2xl shadow-2xl max-w-xl w-full p-6 max-h-[90vh] overflow-y-auto"
-            onClick={e => e.stopPropagation()}
+            data-testid="oa-create-form-view"
+            className="bg-white rounded-2xl border border-slate-200 shadow-sm max-w-3xl p-6"
           >
-            <div className="flex items-center justify-between mb-5">
-              <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
-                <Send size={16} className="text-emerald-500" />
-                发起审批
-              </h3>
-              <button
-                onClick={() => setShowCreate(false)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
-              >
-                <X size={16} />
-              </button>
+            <div className="flex items-center justify-between gap-3 mb-5">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="size-10 shrink-0 rounded-xl bg-emerald-50 flex items-center justify-center text-xl">
+                  {selectedFlow ? flowEmoji(selectedFlow.business_type) : '📝'}
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
+                    <span className="truncate">{selectedFlow ? selectedFlow.name : '快速发起审批'}</span>
+                    {selectedFlow && (
+                      <span className="shrink-0 px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600 border border-slate-200">
+                        {businessTypeLabel(selectedFlow.business_type)}
+                      </span>
+                    )}
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5 truncate">
+                    {selectedFlow
+                      ? (selectedFlow.description || flowStepSummary(selectedFlow))
+                      : '旧版默认表单（标题 / 类型 / 说明 / 附件）'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  data-testid="oa-create-back"
+                  onClick={() => setCreateView('cards')}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-500 hover:text-slate-700 hover:bg-slate-100 border border-slate-200 transition-colors"
+                >
+                  <ChevronLeft size={14} />
+                  重选流程
+                </button>
+                <button
+                  type="button"
+                  onClick={closeCreateView}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+                  aria-label="关闭发起审批"
+                >
+                  <X size={16} />
+                </button>
+              </div>
             </div>
 
-            {/* v20.17.0：先选模板（支持按 business_type 过滤） */}
-            <div className="mb-4 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
-              <label className="block text-xs font-medium text-slate-600 mb-1.5">
-                选择审批模板
-              </label>
-              <div className="flex gap-2">
-                <select
-                  className={`${inputClass} w-32 shrink-0`}
-                  value={flowTypeFilter}
-                  onChange={e => {
-                    setFlowTypeFilter(e.target.value);
-                    setSelectedFlowId('');
-                    setFormData({});
-                    setFieldAttachments({});
-                    setAttachments([]);
-                  }}
-                >
-                  <option value="">全部类型</option>
-                  {flowTypeChoices.map(type => (
-                    <option key={type} value={type}>{businessTypeLabel(type)}</option>
-                  ))}
-                </select>
-                <select
-                  data-testid="oa-create-flow-select"
-                  className={`${inputClass} flex-1 min-w-0`}
-                  value={selectedFlowId}
-                  onChange={e => handleSelectFlow(e.target.value)}
-                  disabled={flowsLoading}
-                >
-                  <option value="">不使用模板（旧版快速发起）</option>
-                  {filteredFlows.map(flow => (
-                    <option key={flow.id} value={String(flow.id)}>
-                      {flow.name}（{businessTypeLabel(flow.business_type)}）
-                      {Array.isArray(flow.form_schema) && flow.form_schema.length > 0
-                        ? ` · ${flow.form_schema.length} 个字段`
-                        : ' · 旧版表单'}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              {flowsLoading && (
-                <p className="text-[11px] text-slate-400 mt-1.5">正在加载审批模板…</p>
-              )}
-              {selectedFlow && selectedSchema.length === 0 && (
-                <p className="text-[11px] text-amber-600 mt-1.5">当前模板使用旧版默认表单（标题 / 类型 / 说明 / 附件）</p>
-              )}
-            </div>
+            {selectedFlow && selectedSchema.length === 0 && (
+              <p className="mb-4 text-[11px] text-amber-600 rounded-lg bg-amber-50 border border-amber-100 px-3 py-2">
+                当前模板使用旧版默认表单（标题 / 类型 / 说明 / 附件）
+              </p>
+            )}
 
             {selectedFlow && selectedSchema.length > 0 ? (
               <div className="mb-5 space-y-4">
@@ -1435,7 +1609,7 @@ export default function OAApproval() {
 
             <div className="flex justify-end gap-2">
               <button
-                onClick={() => setShowCreate(false)}
+                onClick={closeCreateView}
                 className="px-4 py-2 rounded-lg text-slate-600 text-sm hover:bg-slate-100 transition-colors"
               >
                 取消

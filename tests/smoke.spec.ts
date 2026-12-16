@@ -78,6 +78,103 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     console.log('✅ 冒烟测试通过：OA 审批页面渲染正常');
   });
 
+  test('OA 审批 → 流程卡片网格（分组/搜索）→ 动态表单与旧模板兼容', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    // 模拟审批列表与流程模板接口
+    await page.route(/\/api\/oa\/approval-requests\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [],
+          pagination: { page: 1, limit: 20, total: 0, totalPages: 1 },
+        }),
+      })
+    );
+    await page.route('**/api/oa/approval-flows', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [
+            {
+              id: 901,
+              name: '差旅报销流程',
+              description: '员工差旅费用报销',
+              business_type: 'reimbursement',
+              is_active: true,
+              steps: [
+                { kind: 'approval', name: '部门审批' },
+                { kind: 'approval', name: '财务审批' },
+                { kind: 'cc', name: '抄送存档' },
+              ],
+              form_schema: [
+                { key: 'reason', type: 'text', title: '报销事由', required: true },
+                { key: 'amount', type: 'number', title: '报销金额', required: true },
+              ],
+            },
+            {
+              id: 902,
+              name: '旧版合同审批',
+              description: '旧模板（无动态表单）',
+              business_type: 'contract',
+              is_active: true,
+              steps: [{ kind: 'approval', name: '负责人审批' }],
+              form_schema: [],
+            },
+          ],
+        }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await page.getByRole('button', { name: '📋 OA 审批' }).click();
+    await expect(page.getByRole('heading', { name: '📋 OA 审批' })).toBeVisible({ timeout: 10000 });
+
+    // 点击「发起审批」→ 先展示流程选择卡片网格（非弹窗）
+    await page.getByRole('button', { name: '发起审批' }).click();
+    await expect(page.getByTestId('oa-flow-picker')).toBeVisible({ timeout: 10000 });
+    await expect(page.getByTestId('oa-flow-group-reimbursement')).toContainText('报销');
+    await expect(page.getByTestId('oa-flow-group-contract')).toContainText('合同');
+    await expect(page.getByTestId('oa-flow-card-901')).toContainText('差旅报销流程');
+    await expect(page.getByTestId('oa-flow-card-901')).toContainText('2 级审批 · 1 级抄送');
+    await expect(page.getByTestId('oa-flow-card-902')).toContainText('旧版表单');
+
+    // 搜索按流程名模糊过滤
+    await page.getByTestId('oa-flow-search').fill('合同');
+    await expect(page.getByTestId('oa-flow-card-902')).toBeVisible();
+    await expect(page.getByTestId('oa-flow-card-901')).toHaveCount(0);
+    await page.getByTestId('oa-flow-search').fill('');
+
+    // 旧模板（form_schema 为空）→ 渲染旧版表单（标题/类型/说明/附件）
+    await page.getByTestId('oa-flow-card-902').click();
+    await expect(page.getByTestId('oa-create-form-view')).toBeVisible();
+    await expect(page.getByTestId('oa-create-title')).toBeVisible();
+    await expect(page.getByTestId('oa-create-type-合同')).toHaveClass(/bg-emerald-50/);
+    await expect(page.getByTestId('oa-create-content')).toBeVisible();
+
+    // 返回卡片网格 → 点击动态流程 → 渲染动态表单字段
+    await page.getByTestId('oa-create-back').click();
+    await expect(page.getByTestId('oa-flow-picker')).toBeVisible();
+    await page.getByTestId('oa-flow-card-901').click();
+    await expect(page.getByTestId('oa-create-form-view')).toBeVisible();
+    await expect(page.getByTestId('oa-form-input-reason')).toBeVisible();
+    await expect(page.getByTestId('oa-form-input-amount')).toBeVisible();
+
+    await page.screenshot({
+      path: 'test-results/smoke-oa-flow-cards.png',
+      fullPage: true,
+    });
+
+    console.log('✅ 冒烟测试通过：流程卡片分组/搜索、动态表单与旧模板兼容正常');
+  });
+
   test('侧边栏导航 → 审批流设计页面渲染正常', async ({ page }) => {
     await page.context().addCookies([
       { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
@@ -139,8 +236,9 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await page.waitForSelector('text=工作台首页', { timeout: 15000 });
 
     // ── 当前用户为 super_admin，侧边栏应出现「系统设置」──
-    await page.waitForSelector('text=系统设置', { timeout: 15000 });
-    await page.click('text=系统设置');
+    const settingsBtn = page.getByRole('button', { name: '系统设置', exact: true });
+    await settingsBtn.waitFor({ state: 'visible', timeout: 15000 });
+    await settingsBtn.click();
     await page.waitForTimeout(800);
 
     // ── 断言人员权限管理面板可见 ──
@@ -306,8 +404,9 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
 
     // 任务 3：拥有 can_admin_contract 即能看到「系统设置」
-    await page.waitForSelector('text=系统设置', { timeout: 15000 });
-    await page.click('text=系统设置');
+    const settingsBtn = page.getByRole('button', { name: '系统设置', exact: true });
+    await settingsBtn.waitFor({ state: 'visible', timeout: 15000 });
+    await settingsBtn.click();
 
     // v18.5.1：非超管只渲染「功能权限管理」，没有 Tab 外壳，也没有全员花名册
     await expect(page.getByRole('heading', { name: '功能权限管理' })).toBeVisible({ timeout: 10000 });
@@ -1617,8 +1716,15 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     const homeNav = page.getByRole('button', { name: '工作台首页' });
     await expect(homeNav).toHaveCSS('background-color', 'rgb(239, 246, 255)'); // blue-50
 
-    // v20.17.0 版本号
-    await expect(page.getByText('System v20.17.0')).toBeVisible();
+    // v20.17.1 侧边栏分组标题
+    await expect(page.getByTestId('nav-group-public')).toContainText('公共服务');
+    await expect(page.getByTestId('nav-group-business')).toContainText('业务管理');
+    await expect(page.getByTestId('nav-group-admin')).toContainText('行政协同');
+    await expect(page.getByTestId('nav-group-system')).toContainText('系统设置');
+    await expect(page.getByTestId('nav-group-system')).toContainText('审批流设计');
+
+    // v20.17.1 版本号
+    await expect(page.getByText('System v20.17.1')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();

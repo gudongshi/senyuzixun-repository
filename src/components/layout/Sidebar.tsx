@@ -16,22 +16,79 @@ export interface NavItem {
   badge?: string;
 }
 
-export const NAV_ITEMS: NavItem[] = [
-  { key: 'home',        label: '工作台首页',   icon: LayoutDashboard },
-  { key: 'myReports',   label: '📄 我的周报',   icon: FileText },
-  { key: 'reportApproval', label: '📥 周报审批', icon: Inbox },
-  { key: 'qualifications', label: '人员资质',  icon: ShieldCheck },
-  { key: 'siteHub',     label: '官网管理',     icon: Globe },
-  { key: 'print',       label: '🖨️ 打印分摊', icon: Printer },
-  { key: 'knowledgeBase', label: '📚 企业知识库', icon: BookOpen },
-  { key: 'myFiles',     label: '🗂️ 个人知识库', icon: FolderOpen },
-  { key: 'oaApproval',  label: '📋 OA 审批',   icon: ClipboardList },
-  { key: 'oaFlowDesigner', label: '⚙️ 审批流设计', icon: Settings },
-  { key: 'invoiceExtractor', label: '🧾 发票提取器', icon: Receipt },
-  { key: 'contractExtractor', label: '📄 合同提取', icon: FileText },
-  { key: 'contractLedger', label: '📑 合同台账', icon: FileSpreadsheet },
-  { key: 'settings',    label: '系统设置',     icon: Settings },
+export interface NavGroup {
+  key: string;
+  /** 分组标题；为空表示无分组标题（工作台置顶） */
+  title?: string;
+  items: NavItem[];
+}
+
+const NAV_ITEM_DEFS: Record<PageKey, NavItem> = {
+  home:              { key: 'home',              label: '工作台首页',     icon: LayoutDashboard },
+  myReports:         { key: 'myReports',         label: '📄 我的周报',     icon: FileText },
+  reportApproval:    { key: 'reportApproval',    label: '📥 周报审批',     icon: Inbox },
+  qualifications:    { key: 'qualifications',    label: '人员资质',       icon: ShieldCheck },
+  siteHub:           { key: 'siteHub',           label: '官网管理',       icon: Globe },
+  print:             { key: 'print',             label: '🖨️ 打印分摊',   icon: Printer },
+  knowledgeBase:     { key: 'knowledgeBase',     label: '📚 企业知识库',   icon: BookOpen },
+  myFiles:           { key: 'myFiles',           label: '🗂️ 个人知识库',  icon: FolderOpen },
+  oaApproval:        { key: 'oaApproval',        label: '📋 OA 审批',     icon: ClipboardList },
+  oaFlowDesigner:    { key: 'oaFlowDesigner',    label: '⚙️ 审批流设计', icon: Settings },
+  invoiceExtractor:  { key: 'invoiceExtractor',  label: '🧾 发票提取器',   icon: Receipt },
+  contractExtractor: { key: 'contractExtractor', label: '📄 合同提取',     icon: FileText },
+  contractLedger:    { key: 'contractLedger',    label: '📑 合同台账',     icon: FileSpreadsheet },
+  settings:          { key: 'settings',          label: '系统设置',       icon: Settings },
+};
+
+/** v20.17.1：按业务性质分组的侧边栏菜单结构 */
+export const NAV_GROUPS: NavGroup[] = [
+  {
+    key: 'workbench',
+    items: [
+      NAV_ITEM_DEFS.home,
+      NAV_ITEM_DEFS.reportApproval,
+    ],
+  },
+  {
+    key: 'public',
+    title: '公共服务',
+    items: [
+      NAV_ITEM_DEFS.qualifications,
+      NAV_ITEM_DEFS.contractExtractor,
+      NAV_ITEM_DEFS.invoiceExtractor,
+      NAV_ITEM_DEFS.print,
+    ],
+  },
+  {
+    key: 'business',
+    title: '业务管理',
+    items: [
+      NAV_ITEM_DEFS.contractLedger,
+      NAV_ITEM_DEFS.siteHub,
+      NAV_ITEM_DEFS.knowledgeBase,
+      NAV_ITEM_DEFS.myFiles,
+    ],
+  },
+  {
+    key: 'admin',
+    title: '行政协同',
+    items: [
+      NAV_ITEM_DEFS.oaApproval,
+      NAV_ITEM_DEFS.myReports,
+    ],
+  },
+  {
+    key: 'system',
+    title: '系统设置',
+    items: [
+      NAV_ITEM_DEFS.oaFlowDesigner,
+      NAV_ITEM_DEFS.settings,
+    ],
+  },
 ];
+
+/** 扁平菜单（供移动端抽屉与外部复用） */
+export const NAV_ITEMS: NavItem[] = NAV_GROUPS.flatMap((group) => group.items);
 
 // ============================================================
 // Props
@@ -76,13 +133,36 @@ function canAccessSettings(
   );
 }
 
-/** 按权限过滤导航项 */
+/** 按权限过滤单个导航项 */
+function isNavItemVisible(
+  item: NavItem,
+  userRole?: string,
+  flags?: ModuleAdminFlags
+): boolean {
+  if (item.key === 'settings') return canAccessSettings(userRole, flags);
+  if (item.key === 'oaFlowDesigner') return userRole === 'super_admin';
+  return true;
+}
+
+/** 按权限过滤导航分组（空分组自动隐藏） */
+function getVisibleNavGroups(
+  userRole?: string,
+  flags?: ModuleAdminFlags
+): NavGroup[] {
+  return NAV_GROUPS
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => isNavItemVisible(item, userRole, flags)),
+    }))
+    .filter((group) => group.items.length > 0);
+}
+
+/** 按权限过滤导航项（移动端保持平铺） */
 function getVisibleNavItems(
   userRole?: string,
   flags?: ModuleAdminFlags
 ): NavItem[] {
-  const allowed = canAccessSettings(userRole, flags);
-  return NAV_ITEMS.filter((item) => item.key !== 'settings' || allowed);
+  return getVisibleNavGroups(userRole, flags).flatMap((group) => group.items);
 }
 
 // ============================================================
@@ -100,7 +180,7 @@ export default function Sidebar({
   onToggleCollapse,
   pendingApprovalCount = 0,
 }: SidebarProps) {
-  const visibleItems = getVisibleNavItems(userRole, moduleAdminFlags);
+  const visibleGroups = getVisibleNavGroups(userRole, moduleAdminFlags);
 
   return (
     <>
@@ -132,43 +212,62 @@ export default function Sidebar({
           )}
         </div>
 
-        {/* 导航菜单 */}
-        <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-          {visibleItems.map((item) => {
-            const isActive = activePage === item.key;
-            const badge =
-              item.key === 'reportApproval' && pendingApprovalCount > 0
-                ? String(pendingApprovalCount)
-                : item.badge;
-            return (
-              <button
-                key={item.key}
-                onClick={() => onNavigate(item.key)}
-                className={`
-                  w-full flex items-center rounded-xl text-sm font-medium
-                  transition-all duration-200
-                  ${collapsed ? 'justify-center px-0 py-3' : 'px-3 py-2.5 gap-3'}
-                  ${isActive
-                    ? 'bg-blue-50 text-blue-700 shadow-sm border-l-2 border-blue-600'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                  }
-                `}
-                title={collapsed ? item.label : undefined}
-              >
-                <item.icon size={20} className={isActive ? 'text-blue-600' : 'text-slate-400'} />
-                {!collapsed && (
-                  <>
-                    <span className="flex-1 text-left truncate">{item.label}</span>
-                    {badge && (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-red-100 text-red-600 font-semibold">
-                        {badge}
-                      </span>
-                    )}
-                  </>
-                )}
-              </button>
-            );
-          })}
+        {/* 导航菜单（v20.17.1：按业务性质分组） */}
+        <nav className="flex-1 px-3 py-4 overflow-y-auto">
+          {visibleGroups.map((group, groupIndex) => (
+            <div
+              key={group.key}
+              data-testid={`nav-group-${group.key}`}
+              className={groupIndex > 0 ? 'mt-4' : ''}
+            >
+              {group.title && (
+                collapsed ? (
+                  groupIndex > 0 && <div className="mx-2 mb-2 border-t border-slate-100" />
+                ) : (
+                  <div className="px-3 mb-1.5 text-[11px] font-medium text-slate-400 select-none pointer-events-none">
+                    {group.title}
+                  </div>
+                )
+              )}
+              <div className="space-y-1">
+                {group.items.map((item) => {
+                  const isActive = activePage === item.key;
+                  const badge =
+                    item.key === 'reportApproval' && pendingApprovalCount > 0
+                      ? String(pendingApprovalCount)
+                      : item.badge;
+                  return (
+                    <button
+                      key={item.key}
+                      onClick={() => onNavigate(item.key)}
+                      className={`
+                        w-full flex items-center rounded-xl text-sm font-medium
+                        transition-all duration-200
+                        ${collapsed ? 'justify-center px-0 py-3' : 'px-3 py-2.5 gap-3'}
+                        ${isActive
+                          ? 'bg-blue-50 text-blue-700 shadow-sm border-l-2 border-blue-600'
+                          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                        }
+                      `}
+                      title={collapsed ? item.label : undefined}
+                    >
+                      <item.icon size={20} className={isActive ? 'text-blue-600' : 'text-slate-400'} />
+                      {!collapsed && (
+                        <>
+                          <span className="flex-1 text-left truncate">{item.label}</span>
+                          {badge && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-red-100 text-red-600 font-semibold">
+                              {badge}
+                            </span>
+                          )}
+                        </>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
         </nav>
 
         {/* 底部：折叠按钮 + 用户 + 登出 */}
@@ -176,7 +275,7 @@ export default function Sidebar({
           {/* 底部：版本号
               ⚠️ 发版纪律：每次大的发版任务，必须顺手递增这里的版本号，
                  并保持与 package.json / README 等对外版本号一致。 */}
-          <div className="text-[10px] text-slate-400 text-center pb-1">System v20.17.0</div>
+          <div className="text-[10px] text-slate-400 text-center pb-1">System v20.17.1</div>
 
           {/* 折叠切换 */}
           <button

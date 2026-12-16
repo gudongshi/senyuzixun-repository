@@ -847,6 +847,23 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
         });
       }
 
+      // v20.17.1：显式 ?hard=true 时物理删除（approval_requests.flow_id 为 ON DELETE SET NULL，
+      // 历史审批实例保留）。供 E2E cleanup 清理测试模板使用；默认仍为软删除（停用）。
+      const hardDelete = req.query.hard === 'true' || req.query.hard === '1';
+      if (hardDelete) {
+        const { error: deleteError } = await supabaseAdmin
+          .from('approval_flows')
+          .delete()
+          .eq('id', flowId);
+        if (deleteError) {
+          if (isMissingEngineError(deleteError) || isMissingFlowDesignerColumn(deleteError)) {
+            return sendEngineNotInitialized(res);
+          }
+          throw deleteError;
+        }
+        return res.json({ success: true, data: { id: flowId, deleted: true }, message: '审批流模板已删除' });
+      }
+
       const { error: updateError } = await supabaseAdmin
         .from('approval_flows')
         .update({ is_active: false, updated_at: new Date().toISOString() })

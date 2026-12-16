@@ -8,7 +8,7 @@
 //          赵莘（企业）(id=19) 抄送。
 // ============================================================
 
-import { test, expect } from '@playwright/test';
+import { test, expect, request as playwrightRequest } from '@playwright/test';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -70,6 +70,34 @@ function auth(user: TestUser) {
 
 let engineReady = false;
 
+// v20.17.1：记录测试创建的模板 ID，afterAll 兜底真删除，避免遗留停用测试模板
+const createdFlowIds = new Set<number>();
+
+async function hardDeleteFlow(request: any, flowId: number) {
+  const resp = await request.delete(`/api/oa/approval-flow-defs/${flowId}?hard=true`, {
+    headers: auth(ADMIN),
+  });
+  if (resp.status() === 200 || resp.status() === 404) {
+    createdFlowIds.delete(flowId);
+  }
+  return resp;
+}
+
+test.afterAll(async () => {
+  if (createdFlowIds.size === 0) return;
+  const ctx = await playwrightRequest.newContext({ baseURL: 'http://localhost:5173' });
+  try {
+    for (const flowId of [...createdFlowIds]) {
+      await ctx
+        .delete(`/api/oa/approval-flow-defs/${flowId}?hard=true`, { headers: auth(ADMIN) })
+        .catch(() => {});
+    }
+    createdFlowIds.clear();
+  } finally {
+    await ctx.dispose();
+  }
+});
+
 test.beforeAll(async ({ request }) => {
   try {
     const resp = await request.get('/api/oa/approval-flow-defs?page=1&limit=1', {
@@ -125,6 +153,7 @@ async function createFlow(request: any, overrides: Record<string, any> = {}) {
   expect(resp.status(), JSON.stringify(json)).toBe(200);
   expect(json.success).toBe(true);
   expect(json.data?.id).toBeTruthy();
+  createdFlowIds.add(Number(json.data.id));
   return json.data;
 }
 
@@ -138,6 +167,7 @@ test.describe('审批流模板设计器 Phase A', () => {
     const createJson = await createResp.json();
     expect(createResp.status(), JSON.stringify(createJson)).toBe(200);
     const flowId = createJson.data.id as number;
+    createdFlowIds.add(Number(flowId));
     expect(createJson.data.form_schema_count).toBe(4);
     expect(createJson.data.approval_steps_count).toBe(2);
     expect(createJson.data.cc_steps_count).toBe(1);
@@ -197,10 +227,8 @@ test.describe('审批流模板设计器 Phase A', () => {
     expect(j2.data.approvalStatus).toBe('approved');
     expect(j2.data.ccUserIds).toContain('19');
 
-    // 清理：软删除模板（无 pending 在途，允许删除）
-    const delResp = await request.delete(`/api/oa/approval-flow-defs/${flowId}`, {
-      headers: auth(ADMIN),
-    });
+    // 清理：v20.17.1 真删除测试模板（无 pending 在途，物理删除并保留历史实例）
+    const delResp = await hardDeleteFlow(request, flowId);
     expect(delResp.status()).toBe(200);
   });
 
@@ -250,7 +278,7 @@ test.describe('审批流模板设计器 Phase A', () => {
       // 撤回并清理模板
       await request.post(`/api/oa/approval-requests/${requestId}/cancel`, { headers: auth(APPLICANT) });
     } finally {
-      await request.delete(`/api/oa/approval-flow-defs/${flow.id}`, { headers: auth(ADMIN) });
+      await hardDeleteFlow(request, Number(flow.id));
     }
   });
 
@@ -323,7 +351,7 @@ test.describe('审批流模板设计器 Phase A', () => {
     expect(launchResp.status(), JSON.stringify(launchJson)).toBe(200);
     const requestId = launchJson.data.request.id;
 
-    const deleteBlocked = await request.delete(`/api/oa/approval-flow-defs/${flow.id}`, {
+    const deleteBlocked = await request.delete(`/api/oa/approval-flow-defs/${flow.id}?hard=true`, {
       headers: auth(ADMIN),
     });
     expect(deleteBlocked.status()).toBe(409);
@@ -333,9 +361,7 @@ test.describe('审批流模板设计器 Phase A', () => {
     });
     expect(cancelResp.status()).toBe(200);
 
-    const deleteOk = await request.delete(`/api/oa/approval-flow-defs/${flow.id}`, {
-      headers: auth(ADMIN),
-    });
+    const deleteOk = await hardDeleteFlow(request, Number(flow.id));
     expect(deleteOk.status()).toBe(200);
   });
 });
