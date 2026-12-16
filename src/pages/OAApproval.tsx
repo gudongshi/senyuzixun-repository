@@ -96,15 +96,69 @@ interface FlowFormField {
   default?: any;
 }
 
+interface FlowStepLite {
+  kind?: string;
+  name?: string;
+  approver?: {
+    type?: string;
+    id?: string;
+    name?: string;
+    roleId?: number | string;
+    roleName?: string;
+    selectionMode?: string;
+    label?: string;
+  };
+}
+
 interface FlowDefLite {
   id: number;
   name: string;
   description?: string;
   category?: string;
   business_type: string;
-  steps?: Array<{ kind?: string; [key: string]: any }>;
+  steps?: FlowStepLite[];
   form_schema?: FlowFormField[];
   is_active?: boolean;
+}
+
+interface DynamicApproverNeed {
+  stepIndex: number;
+  stepName: string;
+  kind: 'role' | 'self_select';
+  roleId?: number;
+  roleName?: string;
+  label?: string;
+}
+
+function getDynamicApproverNeeds(flow: FlowDefLite | null): DynamicApproverNeed[] {
+  if (!flow || !Array.isArray(flow.steps)) return [];
+  const needs: DynamicApproverNeed[] = [];
+  flow.steps.forEach((step, index) => {
+    if ((step?.kind || 'approval') !== 'approval') return;
+    const approver = step?.approver;
+    if (!approver || typeof approver !== 'object') return;
+    const stepName = String(step.name || '').trim() || `第 ${index + 1} 步`;
+    if (approver.type === 'role' && (approver.selectionMode || 'auto') === 'manual') {
+      const roleId = Number(approver.roleId);
+      if (Number.isInteger(roleId) && roleId > 0) {
+        needs.push({
+          stepIndex: index,
+          stepName,
+          kind: 'role',
+          roleId,
+          roleName: approver.roleName || '',
+        });
+      }
+    } else if (approver.type === 'self_select') {
+      needs.push({
+        stepIndex: index,
+        stepName,
+        kind: 'self_select',
+        label: approver.label || '',
+      });
+    }
+  });
+  return needs;
 }
 
 interface OaUserOption {
@@ -335,6 +389,8 @@ export default function OAApproval() {
   const selectedSchema: FlowFormField[] = selectedFlow && Array.isArray(selectedFlow.form_schema)
     ? selectedFlow.form_schema
     : [];
+  // v20.20.0：需要发起人选择的动态审批人步骤
+  const dynamicApproverNeeds = getDynamicApproverNeeds(selectedFlow);
 
   // v20.18.0：按流程名模糊搜索 + 按 category 分组（与设计器列表一致的白名单顺序）
   const searchedFlows = flowSearch.trim()
@@ -354,10 +410,15 @@ export default function OAApproval() {
   // v20.18.0：user / department 字段选项数据
   const [oaUsers, setOaUsers] = useState<OaUserOption[]>([]);
   const [departments, setDepartments] = useState<string[]>([]);
+  // v20.20.0：动态审批人选择
+  const [approverSelections, setApproverSelections] = useState<Record<string, string>>({});
+  const [roleMemberOptions, setRoleMemberOptions] = useState<Record<string, OaUserOption[]>>({});
 
   useEffect(() => {
     if (createView !== 'form') return;
-    if (selectedSchema.some(field => field.type === 'user')) {
+    const needsUserOptions = selectedSchema.some(field => field.type === 'user')
+      || dynamicApproverNeeds.some(need => need.kind === 'self_select');
+    if (needsUserOptions) {
       fetch('/api/oa/users')
         .then(resp => resp.json())
         .then(json => { if (json?.success && Array.isArray(json.data)) setOaUsers(json.data); })
@@ -367,6 +428,27 @@ export default function OAApproval() {
       fetch('/api/oa/departments')
         .then(resp => resp.json())
         .then(json => { if (json?.success && Array.isArray(json.data)) setDepartments(json.data); })
+        .catch(() => { /* ignore */ });
+    }
+    const roleIds = [...new Set(
+      dynamicApproverNeeds
+        .filter(need => need.kind === 'role' && need.roleId)
+        .map(need => String(need.roleId)),
+    )];
+    for (const roleId of roleIds) {
+      fetch(`/api/oa/approval-roles/${roleId}/members?forSelect=true`)
+        .then(resp => resp.json())
+        .then(json => {
+          if (json?.success && Array.isArray(json.data)) {
+            const options: OaUserOption[] = json.data.map((user: any) => ({
+              id: Number(user.id ?? user.user_id),
+              name: user.name || String(user.user_id || user.id || ''),
+              department: user.department,
+              position: user.position,
+            }));
+            setRoleMemberOptions(prev => ({ ...prev, [roleId]: options }));
+          }
+        })
         .catch(() => { /* ignore */ });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -411,6 +493,8 @@ export default function OAApproval() {
       setFormData(buildInitialFormData(schema));
       setFieldAttachments({});
       setFlowSearch('');
+      setApproverSelections({});
+      setRoleMemberOptions({});
       setSelectedFlowId(String(flow.id));
       if (schema.length === 0) {
         setCreateType(BUSINESS_TO_TYPE_LABEL[flow.business_type] || flow.business_type);
@@ -613,6 +697,8 @@ export default function OAApproval() {
     setFlowSearch('');
     setFormData({});
     setFieldAttachments({});
+    setApproverSelections({});
+    setRoleMemberOptions({});
   };
 
   /** 进入「流程选择」卡片视图 */
@@ -634,6 +720,8 @@ export default function OAApproval() {
     setCreateContent('');
     setFieldAttachments({});
     setAttachments([]);
+    setApproverSelections({});
+    setRoleMemberOptions({});
     const flow = flowDefs.find((item) => String(item.id) === flowIdValue);
     if (!flow) {
       setFormData({});
@@ -717,6 +805,17 @@ export default function OAApproval() {
 
     const usingDynamicForm = Boolean(selectedFlow && selectedSchema.length > 0);
 
+    // v20.20.0：动态审批人选择校验
+    if (dynamicApproverNeeds.length > 0) {
+      const missingNeed = dynamicApproverNeeds.find(
+        need => !String(approverSelections[String(need.stepIndex)] || '').trim(),
+      );
+      if (missingNeed) {
+        toast.error(`请选择第 ${missingNeed.stepIndex + 1} 步审批人：${missingNeed.stepName}`);
+        return;
+      }
+    }
+
     if (usingDynamicForm) {
       const missing = validateDynamicForm();
       if (missing.length > 0) {
@@ -765,6 +864,15 @@ export default function OAApproval() {
           attachmentIds: attachments.map(a => a.id),
         };
         if (selectedFlow) requestBody.flow_id = selectedFlow.id;
+      }
+
+      if (dynamicApproverNeeds.length > 0) {
+        requestBody.approverSelections = Object.fromEntries(
+          dynamicApproverNeeds.map(need => [
+            String(need.stepIndex),
+            String(approverSelections[String(need.stepIndex)] || '').trim(),
+          ]),
+        );
       }
 
       const resp = await fetch('/api/oa/approval-requests', {
@@ -1006,7 +1114,7 @@ export default function OAApproval() {
             <p className="text-xs text-slate-500 mt-0.5">通用审批流引擎 · 多级审批 · 附件存阿里云 OSS</p>
           </div>
           <div className="ml-auto">
-            <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-600 font-mono font-medium border border-emerald-100">v20.19.0</span>
+            <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-600 font-mono font-medium border border-emerald-100">v20.20.0</span>
           </div>
         </div>
       </div>
@@ -1482,6 +1590,51 @@ export default function OAApproval() {
               <p className="mb-4 text-[11px] text-amber-600 rounded-lg bg-amber-50 border border-amber-100 px-3 py-2">
                 当前模板使用旧版默认表单（标题 / 类型 / 说明 / 附件）
               </p>
+            )}
+
+            {/* v20.20.0：动态审批人选择区 */}
+            {selectedFlow && dynamicApproverNeeds.length > 0 && (
+              <div
+                data-testid="oa-approver-selection-block"
+                className="mb-5 rounded-xl border border-indigo-100 bg-indigo-50/40 p-4"
+              >
+                <h4 className="text-xs font-semibold text-slate-700 mb-3">审批人选择</h4>
+                <div className="space-y-3">
+                  {dynamicApproverNeeds.map((need) => {
+                    const options = need.kind === 'role'
+                      ? (roleMemberOptions[String(need.roleId)] || [])
+                      : oaUsers;
+                    const selectId = `oa-approver-select-${need.stepIndex}`;
+                    return (
+                      <div key={need.stepIndex} data-testid={`oa-approver-need-${need.stepIndex}`}>
+                        <label htmlFor={selectId} className="block text-xs font-medium text-slate-600 mb-1.5">
+                          第 {need.stepIndex + 1} 步 · {need.stepName}
+                          {need.kind === 'role' && need.roleName ? (
+                            <span className="text-slate-400">（角色：{need.roleName}）</span>
+                          ) : null}
+                        </label>
+                        <select
+                          id={selectId}
+                          data-testid={selectId}
+                          className={`${inputClass} w-full max-w-md`}
+                          value={approverSelections[String(need.stepIndex)] || ''}
+                          onChange={(e) => setApproverSelections((prev) => ({
+                            ...prev,
+                            [String(need.stepIndex)]: e.target.value,
+                          }))}
+                        >
+                          <option value="">{need.kind === 'role' ? '请选择角色成员' : '请选择审批人'}</option>
+                          {options.map((user) => (
+                            <option key={String(user.id)} value={String(user.id)}>
+                              {user.name}{user.department ? `（${user.department}）` : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
             )}
 
             {selectedFlow && selectedSchema.length > 0 ? (

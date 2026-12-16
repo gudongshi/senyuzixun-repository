@@ -1,13 +1,13 @@
 ﻿import { useEffect, useState, type ReactNode } from 'react';
 import {
   LayoutDashboard, ClipboardList, ShieldCheck, Globe, Settings,
-  Menu, X, LogOut, ChevronLeft, ChevronDown, ChevronRight, Printer, BookOpen, FolderOpen, Receipt, FileText, FileSpreadsheet, Inbox,
+  Menu, X, LogOut, ChevronLeft, ChevronDown, ChevronRight, Printer, BookOpen, FolderOpen, Receipt, FileText, FileSpreadsheet, Inbox, Users,
 } from 'lucide-react';
 
 // ============================================================
 // 类型
 // ============================================================
-export type PageKey = 'home' | 'myReports' | 'reportApproval' | 'qualifications' | 'siteHub' | 'print' | 'knowledgeBase' | 'myFiles' | 'oaApproval' | 'oaFlowDesigner' | 'invoiceExtractor' | 'contractExtractor' | 'contractLedger' | 'settings';
+export type PageKey = 'home' | 'myReports' | 'reportApproval' | 'qualifications' | 'siteHub' | 'print' | 'knowledgeBase' | 'myFiles' | 'oaApproval' | 'oaFlowDesigner' | 'oaRoleManager' | 'invoiceExtractor' | 'contractExtractor' | 'contractLedger' | 'settings';
 
 export interface NavItem {
   key: PageKey;
@@ -34,6 +34,7 @@ const NAV_ITEM_DEFS: Record<PageKey, NavItem> = {
   myFiles:           { key: 'myFiles',           label: '🗂️ 个人知识库',  icon: FolderOpen },
   oaApproval:        { key: 'oaApproval',        label: '📋 OA 审批',     icon: ClipboardList },
   oaFlowDesigner:    { key: 'oaFlowDesigner',    label: '⚙️ 审批流设计', icon: Settings },
+  oaRoleManager:     { key: 'oaRoleManager',     label: '👥 审批角色管理', icon: Users },
   invoiceExtractor:  { key: 'invoiceExtractor',  label: '🧾 发票提取器',   icon: Receipt },
   contractExtractor: { key: 'contractExtractor', label: '📄 合同提取',     icon: FileText },
   contractLedger:    { key: 'contractLedger',    label: '📑 合同台账',     icon: FileSpreadsheet },
@@ -82,6 +83,7 @@ export const NAV_GROUPS: NavGroup[] = [
     title: '系统设置',
     items: [
       NAV_ITEM_DEFS.oaFlowDesigner,
+      NAV_ITEM_DEFS.oaRoleManager,
       NAV_ITEM_DEFS.settings,
     ],
   },
@@ -141,6 +143,7 @@ function isNavItemVisible(
 ): boolean {
   if (item.key === 'settings') return canAccessSettings(userRole, flags);
   if (item.key === 'oaFlowDesigner') return userRole === 'super_admin';
+  if (item.key === 'oaRoleManager') return userRole === 'super_admin';
   return true;
 }
 
@@ -355,7 +358,7 @@ export default function Sidebar({
           {/* 底部：版本号
               ⚠️ 发版纪律：每次大的发版任务，必须顺手递增这里的版本号，
                  并保持与 package.json / README 等对外版本号一致。 */}
-          <div className="text-[10px] text-slate-400 text-center pb-1">System v20.19.0</div>
+          <div className="text-[10px] text-slate-400 text-center pb-1">System v20.20.0</div>
 
           {/* 折叠切换 */}
           <button

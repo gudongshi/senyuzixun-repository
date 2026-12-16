@@ -38,12 +38,30 @@ interface FormFieldDef {
   default?: any;
 }
 
+type ApproverType = 'user' | 'role' | 'self_select';
+
+interface FlowStepApprover {
+  type: ApproverType;
+  id?: string;
+  name?: string;
+  roleId?: number | string;
+  roleName?: string;
+  selectionMode?: 'auto' | 'manual';
+  label?: string;
+}
+
 interface FlowStepDef {
   key?: string;
   kind: 'approval' | 'cc';
   name: string;
-  approver: { type?: string; id: string };
+  approver: FlowStepApprover;
   approver_name?: string;
+}
+
+interface ApprovalRoleOption {
+  id: number;
+  name: string;
+  is_active: boolean;
 }
 
 interface FlowDef {
@@ -97,8 +115,12 @@ interface StepModalState {
   index: number | null;
   kind: 'approval' | 'cc';
   name: string;
+  approverType: ApproverType;
   approverId: string;
   approverName: string;
+  roleId: string;
+  roleName: string;
+  selectionMode: 'auto' | 'manual';
   keyword: string;
   results: ApproverUser[];
   searching: boolean;
@@ -240,10 +262,53 @@ function suggestKey(title: string, existing: string[], ignoreIndex: number | nul
 }
 
 function normApproverId(step: FlowStepDef): string {
-  const raw = step?.approver && typeof step.approver === 'object'
-    ? (step.approver as any).id
+  const approver = step?.approver && typeof step.approver === 'object' ? step.approver : null;
+  if (approver && approver.type && approver.type !== 'user') return '';
+  const raw = approver
+    ? approver.id
     : (step as any)?.approver_id ?? (step as any)?.approver;
   return raw === undefined || raw === null ? '' : String(raw);
+}
+
+function getStepApproverType(step: FlowStepDef): ApproverType {
+  const type = step?.approver?.type;
+  if (type === 'role' || type === 'self_select') return type;
+  return 'user';
+}
+
+function stepApproverSummary(step: FlowStepDef): string {
+  const approver = step?.approver;
+  if (approver?.type === 'role') {
+    const roleName = approver.roleName || (approver.roleId !== undefined ? `#${approver.roleId}` : '未选择角色');
+    return `角色：${roleName}（${approver.selectionMode === 'manual' ? '发起人选' : '自动选'}）`;
+  }
+  if (approver?.type === 'self_select') {
+    return '发起人自选';
+  }
+  return `审批人：${step.approver_name || approver?.name || normApproverId(step) || '未选择'}`;
+}
+
+function buildStepApproverPayload(step: FlowStepDef): FlowStepApprover {
+  const approver = step?.approver;
+  if (approver?.type === 'role') {
+    return {
+      type: 'role',
+      roleId: Number(approver.roleId),
+      roleName: approver.roleName || '',
+      selectionMode: approver.selectionMode === 'manual' ? 'manual' : 'auto',
+    };
+  }
+  if (approver?.type === 'self_select') {
+    return {
+      type: 'self_select',
+      label: approver.label || '请选择审批人',
+    };
+  }
+  return {
+    type: 'user',
+    id: normApproverId(step),
+    ...(approver?.name ? { name: approver.name } : {}),
+  };
 }
 
 export default function OAFlowDesigner() {
@@ -279,6 +344,8 @@ export default function OAFlowDesigner() {
   const [fieldModal, setFieldModal] = useState<FieldModalState | null>(null);
   // 步骤弹窗
   const [stepModal, setStepModal] = useState<StepModalState | null>(null);
+  // v20.20.0：审批角色选项
+  const [approvalRoles, setApprovalRoles] = useState<ApprovalRoleOption[]>([]);
 
   const loadFlows = useCallback(async () => {
     setLoading(true);
@@ -357,13 +424,41 @@ export default function OAFlowDesigner() {
         })),
       );
       setFlowSteps(
-        (Array.isArray(detail.steps) ? detail.steps : []).map((step) => ({
-          key: step.key,
-          kind: step.kind === 'cc' ? 'cc' : 'approval',
-          name: step.name || '',
-          approver: { type: 'user', id: normApproverId(step) },
-          approver_name: (step as any).approver_name || '',
-        })),
+        (Array.isArray(detail.steps) ? detail.steps : []).map((step: any) => {
+          const rawApprover = step?.approver && typeof step.approver === 'object' ? step.approver : {};
+          const approverType = rawApprover.type === 'role'
+            ? 'role'
+            : rawApprover.type === 'self_select'
+              ? 'self_select'
+              : 'user';
+          let approver: FlowStepApprover;
+          if (approverType === 'role') {
+            approver = {
+              type: 'role',
+              roleId: rawApprover.roleId ?? rawApprover.role_id,
+              roleName: rawApprover.roleName || rawApprover.role_name || '',
+              selectionMode: rawApprover.selectionMode === 'manual' ? 'manual' : 'auto',
+            };
+          } else if (approverType === 'self_select') {
+            approver = {
+              type: 'self_select',
+              label: rawApprover.label || '请选择审批人',
+            };
+          } else {
+            approver = {
+              type: 'user',
+              id: normApproverId(step),
+              ...(rawApprover.name ? { name: rawApprover.name } : {}),
+            };
+          }
+          return {
+            key: step.key,
+            kind: step.kind === 'cc' ? 'cc' : 'approval',
+            name: step.name || '',
+            approver,
+            approver_name: step.approver_name || '',
+          };
+        }),
       );
       setEditorTab(1);
       setMode('editor');
@@ -577,14 +672,34 @@ export default function OAFlowDesigner() {
     return [];
   };
 
+  const fetchApprovalRoles = async (): Promise<ApprovalRoleOption[]> => {
+    try {
+      const resp = await fetch('/api/oa/approval-roles');
+      const json = await resp.json();
+      if (resp.ok && json.success && Array.isArray(json.data)) {
+        const activeRoles = (json.data as ApprovalRoleOption[]).filter((role) => role.is_active !== false);
+        setApprovalRoles(activeRoles);
+        return activeRoles;
+      }
+    } catch {
+      // ignore
+    }
+    setApprovalRoles([]);
+    return [];
+  };
+
   const openAddStep = async (kind: 'approval' | 'cc') => {
-    const results = await fetchApprovers('');
+    const [results] = await Promise.all([fetchApprovers(''), fetchApprovalRoles()]);
     setStepModal({
       index: null,
       kind,
       name: '',
+      approverType: 'user',
       approverId: '',
       approverName: '',
+      roleId: '',
+      roleName: '',
+      selectionMode: 'auto',
       keyword: '',
       results,
       searching: false,
@@ -594,13 +709,22 @@ export default function OAFlowDesigner() {
   const openEditStep = async (index: number) => {
     const step = flowSteps[index];
     const id = normApproverId(step);
-    const results = await fetchApprovers('');
+    const approverType = getStepApproverType(step);
+    const [results, roles] = await Promise.all([fetchApprovers(''), fetchApprovalRoles()]);
+    const roleId = step.approver?.roleId !== undefined && step.approver?.roleId !== null
+      ? String(step.approver.roleId)
+      : '';
+    const matchedRole = roles.find((role) => String(role.id) === roleId);
     setStepModal({
       index,
       kind: step.kind,
       name: step.name || '',
+      approverType,
       approverId: id,
-      approverName: step.approver_name || '',
+      approverName: step.approver_name || step.approver?.name || '',
+      roleId,
+      roleName: step.approver?.roleName || matchedRole?.name || '',
+      selectionMode: step.approver?.selectionMode === 'manual' ? 'manual' : 'auto',
       keyword: '',
       results,
       searching: false,
@@ -615,9 +739,36 @@ export default function OAFlowDesigner() {
 
   const saveStepModal = () => {
     if (!stepModal) return;
-    if (!stepModal.approverId) {
-      toast.error('请选择审批人');
-      return;
+    const canUseDynamic = stepModal.kind === 'approval';
+    const approverType = canUseDynamic ? stepModal.approverType : 'user';
+    let approver: FlowStepApprover;
+    let approverName = stepModal.approverName;
+    if (approverType === 'role') {
+      const role = approvalRoles.find((item) => String(item.id) === stepModal.roleId);
+      if (!stepModal.roleId || !role) {
+        toast.error('请选择角色');
+        return;
+      }
+      approver = {
+        type: 'role',
+        roleId: role.id,
+        roleName: role.name,
+        selectionMode: stepModal.selectionMode === 'manual' ? 'manual' : 'auto',
+      };
+      approverName = `${role.name}（${approver.selectionMode === 'manual' ? '发起人选' : '自动选'}）`;
+    } else if (approverType === 'self_select') {
+      approver = { type: 'self_select', label: '请选择审批人' };
+      approverName = '发起人自选';
+    } else {
+      if (!stepModal.approverId) {
+        toast.error('请选择审批人');
+        return;
+      }
+      approver = {
+        type: 'user',
+        id: stepModal.approverId,
+        ...(stepModal.approverName ? { name: stepModal.approverName } : {}),
+      };
     }
     const name = stepModal.name.trim() || (stepModal.kind === 'approval' ? '审批步骤' : '抄送步骤');
     const existingKey = stepModal.index !== null ? flowSteps[stepModal.index]?.key : undefined;
@@ -625,8 +776,8 @@ export default function OAFlowDesigner() {
       key: existingKey || `step_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       kind: stepModal.kind,
       name,
-      approver: { type: 'user', id: stepModal.approverId },
-      approver_name: stepModal.approverName,
+      approver,
+      approver_name: approverName,
     };
     setFlowSteps((prev) => {
       if (stepModal.index === null) return [...prev, nextStep];
@@ -718,8 +869,14 @@ export default function OAFlowDesigner() {
       toast.error('审批流程至少需要 1 个审批步骤');
       return;
     }
-    if (flowSteps.some((step) => !normApproverId(step))) {
-      toast.error('每个流程步骤都必须选择审批人');
+    if (flowSteps.some((step) => {
+      const type = getStepApproverType(step);
+      if (step.kind === 'cc') return type !== 'user' || !normApproverId(step);
+      if (type === 'user') return !normApproverId(step);
+      if (type === 'role') return !step.approver?.roleId;
+      return false; // self_select 无需配置
+    })) {
+      toast.error('每个流程步骤都必须配置审批人');
       return;
     }
 
@@ -748,7 +905,7 @@ export default function OAFlowDesigner() {
         key: step.key,
         kind: step.kind,
         name: step.name,
-        approver: { type: 'user', id: normApproverId(step) },
+        approver: buildStepApproverPayload(step),
       })),
       conditions: [],
     };
@@ -1245,7 +1402,7 @@ export default function OAFlowDesigner() {
                         </div>
                         <p className="text-[11px] text-slate-500 mt-1 flex items-center gap-1">
                           <UserCheck size={12} />
-                          审批人：{step.approver_name || normApproverId(step) || '未选择'}
+                          {stepApproverSummary(step)}
                         </p>
                       </div>
                     </div>
@@ -1606,57 +1763,151 @@ export default function OAFlowDesigner() {
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1.5">审批人 <span className="text-red-400">*</span></label>
-                {stepModal.approverId && (
-                  <div className="mb-2 inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-700">
-                    <UserCheck size={13} />
-                    已选择：{stepModal.approverName || stepModal.approverId}（ID: {stepModal.approverId}）
-                    <button
-                      type="button"
-                      onClick={() => setStepModal((prev) => (prev ? { ...prev, approverId: '', approverName: '' } : prev))}
-                      className="text-emerald-500 hover:text-emerald-700"
-                    >
-                      <X size={12} />
-                    </button>
-                  </div>
-                )}
-                <div className="relative">
-                  <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                  <input
-                    type="text"
-                    className={`${inputClass} pl-8`}
-                    placeholder="按姓名搜索 active 用户…"
-                    value={stepModal.keyword}
-                    onChange={(e) => void searchStepApprovers(e.target.value)}
-                  />
-                </div>
-                <div className="mt-2 max-h-48 overflow-y-auto rounded-lg border border-slate-200 divide-y divide-slate-100">
-                  {stepModal.searching ? (
-                    <div className="py-4 text-center text-xs text-slate-400"><Loader2 size={14} className="inline animate-spin mr-1" />搜索中…</div>
-                  ) : stepModal.results.length === 0 ? (
-                    <div className="py-4 text-center text-xs text-slate-400">未找到匹配的审批人</div>
-                  ) : (
-                    stepModal.results.map((item) => (
+              {stepModal.kind === 'approval' && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1.5">审批人类型</label>
+                  <div className="flex gap-2 flex-wrap">
+                    {([
+                      { value: 'user' as ApproverType, label: '指定用户' },
+                      { value: 'role' as ApproverType, label: '角色引用' },
+                      { value: 'self_select' as ApproverType, label: '发起人自选' },
+                    ]).map((opt) => (
                       <button
-                        key={item.id}
+                        key={opt.value}
                         type="button"
+                        data-testid={`oa-step-approver-type-${opt.value}`}
                         onClick={() => setStepModal((prev) => (prev ? {
                           ...prev,
-                          approverId: String(item.id),
-                          approverName: item.name,
+                          approverType: opt.value,
+                          selectionMode: prev.selectionMode === 'manual' ? 'manual' : 'auto',
                         } : prev))}
-                        className={`w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center justify-between gap-2 ${
-                          stepModal.approverId === String(item.id) ? 'bg-emerald-50' : ''
+                        className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-all ${
+                          stepModal.approverType === opt.value
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
+                            : 'bg-white text-slate-500 border-slate-200 hover:border-slate-300'
                         }`}
                       >
-                        <span className="text-xs text-slate-700">{item.name} <span className="text-slate-400">（ID: {item.id}）</span></span>
-                        <span className="text-[10px] text-slate-400 truncate max-w-[180px]">{item.department || ''}</span>
+                        {opt.label}
                       </button>
-                    ))
-                  )}
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
+
+              {stepModal.kind !== 'approval' || stepModal.approverType === 'user' ? (
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                    {stepModal.kind === 'cc' ? '抄送人' : '审批人'} <span className="text-red-400">*</span>
+                  </label>
+                  {stepModal.approverId && (
+                    <div className="mb-2 inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-700">
+                      <UserCheck size={13} />
+                      已选择：{stepModal.approverName || stepModal.approverId}（ID: {stepModal.approverId}）
+                      <button
+                        type="button"
+                        onClick={() => setStepModal((prev) => (prev ? { ...prev, approverId: '', approverName: '' } : prev))}
+                        className="text-emerald-500 hover:text-emerald-700"
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  )}
+                  <div className="relative">
+                    <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      className={`${inputClass} pl-8`}
+                      placeholder="按姓名搜索 active 用户…"
+                      value={stepModal.keyword}
+                      onChange={(e) => void searchStepApprovers(e.target.value)}
+                    />
+                  </div>
+                  <div className="mt-2 max-h-48 overflow-y-auto rounded-lg border border-slate-200 divide-y divide-slate-100">
+                    {stepModal.searching ? (
+                      <div className="py-4 text-center text-xs text-slate-400"><Loader2 size={14} className="inline animate-spin mr-1" />搜索中…</div>
+                    ) : stepModal.results.length === 0 ? (
+                      <div className="py-4 text-center text-xs text-slate-400">未找到匹配的审批人</div>
+                    ) : (
+                      stepModal.results.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => setStepModal((prev) => (prev ? {
+                            ...prev,
+                            approverId: String(item.id),
+                            approverName: item.name,
+                          } : prev))}
+                          className={`w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center justify-between gap-2 ${
+                            stepModal.approverId === String(item.id) ? 'bg-emerald-50' : ''
+                          }`}
+                        >
+                          <span className="text-xs text-slate-700">{item.name} <span className="text-slate-400">（ID: {item.id}）</span></span>
+                          <span className="text-[10px] text-slate-400 truncate max-w-[180px]">{item.department || ''}</span>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+              ) : stepModal.approverType === 'role' ? (
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                      选择角色 <span className="text-red-400">*</span>
+                    </label>
+                    <select
+                      data-testid="oa-step-role-select"
+                      className={inputClass}
+                      value={stepModal.roleId}
+                      onChange={(e) => {
+                        const role = approvalRoles.find((item) => String(item.id) === e.target.value);
+                        setStepModal((prev) => (prev ? {
+                          ...prev,
+                          roleId: e.target.value,
+                          roleName: role?.name || '',
+                        } : prev));
+                      }}
+                    >
+                      <option value="">请选择角色</option>
+                      {approvalRoles.map((role) => (
+                        <option key={role.id} value={String(role.id)}>{role.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1.5">选择方式</label>
+                    <div className="flex flex-col gap-2">
+                      <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+                        <input
+                          type="radio"
+                          name="oa-step-selection-mode"
+                          data-testid="oa-step-selection-auto"
+                          checked={stepModal.selectionMode === 'auto'}
+                          onChange={() => setStepModal((prev) => (prev ? { ...prev, selectionMode: 'auto' } : prev))}
+                        />
+                        自动选（角色仅 1 人时可用）
+                      </label>
+                      <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+                        <input
+                          type="radio"
+                          name="oa-step-selection-mode"
+                          data-testid="oa-step-selection-manual"
+                          checked={stepModal.selectionMode === 'manual'}
+                          onChange={() => setStepModal((prev) => (prev ? { ...prev, selectionMode: 'manual' } : prev))}
+                        />
+                        发起人从成员里选
+                      </label>
+                    </div>
+                    <p className="text-[11px] text-amber-600 mt-1.5">
+                      选「自动选」时，发起时角色只有 1 个成员才可通过；多个成员请改为「发起人从成员里选」
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
+                  <p className="font-medium text-slate-700 mb-1">发起人自选</p>
+                  <p>发起时可从所有 active 用户中选择</p>
+                </div>
+              )}
             </div>
 
             <div className="flex justify-end gap-2 mt-5">

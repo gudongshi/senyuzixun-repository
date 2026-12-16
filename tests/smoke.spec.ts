@@ -647,6 +647,356 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     console.log('✅ 冒烟测试通过：明细表格初始行/增删行/必填定位校验/提交正常');
   });
 
+  test('审批角色管理 → 预置角色 / 新建编辑 / 成员管理 / 删除保护', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    const roles: Array<{ id: number; name: string; description: string; is_active: boolean }> = [
+      { id: 1, name: '部门负责人', description: '各部门的负责人', is_active: true },
+      { id: 2, name: '主管副总', description: '分管副总', is_active: true },
+      { id: 3, name: '财务部长', description: '财务部负责人', is_active: true },
+      { id: 4, name: '财务出纳', description: '财务出纳', is_active: true },
+      { id: 5, name: '法务', description: '法务人员', is_active: true },
+      { id: 6, name: '项目经理', description: '项目经理', is_active: true },
+    ];
+    const roleMembers = new Map<number, string[]>();
+    const userCatalog = [
+      { id: 4, name: '张新', department: '财务部', position: '经理' },
+      { id: 18, name: '赵莘', department: '行政部', position: '总监' },
+    ];
+    let nextRoleId = 7;
+
+    await page.route(/\/api\/oa\/approval-roles/, async (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      const method = req.method();
+      const rest = url.pathname.replace('/api/oa/approval-roles', '');
+      const jsonOk = (data: any) => route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data }),
+      });
+
+      if (!rest || rest === '/') {
+        if (method === 'GET') {
+          return jsonOk(roles.map((role) => ({ ...role, member_count: roleMembers.get(role.id)?.length || 0 })));
+        }
+        if (method === 'POST') {
+          const body = req.postDataJSON();
+          const role = { id: nextRoleId++, name: body.name, description: body.description || '', is_active: true };
+          roles.push(role);
+          return jsonOk({ ...role, member_count: 0 });
+        }
+      }
+      const membersMatch = rest.match(/^\/(\d+)\/members$/);
+      if (membersMatch && method === 'POST') {
+        const roleId = Number(membersMatch[1]);
+        const body = req.postDataJSON();
+        const uid = String(body.userId);
+        const list = roleMembers.get(roleId) || [];
+        if (!list.includes(uid)) list.push(uid);
+        roleMembers.set(roleId, list);
+        return jsonOk({ role_id: roleId, user_id: uid });
+      }
+      const memberDeleteMatch = rest.match(/^\/(\d+)\/members\/(\d+)$/);
+      if (memberDeleteMatch && method === 'DELETE') {
+        const roleId = Number(memberDeleteMatch[1]);
+        const uid = memberDeleteMatch[2];
+        roleMembers.set(roleId, (roleMembers.get(roleId) || []).filter((id) => id !== uid));
+        return jsonOk({ role_id: roleId, user_id: uid });
+      }
+      const roleMatch = rest.match(/^\/(\d+)$/);
+      if (roleMatch) {
+        const roleId = Number(roleMatch[1]);
+        const role = roles.find((item) => item.id === roleId);
+        if (!role) return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ success: false, error: '角色不存在' }) });
+        if (method === 'GET') {
+          const members = (roleMembers.get(roleId) || []).map((uid, idx) => {
+            const u = userCatalog.find((item) => String(item.id) === uid);
+            return { id: idx + 1, user_id: uid, name: u?.name || '', department: u?.department || '', position: u?.position || '' };
+          });
+          return jsonOk({ ...role, member_count: members.length, members });
+        }
+        if (method === 'PUT') {
+          const body = req.postDataJSON();
+          role.name = body.name;
+          role.description = body.description;
+          role.is_active = body.is_active !== false;
+          return jsonOk(role);
+        }
+        if (method === 'DELETE') {
+          if (roleId === 1) {
+            return route.fulfill({
+              status: 409,
+              contentType: 'application/json',
+              body: JSON.stringify({ success: false, error: '该角色正被 1 个审批流模板引用，无法删除' }),
+            });
+          }
+          const idx = roles.findIndex((item) => item.id === roleId);
+          if (idx >= 0) roles.splice(idx, 1);
+          return jsonOk({ id: roleId });
+        }
+      }
+      return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ success: false, error: 'not found' }) });
+    });
+    await page.route('**/api/oa/users*', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: userCatalog }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await expandSidebarGroup(page, 'system');
+    await page.getByTestId('nav-item-oaRoleManager').click();
+    await expect(page.getByRole('heading', { name: '👥 审批角色管理' })).toBeVisible({ timeout: 10000 });
+
+    // 预置 6 个角色
+    for (const name of ['部门负责人', '主管副总', '财务部长', '财务出纳', '法务', '项目经理']) {
+      await expect(page.getByText(name, { exact: true }).first()).toBeVisible();
+    }
+
+    // 新建角色
+    await page.getByTestId('oa-role-new').click();
+    await page.getByTestId('oa-role-name').fill('测试角色A');
+    await page.getByTestId('oa-role-description').fill('E2E 测试角色');
+    await page.getByTestId('oa-role-save').click();
+    await expect(page.getByTestId('oa-role-row-7')).toContainText('测试角色A');
+
+    // 编辑改名
+    await page.getByTestId('oa-role-edit-7').click();
+    await page.getByTestId('oa-role-name').fill('测试角色B');
+    await page.getByTestId('oa-role-save').click();
+    await expect(page.getByTestId('oa-role-row-7')).toContainText('测试角色B');
+
+    // 管理成员：添加 2 个成员
+    await page.getByTestId('oa-role-members-7').click();
+    await expect(page.getByTestId('oa-role-members-drawer')).toBeVisible();
+    await page.getByTestId('oa-role-add-member-4').click();
+    await expect(page.getByTestId('oa-role-member-row-4')).toBeVisible();
+    await page.getByTestId('oa-role-add-member-18').click();
+    await expect(page.getByTestId('oa-role-member-row-18')).toBeVisible();
+    await expect(page.getByTestId('oa-role-member-row-4')).toContainText('张新');
+    await expect(page.getByTestId('oa-role-member-row-18')).toContainText('赵莘');
+    await page.getByRole('button', { name: '关闭成员抽屉' }).click();
+    await expect(page.getByTestId('oa-role-members-drawer')).toHaveCount(0);
+
+    // 删除未引用角色成功
+    page.once('dialog', (dialog) => void dialog.accept());
+    await page.getByTestId('oa-role-delete-7').click();
+    await expect(page.getByTestId('oa-role-row-7')).toHaveCount(0);
+
+    // 删除被模板引用的角色 → 409 保护
+    page.once('dialog', (dialog) => void dialog.accept());
+    await page.getByTestId('oa-role-delete-1').click();
+    await expect(page.getByText(/无法删除/).first()).toBeVisible({ timeout: 5000 });
+    await expect(page.getByTestId('oa-role-row-1')).toBeVisible();
+
+    console.log('✅ 冒烟测试通过：角色管理预置角色/新建编辑/成员管理/删除保护正常');
+  });
+
+  test('审批流设计器 → 角色引用（发起人选）+ 发起人自选步骤保存', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    let postedBody: any = null;
+    await page.route(/\/api\/oa\/approval-flow-defs\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [],
+          pagination: { page: 1, limit: 20, total: 0, totalPages: 1 },
+        }),
+      })
+    );
+    await page.route(/\/api\/oa\/approval-flow-defs$/, async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      postedBody = route.request().postDataJSON();
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: { id: 702, name: postedBody?.name } }),
+      });
+    });
+    await page.route(/\/api\/oa\/approval-roles$/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [{ id: 3, name: '测试角色A', description: '', is_active: true, member_count: 2 }],
+        }),
+      })
+    );
+    await page.route('**/api/oa/approvers*', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [{ id: 4, name: '张新', department: '财务部', position: '经理' }],
+        }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await expandSidebarGroup(page, 'system');
+    await page.click('text=⚙️ 审批流设计');
+    await page.getByTestId('oa-flow-new').click();
+    await page.getByTestId('oa-flow-name').fill('角色动态审批模板');
+    await page.getByTestId('oa-flow-category').selectOption('行政管理');
+    await page.getByTestId('oa-flow-tab-3').click();
+
+    // 步骤 1：角色引用（发起人从成员里选）
+    await page.getByTestId('oa-flow-add-approval').click();
+    await page.getByTestId('oa-step-approver-type-role').click();
+    await page.getByTestId('oa-step-role-select').selectOption('3');
+    await page.getByTestId('oa-step-selection-manual').check();
+    await page.getByTestId('oa-step-save').click();
+    await expect(page.getByTestId('oa-step-row-0')).toContainText('角色：测试角色A（发起人选）');
+
+    // 步骤 2：发起人自选
+    await page.getByTestId('oa-flow-add-approval').click();
+    await page.getByTestId('oa-step-approver-type-self_select').click();
+    await page.getByTestId('oa-step-save').click();
+    await expect(page.getByTestId('oa-step-row-1')).toContainText('发起人自选');
+
+    await page.getByTestId('oa-flow-save').click();
+    await expect.poll(() => postedBody).not.toBeNull();
+    expect(postedBody.steps[0].approver).toMatchObject({
+      type: 'role',
+      roleId: 3,
+      roleName: '测试角色A',
+      selectionMode: 'manual',
+    });
+    expect(postedBody.steps[1].approver).toMatchObject({ type: 'self_select' });
+
+    console.log('✅ 冒烟测试通过：设计器角色引用 + 发起人自选步骤保存格式正确');
+  });
+
+  test('OA 审批发起 → 动态审批人选择器校验与 approverSelections 提交', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    let postedRequest: any = null;
+    await page.route(/\/api\/oa\/approval-requests\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [],
+          pagination: { page: 1, limit: 20, total: 0, totalPages: 1 },
+        }),
+      })
+    );
+    await page.route(/\/api\/oa\/approval-requests$/, async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      postedRequest = route.request().postDataJSON();
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: { request: { id: 998, status: 'pending' } } }),
+      });
+    });
+    await page.route('**/api/oa/approval-flows', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [
+            {
+              id: 905,
+              name: '动态审批人流程',
+              description: '角色 + 发起人自选',
+              category: '行政管理',
+              business_type: 'other',
+              is_active: true,
+              steps: [
+                {
+                  kind: 'approval',
+                  name: '部门负责人审批',
+                  approver: { type: 'role', roleId: 3, roleName: '测试角色A', selectionMode: 'manual' },
+                },
+                {
+                  kind: 'approval',
+                  name: '分管副总审批',
+                  approver: { type: 'self_select', label: '请选择审批人' },
+                },
+              ],
+              form_schema: [
+                { key: 'reason', type: 'text', title: '申请事由', required: true, colSpan: 6 },
+              ],
+            },
+          ],
+        }),
+      })
+    );
+    await page.route(/\/api\/oa\/approval-roles\/3\/members/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [
+            { id: 4, user_id: '4', name: '张新', department: '财务部', position: '经理' },
+            { id: 18, user_id: '18', name: '赵莘', department: '行政部', position: '总监' },
+          ],
+        }),
+      })
+    );
+    await page.route('**/api/oa/users*', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [
+            { id: 18, name: '赵莘', department: '行政部', position: '总监' },
+            { id: 19, name: '赵莘（企业）', department: '行政部', position: '总监' },
+          ],
+        }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await expandSidebarGroup(page, 'admin');
+    await page.getByRole('button', { name: '📋 OA 审批' }).click();
+    await page.getByRole('button', { name: '发起审批' }).click();
+    await page.getByTestId('oa-flow-card-905').click();
+    await expect(page.getByTestId('oa-approver-selection-block')).toBeVisible({ timeout: 10000 });
+    await expect(page.getByTestId('oa-approver-need-0')).toContainText('第 1 步 · 部门负责人审批');
+    await expect(page.getByTestId('oa-approver-need-0')).toContainText('角色：测试角色A');
+    await expect(page.getByTestId('oa-approver-need-1')).toContainText('第 2 步 · 分管副总审批');
+    await expect(page.getByTestId('oa-approver-select-0')).toContainText('张新');
+    await expect(page.getByTestId('oa-approver-select-1')).toContainText('赵莘（企业）');
+
+    await page.getByTestId('oa-form-input-reason').fill('动态审批测试');
+    await page.getByTestId('oa-create-submit').click();
+    await expect(page.getByText('请选择第 1 步审批人：部门负责人审批')).toBeVisible({ timeout: 5000 });
+    expect(postedRequest).toBeNull();
+
+    await page.getByTestId('oa-approver-select-0').selectOption('4');
+    await page.getByTestId('oa-approver-select-1').selectOption('19');
+    await page.getByTestId('oa-create-submit').click();
+    await expect.poll(() => postedRequest).not.toBeNull();
+    expect(postedRequest.approverSelections).toEqual({ '0': '4', '1': '19' });
+    expect(postedRequest.form_data.reason).toBe('动态审批测试');
+    expect(postedRequest.flow_id).toBe(905);
+
+    console.log('✅ 冒烟测试通过：发起审批动态审批人选择器与 approverSelections 提交正常');
+  });
+
   test('侧边栏分组 Accordion → 默认折叠/点击切换/刷新持久化/窄边栏兼容', async ({ page }) => {
     await page.context().addCookies([
       { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
@@ -2256,8 +2606,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByTestId('nav-group-system')).toContainText('审批流设计');
     await page.getByTestId('nav-group-toggle-system').click();
 
-    // v20.19.0 版本号
-    await expect(page.getByText('System v20.19.0')).toBeVisible();
+    // v20.20.0 版本号
+    await expect(page.getByText('System v20.20.0')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();

@@ -79,6 +79,25 @@ function isMissingCategoryColumn(error) {
   return code === '42703' && /category/i.test(message);
 }
 
+function isMissingRolesError(error) {
+  const code = String(error?.code || '');
+  const message = `${error?.message || ''} ${error?.details || ''}`;
+  return (
+    (code === '42P01' || code === 'PGRST205' || code === 'PGRST204') &&
+    /approval_role/i.test(message)
+  ) || (
+    /approval_role/i.test(message) && /Could not find the table|does not exist/i.test(message)
+  );
+}
+
+function sendRolesNotInitialized(res) {
+  return res.status(503).json({
+    success: false,
+    code: 'ROLES_NOT_INITIALIZED',
+    error: '审批角色表尚未初始化，请先在 Supabase SQL Editor 执行 docs/sql/approval-roles-v20.20.0.sql',
+  });
+}
+
 function isMissingEngineError(error) {
   const code = String(error?.code || '');
   const message = `${error?.message || ''} ${error?.details || ''}`;
@@ -630,6 +649,7 @@ async function validateFlowDefinition(body, client) {
   const rawSteps = body?.steps === undefined ? [] : body.steps;
   const steps = [];
   const approverIds = [];
+  const roleRefs = [];
   let approvalStepCount = 0;
   if (!Array.isArray(rawSteps)) {
     errors.push('steps 必须为数组');
@@ -645,14 +665,60 @@ async function validateFlowDefinition(body, client) {
         errors.push(`${prefix}的 kind 仅支持 approval / cc`);
         return;
       }
-      const approverRaw = isPlainObject(item.approver)
-        ? item.approver.id
-        : (item.approver_id ?? item.approver);
-      const approverId = approverRaw === undefined || approverRaw === null
-        ? ''
-        : String(approverRaw).trim();
-      if (!approverId) errors.push(`${prefix}缺少审批人`);
-      else approverIds.push(approverId);
+
+      const approverObj = isPlainObject(item.approver) ? item.approver : null;
+      const approverType = String(approverObj?.type || 'user').trim();
+      if (!['user', 'role', 'self_select'].includes(approverType)) {
+        errors.push(`${prefix}的审批人类型仅支持 user / role / self_select`);
+        return;
+      }
+      if (kind === 'cc' && approverType !== 'user') {
+        errors.push(`${prefix}抄送步骤仅支持指定用户`);
+        return;
+      }
+
+      let normalizedApprover;
+      if (approverType === 'role') {
+        const roleId = parsePositiveId(approverObj?.roleId ?? approverObj?.role_id);
+        if (!roleId) {
+          errors.push(`${prefix}的角色引用缺少有效 roleId`);
+        }
+        const selectionModeRaw = approverObj?.selectionMode;
+        const selectionMode = selectionModeRaw === undefined || selectionModeRaw === null || selectionModeRaw === ''
+          ? 'auto'
+          : String(selectionModeRaw).trim();
+        if (!['auto', 'manual'].includes(selectionMode)) {
+          errors.push(`${prefix}的 selectionMode 仅支持 auto / manual`);
+        }
+        normalizedApprover = {
+          type: 'role',
+          roleId: roleId || 0,
+          roleName: String(approverObj?.roleName ?? approverObj?.role_name ?? '').trim(),
+          selectionMode: selectionMode === 'manual' ? 'manual' : 'auto',
+        };
+        if (roleId) roleRefs.push({ prefix, roleId, approver: normalizedApprover });
+      } else if (approverType === 'self_select') {
+        normalizedApprover = {
+          type: 'self_select',
+          label: String(approverObj?.label ?? '').trim() || '请选择审批人',
+        };
+      } else {
+        const approverRaw = approverObj
+          ? approverObj.id
+          : (item.approver_id ?? item.approver);
+        const approverId = approverRaw === undefined || approverRaw === null
+          ? ''
+          : String(approverRaw).trim();
+        if (!approverId) errors.push(`${prefix}缺少审批人`);
+        else approverIds.push(approverId);
+        normalizedApprover = {
+          type: 'user',
+          id: approverId,
+          ...(approverObj && approverObj.name && String(approverObj.name).trim()
+            ? { name: String(approverObj.name).trim() }
+            : {}),
+        };
+      }
 
       const stepName = String(item.name ?? '').trim()
         || (kind === 'approval' ? '审批步骤' : '抄送步骤');
@@ -662,7 +728,7 @@ async function validateFlowDefinition(body, client) {
         key: stepKey,
         kind,
         name: stepName,
-        approver: { type: 'user', id: approverId },
+        approver: normalizedApprover,
       });
     });
     if (approvalStepCount < 1) {
@@ -705,6 +771,34 @@ async function validateFlowDefinition(body, client) {
         }
       }
     }
+
+    // v20.20.0：校验 role 类型引用的角色存在且启用，并回填权威 roleName
+    if (roleRefs.length > 0) {
+      const uniqueRoleIds = [...new Set(roleRefs.map((ref) => ref.roleId))];
+      const { data: roles, error: roleError } = await client
+        .from('approval_roles')
+        .select('id, name, is_active')
+        .in('id', uniqueRoleIds);
+      if (roleError) {
+        if (isMissingRolesError(roleError)) {
+          errors.push('审批角色表尚未初始化，请先执行 docs/sql/approval-roles-v20.20.0.sql');
+        } else {
+          throw roleError;
+        }
+      } else {
+        const roleMap = new Map((roles || []).map((role) => [Number(role.id), role]));
+        for (const ref of roleRefs) {
+          const role = roleMap.get(ref.roleId);
+          if (!role) {
+            errors.push(`${ref.prefix}引用的角色不存在`);
+          } else if (role.is_active === false) {
+            errors.push(`${ref.prefix}引用的角色「${role.name}」已停用`);
+          } else {
+            ref.approver.roleName = role.name;
+          }
+        }
+      }
+    }
   }
 
   if (errors.length > 0) return { errors };
@@ -722,10 +816,159 @@ async function validateFlowDefinition(body, client) {
   };
 }
 
+// v20.20.0：发起审批前动态解析审批人（user / role auto|manual / self_select）
+async function resolveFlowStepsForSubmission(client, rawSteps, approverSelections) {
+  const steps = Array.isArray(rawSteps) ? rawSteps : [];
+  if (steps.length === 0) return { error: '审批流模板未配置步骤' };
+  const selections = isPlainObject(approverSelections) ? approverSelections : {};
+  const resolvedSteps = [];
+  const roleCache = new Map();
+  const userIdsToResolve = new Set();
+
+  for (let i = 0; i < steps.length; i++) {
+    const step = isPlainObject(steps[i]) ? steps[i] : {};
+    const kind = String(step.kind || 'approval').trim();
+    const stepName = String(step.name || '').trim() || (kind === 'cc' ? '抄送步骤' : '审批步骤');
+    const approver = isPlainObject(step.approver) ? step.approver : {};
+    const type = String(approver.type || 'user').trim();
+
+    if (kind !== 'approval') {
+      resolvedSteps.push({ ...step, kind, name: stepName });
+      continue;
+    }
+
+    let resolvedUserId = '';
+
+    if (type === 'role') {
+      const roleId = parsePositiveId(approver.roleId ?? approver.role_id);
+      if (!roleId) return { error: `第 ${i + 1} 步「${stepName}」的角色配置无效` };
+
+      let role = roleCache.get(roleId);
+      if (role === undefined) {
+        const { data, error } = await client
+          .from('approval_roles')
+          .select('id, name, is_active')
+          .eq('id', roleId)
+          .maybeSingle();
+        if (error) {
+          if (isMissingRolesError(error)) return { notInitialized: true };
+          throw error;
+        }
+        role = data || null;
+        roleCache.set(roleId, role);
+      }
+      if (!role || role.is_active === false) {
+        const roleName = approver.roleName || approver.role_name || (role && role.name) || roleId;
+        return { error: `角色 ${roleName} 已停用或不存在，请联系管理员` };
+      }
+
+      const selectionMode = approver.selectionMode === 'manual' ? 'manual' : 'auto';
+      const { data: memberRows, error: memberError } = await client
+        .from('approval_role_members')
+        .select('user_id')
+        .eq('role_id', roleId);
+      if (memberError) {
+        if (isMissingRolesError(memberError)) return { notInitialized: true };
+        throw memberError;
+      }
+
+      const memberIds = [...new Set(
+        (memberRows || []).map((row) => String(row.user_id || '').trim()).filter(Boolean),
+      )];
+      const numericIds = memberIds.map(Number).filter((num) => Number.isInteger(num) && num > 0);
+      let activeMembers = [];
+      if (numericIds.length > 0) {
+        const { data: users, error: userError } = await client
+          .from('sys_users')
+          .select('id, name')
+          .in('id', numericIds)
+          .eq('status', 'active');
+        if (userError) throw userError;
+        activeMembers = (users || []).map((u) => ({ id: String(u.id), name: u.name || '' }));
+      }
+
+      if (selectionMode === 'auto') {
+        if (activeMembers.length === 0) return { error: `角色 ${role.name} 无可用成员` };
+        if (activeMembers.length > 1) {
+          return { error: `角色 ${role.name} 有多个成员，请改为发起人选择` };
+        }
+        resolvedUserId = activeMembers[0].id;
+      } else {
+        const selected = selections[String(i)] !== undefined && selections[String(i)] !== null
+          ? String(selections[String(i)]).trim()
+          : '';
+        if (!selected) return { error: `第 ${i + 1} 步需要选择审批人：${role.name}` };
+        if (!activeMembers.some((member) => member.id === selected)) {
+          return { error: `第 ${i + 1} 步所选审批人不属于角色 ${role.name}` };
+        }
+        resolvedUserId = selected;
+      }
+    } else if (type === 'self_select') {
+      const selected = selections[String(i)] !== undefined && selections[String(i)] !== null
+        ? String(selections[String(i)]).trim()
+        : '';
+      if (!selected) return { error: `第 ${i + 1} 步需要选择审批人：${stepName}` };
+      const numericId = Number(selected);
+      let user = null;
+      if (Number.isInteger(numericId) && numericId > 0) {
+        const { data, error } = await client
+          .from('sys_users')
+          .select('id, name, status')
+          .eq('id', numericId)
+          .maybeSingle();
+        if (error) throw error;
+        if (data && data.status === 'active') user = data;
+      }
+      if (!user) return { error: `第 ${i + 1} 步所选审批人不存在或已停用` };
+      resolvedUserId = String(user.id);
+    } else {
+      const rawId = approver.id ?? step.approver_id
+        ?? (typeof step.approver === 'string' ? step.approver : '');
+      resolvedUserId = rawId === undefined || rawId === null ? '' : String(rawId).trim();
+      if (!resolvedUserId) return { error: `第 ${i + 1} 步「${stepName}」缺少审批人` };
+    }
+
+    resolvedSteps.push({
+      ...step,
+      kind,
+      name: stepName,
+      approver: { type: 'user', id: resolvedUserId },
+      approver_name: step.approver_name || approver.name || '',
+    });
+    userIdsToResolve.add(resolvedUserId);
+  }
+
+  // 补齐 approver_name 快照（RPC 仍会再次校验 active 用户）
+  const numericUserIds = [...userIdsToResolve]
+    .map(Number)
+    .filter((num) => Number.isInteger(num) && num > 0);
+  if (numericUserIds.length > 0) {
+    const { data: users, error } = await client
+      .from('sys_users')
+      .select('id, name, status')
+      .in('id', numericUserIds);
+    if (!error) {
+      const userMap = new Map((users || []).map((u) => [String(u.id), u]));
+      for (const resolved of resolvedSteps) {
+        if (resolved.kind !== 'approval') continue;
+        const uid = String(resolved.approver?.id || '');
+        const user = userMap.get(uid);
+        if (!user || user.status !== 'active') continue;
+        resolved.approver.name = user.name || resolved.approver.name || '';
+        resolved.approver_name = user.name || resolved.approver_name || '';
+      }
+    }
+  }
+
+  return { steps: resolvedSteps };
+}
+
 async function enrichFlowSteps(client, steps) {
   if (!Array.isArray(steps)) return [];
   const approverIds = [...new Set(steps.map((step) => {
-    const raw = isPlainObject(step?.approver) ? step.approver.id : (step?.approver_id ?? step?.approver);
+    const approver = isPlainObject(step?.approver) ? step.approver : {};
+    if (approver.type && approver.type !== 'user') return '';
+    const raw = isPlainObject(step?.approver) ? approver.id : (step?.approver_id ?? step?.approver);
     return raw === undefined || raw === null ? '' : String(raw).trim();
   }).filter(Boolean))];
   const numericIds = approverIds.map(Number).filter((num) => Number.isInteger(num) && num > 0);
@@ -740,12 +983,41 @@ async function enrichFlowSteps(client, steps) {
     }
   }
   return steps.map((step) => {
-    const raw = isPlainObject(step?.approver) ? step.approver.id : (step?.approver_id ?? step?.approver);
+    const approver = isPlainObject(step?.approver) ? step.approver : {};
+    const type = String(approver.type || 'user').trim();
+    if (type === 'role') {
+      const roleName = approver.roleName || approver.role_name || '';
+      return {
+        ...step,
+        approver: {
+          type: 'role',
+          roleId: parsePositiveId(approver.roleId ?? approver.role_id),
+          roleName,
+          selectionMode: approver.selectionMode === 'manual' ? 'manual' : 'auto',
+        },
+        approver_name: roleName || step?.approver_name || '',
+      };
+    }
+    if (type === 'self_select') {
+      return {
+        ...step,
+        approver: {
+          type: 'self_select',
+          label: approver.label || '请选择审批人',
+        },
+        approver_name: step?.approver_name || approver.label || '发起人自选',
+      };
+    }
+    const raw = isPlainObject(step?.approver) ? approver.id : (step?.approver_id ?? step?.approver);
     const approverId = raw === undefined || raw === null ? '' : String(raw).trim();
     return {
       ...step,
-      approver: { type: 'user', id: approverId },
-      approver_name: userMap.get(approverId) || step?.approver_name || '',
+      approver: {
+        type: 'user',
+        id: approverId,
+        ...(approver.name ? { name: approver.name } : {}),
+      },
+      approver_name: userMap.get(approverId) || step?.approver_name || approver.name || '',
     };
   });
 }
@@ -754,12 +1026,36 @@ function summarizeFlowRow(row) {
   const steps = Array.isArray(row.steps) ? row.steps : [];
   const schema = Array.isArray(row.form_schema) ? row.form_schema : [];
   const normalizedSteps = steps.map((step, index) => {
-    const raw = isPlainObject(step?.approver) ? step.approver.id : (step?.approver_id ?? step?.approver);
+    const approver = isPlainObject(step?.approver) ? step.approver : {};
+    const type = String(approver.type || 'user').trim();
+    if (type === 'role') {
+      return {
+        index,
+        kind: step?.kind || 'approval',
+        name: step?.name || '',
+        approver_id: '',
+        approver_type: 'role',
+        role_id: parsePositiveId(approver.roleId ?? approver.role_id),
+        role_name: approver.roleName || approver.role_name || '',
+        selection_mode: approver.selectionMode === 'manual' ? 'manual' : 'auto',
+      };
+    }
+    if (type === 'self_select') {
+      return {
+        index,
+        kind: step?.kind || 'approval',
+        name: step?.name || '',
+        approver_id: '',
+        approver_type: 'self_select',
+      };
+    }
+    const raw = isPlainObject(step?.approver) ? approver.id : (step?.approver_id ?? step?.approver);
     return {
       index,
       kind: step?.kind || 'approval',
       name: step?.name || '',
       approver_id: raw === undefined || raw === null ? '' : String(raw),
+      approver_type: 'user',
     };
   });
   return {
@@ -794,6 +1090,367 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
     }
     return next();
   }
+
+  /* ------------------------------------------------------------------ */
+  /* 0. 审批角色管理（v20.20.0）                                         */
+  /* ------------------------------------------------------------------ */
+  router.get('/oa/approval-roles', authMiddleware, requireAdminClient, async (req, res) => {
+    try {
+      const { data: roles, error } = await supabaseAdmin
+        .from('approval_roles')
+        .select('id, name, description, is_active, created_at')
+        .order('id', { ascending: true });
+      if (error) {
+        if (isMissingRolesError(error)) return sendRolesNotInitialized(res);
+        throw error;
+      }
+
+      const roleIds = (roles || []).map((role) => role.id);
+      const countMap = new Map();
+      if (roleIds.length > 0) {
+        const { data: members, error: memberError } = await supabaseAdmin
+          .from('approval_role_members')
+          .select('role_id')
+          .in('role_id', roleIds);
+        if (memberError) {
+          if (isMissingRolesError(memberError)) return sendRolesNotInitialized(res);
+          throw memberError;
+        }
+        for (const member of members || []) {
+          const key = Number(member.role_id);
+          countMap.set(key, (countMap.get(key) || 0) + 1);
+        }
+      }
+
+      return res.json({
+        success: true,
+        data: (roles || []).map((role) => ({
+          ...role,
+          member_count: countMap.get(Number(role.id)) || 0,
+        })),
+      });
+    } catch (err) {
+      console.error('❌ [OA-Approval] 查询审批角色失败:', err.message);
+      return res.status(500).json({ success: false, error: '查询审批角色失败' });
+    }
+  });
+
+  router.get('/oa/approval-roles/:id/members', authMiddleware, requireAdminClient, async (req, res) => {
+    try {
+      const roleId = parsePositiveId(req.params.id);
+      if (!roleId) return res.status(400).json({ success: false, error: '无效的角色 ID' });
+
+      const { data: role, error: roleError } = await supabaseAdmin
+        .from('approval_roles')
+        .select('id, name, is_active')
+        .eq('id', roleId)
+        .maybeSingle();
+      if (roleError) {
+        if (isMissingRolesError(roleError)) return sendRolesNotInitialized(res);
+        throw roleError;
+      }
+      if (!role) return res.status(404).json({ success: false, error: '角色不存在' });
+
+      const { data: members, error: memberError } = await supabaseAdmin
+        .from('approval_role_members')
+        .select('id, role_id, user_id, created_at')
+        .eq('role_id', roleId)
+        .order('id', { ascending: true });
+      if (memberError) {
+        if (isMissingRolesError(memberError)) return sendRolesNotInitialized(res);
+        throw memberError;
+      }
+
+      const numericIds = [...new Set(
+        (members || [])
+          .map((m) => Number(m.user_id))
+          .filter((num) => Number.isInteger(num) && num > 0),
+      )];
+      const userMap = new Map();
+      if (numericIds.length > 0) {
+        const { data: users, error: userError } = await supabaseAdmin
+          .from('sys_users')
+          .select('id, name, department, position, status')
+          .in('id', numericIds);
+        if (userError) throw userError;
+        for (const user of users || []) userMap.set(String(user.id), user);
+      }
+
+      const forSelect = req.query.forSelect === 'true' || req.query.forSelect === '1';
+      const rows = (members || []).map((member) => {
+        const user = userMap.get(String(member.user_id));
+        return {
+          member_id: member.id,
+          id: user ? user.id : String(member.user_id),
+          user_id: String(member.user_id),
+          name: user?.name || '',
+          department: user?.department || '',
+          position: user?.position || '',
+          status: user?.status || 'unknown',
+        };
+      }).filter((row) => !forSelect || row.status === 'active');
+
+      return res.json({ success: true, data: rows });
+    } catch (err) {
+      console.error('❌ [OA-Approval] 查询角色成员失败:', err.message);
+      return res.status(500).json({ success: false, error: '查询角色成员失败' });
+    }
+  });
+
+  router.get('/oa/approval-roles/:id', authMiddleware, requireAdminClient, async (req, res) => {
+    try {
+      const roleId = parsePositiveId(req.params.id);
+      if (!roleId) return res.status(400).json({ success: false, error: '无效的角色 ID' });
+
+      const { data: role, error } = await supabaseAdmin
+        .from('approval_roles')
+        .select('id, name, description, is_active, created_at')
+        .eq('id', roleId)
+        .maybeSingle();
+      if (error) {
+        if (isMissingRolesError(error)) return sendRolesNotInitialized(res);
+        throw error;
+      }
+      if (!role) return res.status(404).json({ success: false, error: '角色不存在' });
+
+      const { data: members, error: memberError } = await supabaseAdmin
+        .from('approval_role_members')
+        .select('id, role_id, user_id, created_at')
+        .eq('role_id', roleId)
+        .order('id', { ascending: true });
+      if (memberError) {
+        if (isMissingRolesError(memberError)) return sendRolesNotInitialized(res);
+        throw memberError;
+      }
+
+      const numericIds = [...new Set(
+        (members || [])
+          .map((m) => Number(m.user_id))
+          .filter((num) => Number.isInteger(num) && num > 0),
+      )];
+      const userMap = new Map();
+      if (numericIds.length > 0) {
+        const { data: users, error: userError } = await supabaseAdmin
+          .from('sys_users')
+          .select('id, name, department, position, status')
+          .in('id', numericIds);
+        if (userError) throw userError;
+        for (const user of users || []) userMap.set(String(user.id), user);
+      }
+
+      const memberRows = (members || []).map((member) => {
+        const user = userMap.get(String(member.user_id));
+        return {
+          id: member.id,
+          user_id: String(member.user_id),
+          name: user?.name || '',
+          department: user?.department || '',
+          position: user?.position || '',
+          status: user?.status || 'unknown',
+          created_at: member.created_at,
+        };
+      });
+
+      return res.json({
+        success: true,
+        data: { ...role, member_count: memberRows.length, members: memberRows },
+      });
+    } catch (err) {
+      console.error('❌ [OA-Approval] 查询角色详情失败:', err.message);
+      return res.status(500).json({ success: false, error: '查询角色详情失败' });
+    }
+  });
+
+  router.post('/oa/approval-roles', authMiddleware, requireAdminClient, requireSuperAdmin, async (req, res) => {
+    try {
+      const name = String(req.body?.name ?? '').trim();
+      const description = String(req.body?.description ?? '').trim();
+      if (!name) return res.status(400).json({ success: false, error: '角色名称不能为空' });
+      if (name.length > 50) return res.status(400).json({ success: false, error: '角色名称不能超过 50 个字符' });
+
+      const { data, error } = await supabaseAdmin
+        .from('approval_roles')
+        .insert({ name, description })
+        .select('*')
+        .single();
+      if (error) {
+        if (error.code === '23505') return res.status(409).json({ success: false, error: '同名角色已存在' });
+        if (isMissingRolesError(error)) return sendRolesNotInitialized(res);
+        throw error;
+      }
+      return res.json({ success: true, data: { ...data, member_count: 0 } });
+    } catch (err) {
+      console.error('❌ [OA-Approval] 创建角色失败:', err.message);
+      return res.status(500).json({ success: false, error: '创建角色失败' });
+    }
+  });
+
+  router.put('/oa/approval-roles/:id', authMiddleware, requireAdminClient, requireSuperAdmin, async (req, res) => {
+    try {
+      const roleId = parsePositiveId(req.params.id);
+      if (!roleId) return res.status(400).json({ success: false, error: '无效的角色 ID' });
+
+      const { data: existing, error: findError } = await supabaseAdmin
+        .from('approval_roles')
+        .select('*')
+        .eq('id', roleId)
+        .maybeSingle();
+      if (findError) {
+        if (isMissingRolesError(findError)) return sendRolesNotInitialized(res);
+        throw findError;
+      }
+      if (!existing) return res.status(404).json({ success: false, error: '角色不存在' });
+
+      const name = req.body?.name !== undefined ? String(req.body.name).trim() : existing.name;
+      const description = req.body?.description !== undefined
+        ? String(req.body.description).trim()
+        : existing.description;
+      const isActive = req.body?.is_active === undefined
+        ? existing.is_active
+        : Boolean(req.body.is_active);
+      if (!name) return res.status(400).json({ success: false, error: '角色名称不能为空' });
+      if (name.length > 50) return res.status(400).json({ success: false, error: '角色名称不能超过 50 个字符' });
+
+      const { data, error } = await supabaseAdmin
+        .from('approval_roles')
+        .update({ name, description, is_active: isActive })
+        .eq('id', roleId)
+        .select('*')
+        .single();
+      if (error) {
+        if (error.code === '23505') return res.status(409).json({ success: false, error: '同名角色已存在' });
+        if (isMissingRolesError(error)) return sendRolesNotInitialized(res);
+        throw error;
+      }
+      return res.json({ success: true, data });
+    } catch (err) {
+      console.error('❌ [OA-Approval] 更新角色失败:', err.message);
+      return res.status(500).json({ success: false, error: '更新角色失败' });
+    }
+  });
+
+  router.delete('/oa/approval-roles/:id', authMiddleware, requireAdminClient, requireSuperAdmin, async (req, res) => {
+    try {
+      const roleId = parsePositiveId(req.params.id);
+      if (!roleId) return res.status(400).json({ success: false, error: '无效的角色 ID' });
+
+      const { data: existing, error: findError } = await supabaseAdmin
+        .from('approval_roles')
+        .select('id, name')
+        .eq('id', roleId)
+        .maybeSingle();
+      if (findError) {
+        if (isMissingRolesError(findError)) return sendRolesNotInitialized(res);
+        throw findError;
+      }
+      if (!existing) return res.status(404).json({ success: false, error: '角色不存在' });
+
+      // 删除保护：检查是否有审批流模板步骤引用该角色
+      const { data: flows, error: flowError } = await supabaseAdmin
+        .from('approval_flows')
+        .select('id, name, steps');
+      if (flowError) throw flowError;
+      const referencedFlows = (flows || []).filter((flow) => (
+        Array.isArray(flow.steps) && flow.steps.some((step) => {
+          if (!isPlainObject(step) || !isPlainObject(step.approver)) return false;
+          if (String(step.approver.type || '') !== 'role') return false;
+          return parsePositiveId(step.approver.roleId ?? step.approver.role_id) === roleId;
+        })
+      ));
+      if (referencedFlows.length > 0) {
+        return res.status(409).json({
+          success: false,
+          error: `该角色正被 ${referencedFlows.length} 个审批流模板引用，无法删除`,
+          referencedFlows: referencedFlows.map((flow) => ({ id: flow.id, name: flow.name })),
+        });
+      }
+
+      const { error: deleteError } = await supabaseAdmin
+        .from('approval_roles')
+        .delete()
+        .eq('id', roleId);
+      if (deleteError) {
+        if (isMissingRolesError(deleteError)) return sendRolesNotInitialized(res);
+        throw deleteError;
+      }
+      return res.json({ success: true, data: { id: roleId }, message: '角色已删除' });
+    } catch (err) {
+      console.error('❌ [OA-Approval] 删除角色失败:', err.message);
+      return res.status(500).json({ success: false, error: '删除角色失败' });
+    }
+  });
+
+  router.post('/oa/approval-roles/:id/members', authMiddleware, requireAdminClient, requireSuperAdmin, async (req, res) => {
+    try {
+      const roleId = parsePositiveId(req.params.id);
+      if (!roleId) return res.status(400).json({ success: false, error: '无效的角色 ID' });
+      const userId = String(req.body?.userId ?? req.body?.user_id ?? '').trim();
+      if (!userId) return res.status(400).json({ success: false, error: '缺少 userId' });
+
+      const { data: role, error: roleError } = await supabaseAdmin
+        .from('approval_roles')
+        .select('id')
+        .eq('id', roleId)
+        .maybeSingle();
+      if (roleError) {
+        if (isMissingRolesError(roleError)) return sendRolesNotInitialized(res);
+        throw roleError;
+      }
+      if (!role) return res.status(404).json({ success: false, error: '角色不存在' });
+
+      const numericId = Number(userId);
+      if (!Number.isInteger(numericId) || numericId <= 0) {
+        return res.status(400).json({ success: false, error: '无效的用户 ID' });
+      }
+      const { data: sysUser, error: userError } = await supabaseAdmin
+        .from('sys_users')
+        .select('id, status')
+        .eq('id', numericId)
+        .maybeSingle();
+      if (userError) throw userError;
+      if (!sysUser || sysUser.status !== 'active') {
+        return res.status(400).json({ success: false, error: '用户不存在或已停用' });
+      }
+
+      const { data, error } = await supabaseAdmin
+        .from('approval_role_members')
+        .insert({ role_id: roleId, user_id: String(numericId) })
+        .select('*')
+        .single();
+      if (error) {
+        if (error.code === '23505') return res.status(409).json({ success: false, error: '该成员已在角色中' });
+        if (isMissingRolesError(error)) return sendRolesNotInitialized(res);
+        throw error;
+      }
+      return res.json({ success: true, data });
+    } catch (err) {
+      console.error('❌ [OA-Approval] 添加角色成员失败:', err.message);
+      return res.status(500).json({ success: false, error: '添加角色成员失败' });
+    }
+  });
+
+  router.delete('/oa/approval-roles/:id/members/:userId', authMiddleware, requireAdminClient, requireSuperAdmin, async (req, res) => {
+    try {
+      const roleId = parsePositiveId(req.params.id);
+      if (!roleId) return res.status(400).json({ success: false, error: '无效的角色 ID' });
+      const userId = String(req.params.userId || '').trim();
+      if (!userId) return res.status(400).json({ success: false, error: '缺少 userId' });
+
+      const { error } = await supabaseAdmin
+        .from('approval_role_members')
+        .delete()
+        .eq('role_id', roleId)
+        .eq('user_id', userId);
+      if (error) {
+        if (isMissingRolesError(error)) return sendRolesNotInitialized(res);
+        throw error;
+      }
+      return res.json({ success: true, data: { role_id: roleId, user_id: userId }, message: '成员已移除' });
+    } catch (err) {
+      console.error('❌ [OA-Approval] 移除角色成员失败:', err.message);
+      return res.status(500).json({ success: false, error: '移除角色成员失败' });
+    }
+  });
 
   /* ------------------------------------------------------------------ */
   /* 1. 审批流模板（发起审批时选择）                                     */
@@ -1439,6 +2096,18 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
       const businessId = body.business_id !== undefined && body.business_id !== null
         ? String(body.business_id).trim()
         : null;
+
+      // v20.20.0：调用 RPC 前先解析 role / self_select 审批人
+      const approverResolution = await resolveFlowStepsForSubmission(
+        supabaseAdmin,
+        flow.steps,
+        body.approverSelections,
+      );
+      if (approverResolution.notInitialized) return sendRolesNotInitialized(res);
+      if (approverResolution.error) {
+        return res.status(400).json({ success: false, error: approverResolution.error });
+      }
+      payload.resolved_steps = approverResolution.steps;
 
       const { data, error } = await supabaseAdmin.rpc('create_approval_request', {
         p_flow_id: flow.id,

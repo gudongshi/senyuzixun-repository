@@ -19,6 +19,7 @@ import KnowledgeBase from './KnowledgeBase';
 import MyFiles from './MyFiles';
 import OAApproval from './OAApproval';
 import OAFlowDesigner from './OAFlowDesigner';
+import OARoleManager from './OARoleManager';
 import ReportApproval from './ReportApproval';
 import MyReports from './MyReports';
 import ApprovalBadge from '../components/weekly-report/ApprovalBadge';
@@ -4708,6 +4709,13 @@ export default function ProjectManager() {
         {activePage === 'oaFlowDesigner' && (
           <div className="flex-1 flex flex-col min-h-screen">
             <OAFlowDesigner />
+          </div>
+        )}
+
+        {/* ── 审批角色管理 v20.20.0 ── */}
+        {activePage === 'oaRoleManager' && (
+          <div className="flex-1 flex flex-col min-h-screen">
+            <OARoleManager />
           </div>
         )}
 
