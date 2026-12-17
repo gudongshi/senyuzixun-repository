@@ -1135,7 +1135,8 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
     }
   });
 
-  router.get('/oa/approval-roles/:id/members', authMiddleware, requireAdminClient, async (req, res) => {
+  // v20.20.1：仅要求登录（普通员工发起审批时需要拉取角色成员）
+  router.get('/oa/approval-roles/:id/members', authMiddleware, async (req, res) => {
     try {
       const roleId = parsePositiveId(req.params.id);
       if (!roleId) return res.status(400).json({ success: false, error: '无效的角色 ID' });
@@ -1816,15 +1817,18 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
   /* ------------------------------------------------------------------ */
   /* 1.3 表单字段辅助接口（v20.18.0：user / department 类型选择器）      */
   /* ------------------------------------------------------------------ */
-  router.get('/oa/users', authMiddleware, requireAdminClient, async (req, res) => {
+  // v20.20.1：仅要求登录（普通员工发起 self_select / user 字段审批时需要拉取用户列表）
+  router.get('/oa/users', authMiddleware, async (req, res) => {
     try {
       const keyword = String(req.query.keyword || '').trim();
+      const limitRaw = parseInt(req.query.limit, 10);
+      const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, 500) : 20;
       let query = supabaseAdmin
         .from('sys_users')
         .select('id, name, department, position')
         .eq('status', 'active')
         .order('id', { ascending: true })
-        .limit(20);
+        .limit(limit);
 
       if (keyword) {
         const safeKeyword = keyword.replace(/[,()%_]/g, ' ').trim();

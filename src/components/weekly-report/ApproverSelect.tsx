@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { pinyin } from 'pinyin-pro';
 import { toast } from 'sonner';
 import {
   Check,
@@ -10,6 +9,7 @@ import {
   Trash2,
   UserCheck,
 } from 'lucide-react';
+import { matchesPersonKeyword } from '../../utils/pinyin';
 
 export type ApproverSource = 'admin' | 'project_leader' | 'user';
 
@@ -47,96 +47,9 @@ const SOURCE_META: Record<
   },
 };
 
-/** 把 pinyin-pro 的返回（数组/字符串）统一成数组 */
-function pinyinSyllables(name: string): string[] {
-  const input = String(name || '').trim();
-  if (!input) return [];
-
-  try {
-    const raw = pinyin(input, {
-      toneType: 'none',
-      type: 'array',
-    }) as unknown;
-
-    const list = Array.isArray(raw)
-      ? raw
-      : String(raw).split(/\s+/);
-    return list.map((item) => String(item || ''));
-  } catch {
-    return [];
-  }
-}
-
-function onlyLetters(value: string): string {
-  return String(value || '').replace(/[^a-zA-Z0-9]/g, '');
-}
-
-/** 姓名全拼：张三 → zhangsan */
-function fullPinyin(name: string): string {
-  return pinyinSyllables(name)
-    .map(onlyLetters)
-    .filter(Boolean)
-    .join('')
-    .toLowerCase();
-}
-
-/**
- * 姓名首字母：张三 → zs；赵莘（企业）→ zsqy
- * 优先使用 pinyin-pro 的 pattern: 'first'，失败时从全拼音节兜底，
- * 保证输入 zs 一定能命中张三。
- */
-function initials(name: string): string {
-  const input = String(name || '').trim();
-  if (!input) return '';
-
-  try {
-    const raw = pinyin(input, {
-      pattern: 'first',
-      toneType: 'none',
-      type: 'array',
-    }) as unknown;
-
-    const list = Array.isArray(raw) ? raw : String(raw).split(/\s+/);
-    const direct = list
-      .map((item) => onlyLetters(String(item || '')))
-      .filter(Boolean)
-      .map((item) => item.charAt(0))
-      .join('');
-
-    if (direct) return direct.toLowerCase();
-  } catch {
-    // 继续走兜底
-  }
-
-  return pinyinSyllables(name)
-    .map(onlyLetters)
-    .filter(Boolean)
-    .map((item) => item.charAt(0))
-    .join('')
-    .toLowerCase();
-}
-
-/** 姓名 / 部门 / 职位 / 全拼 / 首字母统一搜索 */
+/** 姓名 / 部门 / 职位 / 全拼 / 首字母统一搜索（复用 utils/pinyin） */
 function matchesKeyword(option: ApproverOption, keyword: string): boolean {
-  const tokens = keyword
-    .trim()
-    .toLowerCase()
-    .split(/\s+/)
-    .filter(Boolean);
-  if (tokens.length === 0) return true;
-
-  const haystack = [
-    option.name,
-    option.department,
-    option.position,
-    option.userId,
-    fullPinyin(option.name),
-    initials(option.name),
-  ]
-    .join(' ')
-    .toLowerCase();
-
-  return tokens.every((token) => haystack.includes(token));
+  return matchesPersonKeyword(option, keyword);
 }
 
 /** 统一的审批人数据源：GET /api/weekly-reports/approvers */

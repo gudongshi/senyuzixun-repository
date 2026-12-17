@@ -231,6 +231,12 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByTestId('oa-form-daterange-start-span')).toBeVisible();
     await expect(page.getByTestId('oa-form-daterange-end-span')).toBeVisible();
     await expect(page.getByTestId('oa-form-user-owner')).toBeVisible();
+    // v20.20.1：user 字段支持拼音 / 首字母本地过滤
+    await page.getByTestId('oa-form-user-search-owner').fill('lyn');
+    await expect(page.getByTestId('oa-form-user-owner')).toContainText('李轶男');
+    await page.getByTestId('oa-form-user-search-owner').fill('liyinan');
+    await expect(page.getByTestId('oa-form-user-owner')).toContainText('李轶男');
+    await page.getByTestId('oa-form-user-search-owner').fill('');
     await expect(page.getByTestId('oa-form-department-dept')).toBeVisible();
     await expect(page.getByTestId('oa-form-input-memo')).toBeVisible();
 
@@ -662,8 +668,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     ];
     const roleMembers = new Map<number, string[]>();
     const userCatalog = [
-      { id: 4, name: '张新', department: '财务部', position: '经理' },
-      { id: 18, name: '赵莘', department: '行政部', position: '总监' },
+      { id: 4, name: '张三', department: '财务部', position: '经理' },
+      { id: 18, name: '李四', department: '行政部', position: '总监' },
     ];
     let nextRoleId = 7;
 
@@ -775,12 +781,30 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     // 管理成员：添加 2 个成员
     await page.getByTestId('oa-role-members-7').click();
     await expect(page.getByTestId('oa-role-members-drawer')).toBeVisible();
+    await expect(page.getByTestId('oa-role-add-member-4')).toBeVisible();
+
+    // v20.20.1：成员搜索支持姓名 / 全拼 / 首字母
+    await page.getByTestId('oa-role-member-search').fill('zs');
+    await expect(page.getByTestId('oa-role-add-member-4')).toBeVisible();
+    await expect(page.getByTestId('oa-role-add-member-18')).toHaveCount(0);
+    await page.getByTestId('oa-role-member-search').fill('zhangsan');
+    await expect(page.getByTestId('oa-role-add-member-4')).toBeVisible();
+    await expect(page.getByTestId('oa-role-add-member-18')).toHaveCount(0);
+    await page.getByTestId('oa-role-member-search').fill('ls');
+    await expect(page.getByTestId('oa-role-add-member-18')).toBeVisible();
+    await expect(page.getByTestId('oa-role-add-member-4')).toHaveCount(0);
+    await page.getByTestId('oa-role-member-search').fill('lisi');
+    await expect(page.getByTestId('oa-role-add-member-18')).toBeVisible();
+    await expect(page.getByTestId('oa-role-add-member-4')).toHaveCount(0);
+    await page.getByTestId('oa-role-member-search').fill('');
+    await expect(page.getByTestId('oa-role-add-member-4')).toBeVisible();
+
     await page.getByTestId('oa-role-add-member-4').click();
     await expect(page.getByTestId('oa-role-member-row-4')).toBeVisible();
     await page.getByTestId('oa-role-add-member-18').click();
     await expect(page.getByTestId('oa-role-member-row-18')).toBeVisible();
-    await expect(page.getByTestId('oa-role-member-row-4')).toContainText('张新');
-    await expect(page.getByTestId('oa-role-member-row-18')).toContainText('赵莘');
+    await expect(page.getByTestId('oa-role-member-row-4')).toContainText('张三');
+    await expect(page.getByTestId('oa-role-member-row-18')).toContainText('李四');
     await page.getByRole('button', { name: '关闭成员抽屉' }).click();
     await expect(page.getByTestId('oa-role-members-drawer')).toHaveCount(0);
 
@@ -980,6 +1004,16 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByTestId('oa-approver-need-1')).toContainText('第 2 步 · 分管副总审批');
     await expect(page.getByTestId('oa-approver-select-0')).toContainText('张新');
     await expect(page.getByTestId('oa-approver-select-1')).toContainText('赵莘（企业）');
+
+    // v20.20.1：self_select / role manual 选择器支持拼音本地过滤
+    await page.getByTestId('oa-approver-search-0').fill('zhangxin');
+    await expect(page.getByTestId('oa-approver-select-0')).toContainText('张新');
+    await expect(page.getByTestId('oa-approver-select-0')).not.toContainText('赵莘');
+    await page.getByTestId('oa-approver-search-0').fill('');
+    await page.getByTestId('oa-approver-search-1').fill('qy');
+    await expect(page.getByTestId('oa-approver-select-1')).toContainText('赵莘（企业）');
+    await expect(page.getByTestId('oa-approver-select-1').locator('option')).toHaveCount(2);
+    await page.getByTestId('oa-approver-search-1').fill('');
 
     await page.getByTestId('oa-form-input-reason').fill('动态审批测试');
     await page.getByTestId('oa-create-submit').click();
@@ -2606,8 +2640,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByTestId('nav-group-system')).toContainText('审批流设计');
     await page.getByTestId('nav-group-toggle-system').click();
 
-    // v20.20.0 版本号
-    await expect(page.getByText('System v20.20.0')).toBeVisible();
+    // v20.20.1 版本号
+    await expect(page.getByText('System v20.20.1')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();

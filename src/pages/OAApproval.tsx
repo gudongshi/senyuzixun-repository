@@ -5,6 +5,7 @@ import {
   Clock, UserCheck, ClipboardList, Upload, File, Download, X,
   Trash2, RotateCcw, Undo2, Bell, ChevronLeft, ChevronRight, Search,
 } from 'lucide-react';
+import { matchesPersonKeyword } from '../utils/pinyin';
 
 // ============================================================
 // 类型
@@ -413,13 +414,16 @@ export default function OAApproval() {
   // v20.20.0：动态审批人选择
   const [approverSelections, setApproverSelections] = useState<Record<string, string>>({});
   const [roleMemberOptions, setRoleMemberOptions] = useState<Record<string, OaUserOption[]>>({});
+  // v20.20.1：本地拼音搜索关键词（user 字段 / self_select 审批人）
+  const [userFieldKeywords, setUserFieldKeywords] = useState<Record<string, string>>({});
+  const [approverSearchKeywords, setApproverSearchKeywords] = useState<Record<string, string>>({});
 
   useEffect(() => {
     if (createView !== 'form') return;
     const needsUserOptions = selectedSchema.some(field => field.type === 'user')
       || dynamicApproverNeeds.some(need => need.kind === 'self_select');
     if (needsUserOptions) {
-      fetch('/api/oa/users')
+      fetch('/api/oa/users?limit=200')
         .then(resp => resp.json())
         .then(json => { if (json?.success && Array.isArray(json.data)) setOaUsers(json.data); })
         .catch(() => { /* ignore */ });
@@ -495,6 +499,8 @@ export default function OAApproval() {
       setFlowSearch('');
       setApproverSelections({});
       setRoleMemberOptions({});
+      setUserFieldKeywords({});
+      setApproverSearchKeywords({});
       setSelectedFlowId(String(flow.id));
       if (schema.length === 0) {
         setCreateType(BUSINESS_TO_TYPE_LABEL[flow.business_type] || flow.business_type);
@@ -699,6 +705,8 @@ export default function OAApproval() {
     setFieldAttachments({});
     setApproverSelections({});
     setRoleMemberOptions({});
+    setUserFieldKeywords({});
+    setApproverSearchKeywords({});
   };
 
   /** 进入「流程选择」卡片视图 */
@@ -722,6 +730,8 @@ export default function OAApproval() {
     setAttachments([]);
     setApproverSelections({});
     setRoleMemberOptions({});
+    setUserFieldKeywords({});
+    setApproverSearchKeywords({});
     const flow = flowDefs.find((item) => String(item.id) === flowIdValue);
     if (!flow) {
       setFormData({});
@@ -1114,7 +1124,7 @@ export default function OAApproval() {
             <p className="text-xs text-slate-500 mt-0.5">通用审批流引擎 · 多级审批 · 附件存阿里云 OSS</p>
           </div>
           <div className="ml-auto">
-            <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-600 font-mono font-medium border border-emerald-100">v20.20.0</span>
+            <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-600 font-mono font-medium border border-emerald-100">v20.20.1</span>
           </div>
         </div>
       </div>
@@ -1605,6 +1615,12 @@ export default function OAApproval() {
                       ? (roleMemberOptions[String(need.roleId)] || [])
                       : oaUsers;
                     const selectId = `oa-approver-select-${need.stepIndex}`;
+                    const stepKey = String(need.stepIndex);
+                    const keyword = approverSearchKeywords[stepKey] || '';
+                    const selectedUserId = String(approverSelections[stepKey] || '');
+                    const filteredOptions = options.filter(
+                      (user) => matchesPersonKeyword(user, keyword) || String(user.id) === selectedUserId,
+                    );
                     return (
                       <div key={need.stepIndex} data-testid={`oa-approver-need-${need.stepIndex}`}>
                         <label htmlFor={selectId} className="block text-xs font-medium text-slate-600 mb-1.5">
@@ -1613,18 +1629,32 @@ export default function OAApproval() {
                             <span className="text-slate-400">（角色：{need.roleName}）</span>
                           ) : null}
                         </label>
+                        <div className="relative max-w-md mb-1.5">
+                          <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                          <input
+                            type="text"
+                            data-testid={`oa-approver-search-${need.stepIndex}`}
+                            className={`${inputClass} w-full pl-8 py-1.5 text-xs`}
+                            placeholder="搜索姓名 / 拼音全拼 / 首字母（如 zs）"
+                            value={keyword}
+                            onChange={(e) => setApproverSearchKeywords((prev) => ({
+                              ...prev,
+                              [stepKey]: e.target.value,
+                            }))}
+                          />
+                        </div>
                         <select
                           id={selectId}
                           data-testid={selectId}
                           className={`${inputClass} w-full max-w-md`}
-                          value={approverSelections[String(need.stepIndex)] || ''}
+                          value={approverSelections[stepKey] || ''}
                           onChange={(e) => setApproverSelections((prev) => ({
                             ...prev,
-                            [String(need.stepIndex)]: e.target.value,
+                            [stepKey]: e.target.value,
                           }))}
                         >
                           <option value="">{need.kind === 'role' ? '请选择角色成员' : '请选择审批人'}</option>
-                          {options.map((user) => (
+                          {filteredOptions.map((user) => (
                             <option key={String(user.id)} value={String(user.id)}>
                               {user.name}{user.department ? `（${user.department}）` : ''}
                             </option>
@@ -1798,21 +1828,41 @@ export default function OAApproval() {
                       </div>
                     )}
 
-                    {field.type === 'user' && (
-                      <select
-                        data-testid={`oa-form-user-${field.key}`}
-                        className={`${inputClass} w-full`}
-                        value={formData[field.key] || ''}
-                        onChange={e => setFormData(prev => ({ ...prev, [field.key]: e.target.value }))}
-                      >
-                        <option value="">请选择人员</option>
-                        {oaUsers.map(user => (
-                          <option key={user.id} value={String(user.id)}>
-                            {user.name}{user.department ? `（${user.department}）` : ''}
-                          </option>
-                        ))}
-                      </select>
-                    )}
+                    {field.type === 'user' && (() => {
+                      const keyword = userFieldKeywords[field.key] || '';
+                      const selectedUserId = String(formData[field.key] ?? '');
+                      const filteredUsers = oaUsers.filter(
+                        (user) => matchesPersonKeyword(user, keyword) || String(user.id) === selectedUserId,
+                      );
+                      return (
+                        <div className="space-y-1.5">
+                          <div className="relative">
+                            <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                            <input
+                              type="text"
+                              data-testid={`oa-form-user-search-${field.key}`}
+                              className={`${inputClass} w-full pl-8 py-1.5 text-xs`}
+                              placeholder="搜索姓名 / 拼音全拼 / 首字母（如 zs）"
+                              value={keyword}
+                              onChange={e => setUserFieldKeywords(prev => ({ ...prev, [field.key]: e.target.value }))}
+                            />
+                          </div>
+                          <select
+                            data-testid={`oa-form-user-${field.key}`}
+                            className={`${inputClass} w-full`}
+                            value={formData[field.key] || ''}
+                            onChange={e => setFormData(prev => ({ ...prev, [field.key]: e.target.value }))}
+                          >
+                            <option value="">请选择人员</option>
+                            {filteredUsers.map(user => (
+                              <option key={user.id} value={String(user.id)}>
+                                {user.name}{user.department ? `（${user.department}）` : ''}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      );
+                    })()}
 
                     {field.type === 'department' && (
                       <select

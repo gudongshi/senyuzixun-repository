@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { useAuthUser } from '../components/AuthGate';
 import { useAppNavigation } from '../contexts/AppNavigationContext';
+import { matchesPersonKeyword } from '../utils/pinyin';
 
 // ============================================================
 // 类型
@@ -61,7 +62,9 @@ export default function OARoleManager() {
   const [drawerMembers, setDrawerMembers] = useState<RoleMember[]>([]);
   const [drawerLoading, setDrawerLoading] = useState(false);
   const [userKeyword, setUserKeyword] = useState('');
-  const [userResults, setUserResults] = useState<UserOption[]>([]);
+  const [allUsers, setAllUsers] = useState<UserOption[]>([]);
+  const [fallbackUsers, setFallbackUsers] = useState<UserOption[] | null>(null);
+  const [loadingAllUsers, setLoadingAllUsers] = useState(false);
   const [searchingUsers, setSearchingUsers] = useState(false);
   const [addingUserId, setAddingUserId] = useState<string | null>(null);
 
@@ -207,20 +210,50 @@ export default function OARoleManager() {
     }
   };
 
-  const searchUsers = async (keyword: string) => {
+  // v20.20.1：成员抽屉打开时一次性拉取全量 active 用户，本地拼音过滤
+  const loadAllUsers = async () => {
+    setLoadingAllUsers(true);
+    try {
+      const resp = await fetch('/api/oa/users?limit=200');
+      const json = await resp.json();
+      if (resp.ok && json.success) {
+        setAllUsers(json.data || []);
+      } else {
+        setAllUsers([]);
+      }
+    } catch {
+      setAllUsers([]);
+    } finally {
+      setLoadingAllUsers(false);
+    }
+  };
+
+  // 本地无结果时的服务端兜底搜索
+  const fallbackSearchUsers = async (keyword: string) => {
     setSearchingUsers(true);
     try {
       const resp = await fetch(`/api/oa/users?keyword=${encodeURIComponent(keyword)}`);
       const json = await resp.json();
       if (resp.ok && json.success) {
-        setUserResults(json.data || []);
+        setFallbackUsers(json.data || []);
       } else {
-        setUserResults([]);
+        setFallbackUsers([]);
       }
     } catch {
-      setUserResults([]);
+      setFallbackUsers([]);
     } finally {
       setSearchingUsers(false);
+    }
+  };
+
+  const handleUserKeywordChange = (value: string) => {
+    setUserKeyword(value);
+    setFallbackUsers(null);
+    const kw = value.trim();
+    if (!kw) return;
+    const localMatches = allUsers.filter((candidate) => matchesPersonKeyword(candidate, kw));
+    if (localMatches.length === 0) {
+      void fallbackSearchUsers(kw);
     }
   };
 
@@ -228,8 +261,9 @@ export default function OARoleManager() {
     setDrawerRole(role);
     setDrawerMembers([]);
     setUserKeyword('');
-    setUserResults([]);
-    await Promise.all([loadDrawerMembers(role.id), searchUsers('')]);
+    setAllUsers([]);
+    setFallbackUsers(null);
+    await Promise.all([loadDrawerMembers(role.id), loadAllUsers()]);
   };
 
   const addMember = async (candidate: UserOption) => {
@@ -275,6 +309,16 @@ export default function OARoleManager() {
   };
 
   const memberIdSet = new Set(drawerMembers.map((member) => String(member.user_id)));
+
+  const trimmedUserKeyword = userKeyword.trim();
+  const localFilteredUsers = trimmedUserKeyword
+    ? allUsers.filter((candidate) => matchesPersonKeyword(candidate, trimmedUserKeyword))
+    : allUsers;
+  // 本地无命中时展示服务端兜底结果
+  const displayedUsers = trimmedUserKeyword && localFilteredUsers.length === 0
+    ? (fallbackUsers || [])
+    : localFilteredUsers;
+  const userListLoading = loadingAllUsers || searchingUsers;
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800">
@@ -537,23 +581,20 @@ export default function OARoleManager() {
                       type="text"
                       data-testid="oa-role-member-search"
                       className={`${inputClass} pl-8`}
-                      placeholder="按姓名搜索 active 用户…"
+                      placeholder="搜索姓名 / 拼音全拼 / 首字母（如 zs）"
                       value={userKeyword}
-                      onChange={(e) => {
-                        setUserKeyword(e.target.value);
-                        void searchUsers(e.target.value);
-                      }}
+                      onChange={(e) => handleUserKeywordChange(e.target.value)}
                     />
                   </div>
                   <div className="mt-2 max-h-56 overflow-y-auto rounded-xl border border-slate-200 divide-y divide-slate-100">
-                    {searchingUsers ? (
+                    {userListLoading ? (
                       <div className="py-4 text-center text-xs text-slate-400">
                         <Loader2 size={14} className="inline animate-spin mr-1" />搜索中…
                       </div>
-                    ) : userResults.length === 0 ? (
+                    ) : displayedUsers.length === 0 ? (
                       <div className="py-4 text-center text-xs text-slate-400">未找到匹配用户</div>
                     ) : (
-                      userResults.map((candidate) => {
+                      displayedUsers.map((candidate) => {
                         const already = memberIdSet.has(String(candidate.id));
                         const adding = addingUserId === String(candidate.id);
                         return (
