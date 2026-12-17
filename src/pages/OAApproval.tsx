@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, type ReactNode } from 'react';
+import { useState, useEffect, useCallback, type ReactNode, type Dispatch, type SetStateAction, type ChangeEvent } from 'react';
 import { toast } from 'sonner';
 import {
   FileText, Send, CheckCircle, Ban, Loader2, Plus,
@@ -6,6 +6,7 @@ import {
   Trash2, RotateCcw, Undo2, Bell, ChevronLeft, ChevronRight, Search,
 } from 'lucide-react';
 import { matchesPersonKeyword } from '../utils/pinyin';
+import { useAuthUser } from '../components/AuthGate';
 
 // ============================================================
 // 类型
@@ -43,6 +44,7 @@ type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'returned' | 'cancel
 interface OAApproval {
   id: number;
   source?: 'engine' | 'legacy';
+  flow_id?: number | null;
   title: string;
   type: string;
   business_type?: string;
@@ -313,6 +315,582 @@ function stepStatusClass(status: string): string {
   }
 }
 
+function isRecord(value: unknown): value is Record<string, any> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function cloneFormValue<T>(value: T): T {
+  if (value === undefined || value === null) return value;
+  if (typeof value !== 'object') return value;
+  try {
+    return JSON.parse(JSON.stringify(value)) as T;
+  } catch {
+    return value;
+  }
+}
+
+function validateDynamicFormFields(
+  schema: FlowFormField[],
+  formData: Record<string, any>,
+  fieldAttachments: Record<string, OAAttachment[]>,
+): string[] {
+  const missing: string[] = [];
+  for (const field of schema) {
+    if (field.type === 'description') continue;
+    if (field.type === 'table') {
+      const rows = Array.isArray(formData[field.key]) ? formData[field.key] : [];
+      const cols = Array.isArray(field.columns) ? field.columns : [];
+      if (field.required && rows.length === 0) {
+        missing.push(`${field.title || field.key}（至少填写 1 行）`);
+        continue;
+      }
+      rows.forEach((row: any, rowIndex: number) => {
+        cols.forEach((col) => {
+          const raw = row?.[col.key];
+          const empty = raw === undefined || raw === null || String(raw).trim() === '';
+          if (empty) {
+            if (col.required) missing.push(`第 ${rowIndex + 1} 行 · ${col.title || col.key}`);
+          } else if (col.type === 'select' && Array.isArray(col.options) && !col.options.includes(String(raw))) {
+            missing.push(`第 ${rowIndex + 1} 行 · ${col.title || col.key}（选项无效）`);
+          }
+        });
+      });
+      continue;
+    }
+    if (!field.required) continue;
+    if (field.type === 'attachment') {
+      if ((fieldAttachments[field.key] || []).length === 0) {
+        missing.push(field.title || field.key);
+      }
+    } else if (field.type === 'checkbox') {
+      const value = formData[field.key];
+      if (!Array.isArray(value) || value.length === 0) {
+        missing.push(field.title || field.key);
+      }
+    } else if (field.type === 'dateRange') {
+      const value = formData[field.key];
+      if (!value || !String(value.start || '').trim() || !String(value.end || '').trim()) {
+        missing.push(field.title || field.key);
+      }
+    } else {
+      const value = formData[field.key];
+      if (value === undefined || value === null || String(value).trim() === '') {
+        missing.push(field.title || field.key);
+      }
+    }
+  }
+  return missing;
+}
+
+function buildDynamicFormSubmission(
+  schema: FlowFormField[],
+  formData: Record<string, any>,
+  fieldAttachments: Record<string, OAAttachment[]>,
+): { formData: Record<string, any>; attachmentIds: number[]; derivedTitle: string } {
+  const payloadFormData: Record<string, any> = {};
+  const allAttachmentIds = new Set<number>();
+  for (const field of schema) {
+    if (field.type === 'description') continue; // 说明文字不提交到 form_data
+    if (field.type === 'attachment') {
+      const list = fieldAttachments[field.key] || [];
+      const ids = list.map((att) => att.id);
+      payloadFormData[field.key] = ids;
+      ids.forEach((id) => allAttachmentIds.add(id));
+    } else if (formData[field.key] !== undefined) {
+      payloadFormData[field.key] = formData[field.key];
+    }
+  }
+  const firstTextField = schema.find((field) => field.type === 'text');
+  const derivedTitle = firstTextField
+    ? String(formData[firstTextField.key] || '').trim()
+    : '';
+  return {
+    formData: payloadFormData,
+    attachmentIds: [...allAttachmentIds],
+    derivedTitle,
+  };
+}
+
+type FormTestIdPrefix = 'oa' | 'oa-resubmit';
+
+interface DynamicFormFieldsProps {
+  testIdPrefix: FormTestIdPrefix;
+  schema: FlowFormField[];
+  formData: Record<string, any>;
+  setFormData: Dispatch<SetStateAction<Record<string, any>>>;
+  fieldAttachments: Record<string, OAAttachment[]>;
+  setFieldAttachments: Dispatch<SetStateAction<Record<string, OAAttachment[]>>>;
+  oaUsers: OaUserOption[];
+  departments: string[];
+  userFieldKeywords: Record<string, string>;
+  onUserFieldKeywordChange: (fieldKey: string, value: string) => void;
+  uploading: boolean;
+  uploadProgress: number;
+  uploadFileName: string;
+  onAttachmentUpload: (e: ChangeEvent<HTMLInputElement>, targetFieldKey?: string) => void;
+}
+
+/** v20.21.0：发起页与退回重提共用的动态表单渲染组件 */
+function DynamicFormFields({
+  testIdPrefix,
+  schema,
+  formData,
+  setFormData,
+  fieldAttachments,
+  setFieldAttachments,
+  oaUsers,
+  departments,
+  userFieldKeywords,
+  onUserFieldKeywordChange,
+  uploading,
+  uploadProgress,
+  uploadFileName,
+  onAttachmentUpload,
+}: DynamicFormFieldsProps) {
+  const tid = (suffix: string) => `${testIdPrefix}-${suffix}`;
+  const radioGroupPrefix = testIdPrefix === 'oa' ? 'oa-radio' : `${testIdPrefix}-radio`;
+
+  return (
+    <>
+      {/* v20.18.0：栅格布局（桌面端 6 列按 colSpan，移动端强制整行） */}
+      <style>{`@media (max-width: 767px) { .oa-dynamic-form-grid > [data-col-span] { grid-column: span 6 / span 6 !important; } }`}</style>
+      <div className="mb-5 grid grid-cols-6 gap-4 oa-dynamic-form-grid">
+        {schema.map((field) => {
+          const colSpan = normalizeColSpan(field.colSpan);
+          const isDescription = field.type === 'description';
+          return (
+            <div
+              key={field.key}
+              data-testid={tid(`form-field-${field.key}`)}
+              data-col-span={colSpan}
+              style={{ gridColumn: `span ${colSpan} / span ${colSpan}` }}
+              className="min-w-0"
+            >
+              {isDescription ? (
+                <div
+                  data-testid={tid(`form-description-${field.key}`)}
+                  className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2.5 text-xs text-slate-500 whitespace-pre-wrap"
+                >
+                  {field.placeholder || field.title}
+                </div>
+              ) : (
+                <>
+                  <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                    {field.title}
+                    {field.required && <span className="text-red-400"> *</span>}
+                  </label>
+
+                  {field.type === 'text' && (
+                    <input
+                      type="text"
+                      data-testid={tid(`form-input-${field.key}`)}
+                      className={`${inputClass} w-full`}
+                      placeholder={field.placeholder || `请输入${field.title}`}
+                      value={formData[field.key] ?? field.default ?? ''}
+                      onChange={e => setFormData(prev => ({ ...prev, [field.key]: e.target.value }))}
+                    />
+                  )}
+
+                  {field.type === 'textarea' && (
+                    <textarea
+                      data-testid={tid(`form-input-${field.key}`)}
+                      className={`${textareaClass} w-full h-20`}
+                      placeholder={field.placeholder || `请输入${field.title}`}
+                      value={formData[field.key] ?? field.default ?? ''}
+                      onChange={e => setFormData(prev => ({ ...prev, [field.key]: e.target.value }))}
+                    />
+                  )}
+
+                  {field.type === 'number' && (
+                    <input
+                      type="number"
+                      data-testid={tid(`form-input-${field.key}`)}
+                      className={`${inputClass} w-full`}
+                      placeholder={field.placeholder || `请输入${field.title}`}
+                      value={formData[field.key] ?? field.default ?? ''}
+                      onChange={e => setFormData(prev => ({ ...prev, [field.key]: e.target.value }))}
+                    />
+                  )}
+
+                  {field.type === 'date' && (
+                    <input
+                      type="date"
+                      data-testid={tid(`form-input-${field.key}`)}
+                      className={`${inputClass} w-full`}
+                      value={formData[field.key] ?? field.default ?? ''}
+                      onChange={e => setFormData(prev => ({ ...prev, [field.key]: e.target.value }))}
+                    />
+                  )}
+
+                  {field.type === 'select' && (
+                    <div className="flex gap-2 flex-wrap">
+                      {(field.options || []).map(option => (
+                        <button
+                          key={option}
+                          type="button"
+                          data-testid={tid(`form-option-${field.key}-${option}`)}
+                          onClick={() => setFormData(prev => ({ ...prev, [field.key]: option }))}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-all ${
+                            formData[field.key] === option
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
+                              : 'bg-white text-slate-500 border-slate-200 hover:border-slate-300'
+                          }`}
+                        >
+                          {option}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {field.type === 'radio' && (
+                    <div className="flex gap-4 flex-wrap py-1.5">
+                      {(field.options || []).map(option => (
+                        <label key={option} className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
+                          <input
+                            type="radio"
+                            name={`${radioGroupPrefix}-${field.key}`}
+                            data-testid={tid(`form-radio-${field.key}-${option}`)}
+                            checked={formData[field.key] === option}
+                            onChange={() => setFormData(prev => ({ ...prev, [field.key]: option }))}
+                            className="accent-emerald-600"
+                          />
+                          {option}
+                        </label>
+                      ))}
+                    </div>
+                  )}
+
+                  {field.type === 'checkbox' && (
+                    <div className="flex gap-4 flex-wrap py-1.5">
+                      {(field.options || []).map(option => {
+                        const selected: string[] = Array.isArray(formData[field.key]) ? formData[field.key] : [];
+                        return (
+                          <label key={option} className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              data-testid={tid(`form-checkbox-${field.key}-${option}`)}
+                              checked={selected.includes(option)}
+                              onChange={e => {
+                                const next = e.target.checked
+                                  ? [...selected, option]
+                                  : selected.filter(item => item !== option);
+                                setFormData(prev => ({ ...prev, [field.key]: next }));
+                              }}
+                              className="accent-emerald-600"
+                            />
+                            {option}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {field.type === 'dateRange' && (
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="date"
+                        data-testid={tid(`form-daterange-start-${field.key}`)}
+                        className={`${inputClass} flex-1 min-w-0`}
+                        value={formData[field.key]?.start || ''}
+                        onChange={e => setFormData(prev => ({
+                          ...prev,
+                          [field.key]: { start: e.target.value, end: prev[field.key]?.end || '' },
+                        }))}
+                      />
+                      <span className="text-xs text-slate-400 shrink-0">~</span>
+                      <input
+                        type="date"
+                        data-testid={tid(`form-daterange-end-${field.key}`)}
+                        className={`${inputClass} flex-1 min-w-0`}
+                        value={formData[field.key]?.end || ''}
+                        onChange={e => setFormData(prev => ({
+                          ...prev,
+                          [field.key]: { start: prev[field.key]?.start || '', end: e.target.value },
+                        }))}
+                      />
+                    </div>
+                  )}
+
+                  {field.type === 'user' && (() => {
+                    const keyword = userFieldKeywords[field.key] || '';
+                    const selectedUserId = String(formData[field.key] ?? '');
+                    const filteredUsers = oaUsers.filter(
+                      (user) => matchesPersonKeyword(user, keyword) || String(user.id) === selectedUserId,
+                    );
+                    return (
+                      <div className="space-y-1.5">
+                        <div className="relative">
+                          <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                          <input
+                            type="text"
+                            data-testid={tid(`form-user-search-${field.key}`)}
+                            className={`${inputClass} w-full pl-8 py-1.5 text-xs`}
+                            placeholder="搜索姓名 / 拼音全拼 / 首字母（如 zs）"
+                            value={keyword}
+                            onChange={e => onUserFieldKeywordChange(field.key, e.target.value)}
+                          />
+                        </div>
+                        <select
+                          data-testid={tid(`form-user-${field.key}`)}
+                          className={`${inputClass} w-full`}
+                          value={formData[field.key] || ''}
+                          onChange={e => setFormData(prev => ({ ...prev, [field.key]: e.target.value }))}
+                        >
+                          <option value="">请选择人员</option>
+                          {filteredUsers.map(user => (
+                            <option key={user.id} value={String(user.id)}>
+                              {user.name}{user.department ? `（${user.department}）` : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    );
+                  })()}
+
+                  {field.type === 'department' && (
+                    <select
+                      data-testid={tid(`form-department-${field.key}`)}
+                      className={`${inputClass} w-full`}
+                      value={formData[field.key] || ''}
+                      onChange={e => setFormData(prev => ({ ...prev, [field.key]: e.target.value }))}
+                    >
+                      <option value="">请选择部门</option>
+                      {departments.map(dept => (
+                        <option key={dept} value={dept}>{dept}</option>
+                      ))}
+                    </select>
+                  )}
+
+                  {field.type === 'table' && (() => {
+                    const columns = Array.isArray(field.columns) ? field.columns : [];
+                    const rows: Record<string, any>[] = Array.isArray(formData[field.key]) ? formData[field.key] : [];
+                    const updateRows = (nextRows: Record<string, any>[]) => {
+                      setFormData(prev => ({ ...prev, [field.key]: nextRows }));
+                    };
+                    const updateCell = (rowIndex: number, colKey: string, value: string) => {
+                      updateRows(rows.map((row, i) => (i === rowIndex ? { ...row, [colKey]: value } : row)));
+                    };
+                    return (
+                      <div
+                        data-testid={tid(`form-table-${field.key}`)}
+                        className="overflow-x-auto rounded-lg border border-slate-200"
+                      >
+                        <table className="min-w-full text-xs">
+                          <thead className="bg-slate-50 text-slate-500">
+                            <tr>
+                              {columns.map(col => (
+                                <th key={col.key} className="px-3 py-2 text-left font-medium whitespace-nowrap">
+                                  {col.title || col.key}
+                                  {col.required && <span className="text-red-400"> *</span>}
+                                </th>
+                              ))}
+                              <th className="px-2 py-2 w-10" />
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {rows.length === 0 ? (
+                              <tr>
+                                <td colSpan={columns.length + 1} className="px-3 py-4 text-center text-slate-400">
+                                  暂无明细，请点击下方「添加一行」
+                                </td>
+                              </tr>
+                            ) : rows.map((row, rowIndex) => (
+                              <tr key={rowIndex} data-testid={tid(`form-table-row-${field.key}-${rowIndex}`)}>
+                                {columns.map(col => (
+                                  <td key={col.key} className="px-2 py-2 align-top">
+                                    {col.type === 'select' ? (
+                                      <select
+                                        data-testid={tid(`form-table-cell-${field.key}-${rowIndex}-${col.key}`)}
+                                        className={`${inputClass} w-full min-w-[100px]`}
+                                        value={row[col.key] ?? ''}
+                                        onChange={e => updateCell(rowIndex, col.key, e.target.value)}
+                                      >
+                                        <option value="">请选择</option>
+                                        {(col.options || []).map(option => (
+                                          <option key={option} value={option}>{option}</option>
+                                        ))}
+                                      </select>
+                                    ) : (
+                                      <input
+                                        type={col.type === 'number' ? 'number' : col.type === 'date' ? 'date' : 'text'}
+                                        data-testid={tid(`form-table-cell-${field.key}-${rowIndex}-${col.key}`)}
+                                        className={`${inputClass} w-full min-w-[90px]`}
+                                        placeholder={col.title || col.key}
+                                        value={row[col.key] ?? ''}
+                                        onChange={e => updateCell(rowIndex, col.key, e.target.value)}
+                                      />
+                                    )}
+                                  </td>
+                                ))}
+                                <td className="px-2 py-2 align-top">
+                                  <button
+                                    type="button"
+                                    data-testid={tid(`form-table-remove-${field.key}-${rowIndex}`)}
+                                    onClick={() => updateRows(rows.filter((_, i) => i !== rowIndex))}
+                                    title="删除行"
+                                    className="p-1.5 rounded-lg text-red-400 hover:bg-red-50"
+                                  >
+                                    <Trash2 size={14} />
+                                  </button>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                        <div className="border-t border-slate-100 p-2">
+                          <button
+                            type="button"
+                            data-testid={tid(`form-table-add-${field.key}`)}
+                            onClick={() => updateRows([...rows, {}])}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100"
+                          >
+                            <Plus size={13} /> 添加一行
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {field.type === 'attachment' && (
+                    <div>
+                      {(fieldAttachments[field.key] || []).length > 0 && (
+                        <div className="mb-2 space-y-1">
+                          {(fieldAttachments[field.key] || []).map(att => (
+                            <div key={att.id} className="flex items-center justify-between text-xs bg-slate-50 rounded-lg px-3 py-1.5 border border-slate-100">
+                              <span className="text-slate-600 truncate max-w-[300px]">{att.file_name}</span>
+                              <button
+                                type="button"
+                                onClick={() => setFieldAttachments(prev => ({
+                                  ...prev,
+                                  [field.key]: (prev[field.key] || []).filter(a => a.id !== att.id),
+                                }))}
+                                className="text-red-400 hover:text-red-600 ml-2 shrink-0"
+                              >
+                                <X size={14} />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {uploading && uploadFileName ? (
+                        <div className="w-full">
+                          <div className="flex items-center justify-between text-xs text-slate-500 mb-1.5">
+                            <span className="truncate max-w-[70%]">{uploadFileName}</span>
+                            <span className="font-mono text-emerald-600 font-medium">{uploadProgress}%</span>
+                          </div>
+                          <div className="w-full bg-slate-200 rounded-full h-2 overflow-hidden">
+                            <div
+                              className="bg-emerald-500 h-2 rounded-full transition-all duration-300 ease-out"
+                              style={{ width: `${uploadProgress}%` }}
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border-2 border-dashed
+                          text-xs font-medium cursor-pointer transition-all
+                          border-slate-300 text-slate-500 hover:border-emerald-300 hover:text-emerald-600 hover:bg-emerald-50/30">
+                          <Upload size={14} /> 上传附件
+                          <input
+                            type="file"
+                            className="hidden"
+                            onChange={e => onAttachmentUpload(e, field.key)}
+                          />
+                        </label>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
+interface ApproverSelectionBlockProps {
+  testIdPrefix: FormTestIdPrefix;
+  needs: DynamicApproverNeed[];
+  selections: Record<string, string>;
+  onSelectionChange: (stepKey: string, value: string) => void;
+  searchKeywords: Record<string, string>;
+  onSearchKeywordChange: (stepKey: string, value: string) => void;
+  roleMemberOptions: Record<string, OaUserOption[]>;
+  oaUsers: OaUserOption[];
+}
+
+/** v20.20.0：动态审批人选择区（v20.21.0 供发起页与退回重提复用） */
+function ApproverSelectionBlock({
+  testIdPrefix,
+  needs,
+  selections,
+  onSelectionChange,
+  searchKeywords,
+  onSearchKeywordChange,
+  roleMemberOptions,
+  oaUsers,
+}: ApproverSelectionBlockProps) {
+  const tid = (suffix: string) => `${testIdPrefix}-${suffix}`;
+  return (
+    <div
+      data-testid={tid('approver-selection-block')}
+      className="mb-5 rounded-xl border border-indigo-100 bg-indigo-50/40 p-4"
+    >
+      <h4 className="text-xs font-semibold text-slate-700 mb-3">审批人选择</h4>
+      <div className="space-y-3">
+        {needs.map((need) => {
+          const options = need.kind === 'role'
+            ? (roleMemberOptions[String(need.roleId)] || [])
+            : oaUsers;
+          const selectId = `${testIdPrefix}-approver-select-${need.stepIndex}`;
+          const stepKey = String(need.stepIndex);
+          const keyword = searchKeywords[stepKey] || '';
+          const selectedUserId = String(selections[stepKey] || '');
+          const filteredOptions = options.filter(
+            (user) => matchesPersonKeyword(user, keyword) || String(user.id) === selectedUserId,
+          );
+          return (
+            <div key={need.stepIndex} data-testid={tid(`approver-need-${need.stepIndex}`)}>
+              <label htmlFor={selectId} className="block text-xs font-medium text-slate-600 mb-1.5">
+                第 {need.stepIndex + 1} 步 · {need.stepName}
+                {need.kind === 'role' && need.roleName ? (
+                  <span className="text-slate-400">（角色：{need.roleName}）</span>
+                ) : null}
+              </label>
+              <div className="relative max-w-md mb-1.5">
+                <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                <input
+                  type="text"
+                  data-testid={tid(`approver-search-${need.stepIndex}`)}
+                  className={`${inputClass} w-full pl-8 py-1.5 text-xs`}
+                  placeholder="搜索姓名 / 拼音全拼 / 首字母（如 zs）"
+                  value={keyword}
+                  onChange={(e) => onSearchKeywordChange(stepKey, e.target.value)}
+                />
+              </div>
+              <select
+                id={selectId}
+                data-testid={selectId}
+                className={`${inputClass} w-full max-w-md`}
+                value={selections[stepKey] || ''}
+                onChange={(e) => onSelectionChange(stepKey, e.target.value)}
+              >
+                <option value="">{need.kind === 'role' ? '请选择角色成员' : '请选择审批人'}</option>
+                {filteredOptions.map((user) => (
+                  <option key={String(user.id)} value={String(user.id)}>
+                    {user.name}{user.department ? `（${user.department}）` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function buildLegacySteps(item: OAApproval): ApprovalStep[] {
   const stepStatus = item.status === 'approved'
     ? 'approved'
@@ -338,6 +916,7 @@ function buildLegacySteps(item: OAApproval): ApprovalStep[] {
 // 组件
 // ============================================================
 export default function OAApproval() {
+  const authUser = useAuthUser();
   // 列表
   const [tab, setTab] = useState<'mine' | 'pending' | 'cc'>('mine');
   const [page, setPage] = useState(1);
@@ -366,6 +945,14 @@ export default function OAApproval() {
   const [resubmitTitle, setResubmitTitle] = useState('');
   const [resubmitContent, setResubmitContent] = useState('');
   const [resubmitting, setResubmitting] = useState(false);
+  // v20.21.0：退回重提支持动态表单 + 动态审批人选择
+  const [resubmitFlow, setResubmitFlow] = useState<FlowDefLite | null>(null);
+  const [resubmitFormData, setResubmitFormData] = useState<Record<string, any>>({});
+  const [resubmitFieldAttachments, setResubmitFieldAttachments] = useState<Record<string, OAAttachment[]>>({});
+  const [resubmitApproverSelections, setResubmitApproverSelections] = useState<Record<string, string>>({});
+  const [resubmitApproverSearchKeywords, setResubmitApproverSearchKeywords] = useState<Record<string, string>>({});
+  const [resubmitUserFieldKeywords, setResubmitUserFieldKeywords] = useState<Record<string, string>>({});
+  const [resubmitLoading, setResubmitLoading] = useState(false);
 
   // 附件上传（v16.0：前端直传 OSS，上传链路保持不变）
   const [attachments, setAttachments] = useState<OAAttachment[]>([]);
@@ -393,6 +980,12 @@ export default function OAApproval() {
   // v20.20.0：需要发起人选择的动态审批人步骤
   const dynamicApproverNeeds = getDynamicApproverNeeds(selectedFlow);
 
+  // v20.21.0：重提弹窗对应的动态表单与动态审批人
+  const resubmitSchema: FlowFormField[] = resubmitFlow && Array.isArray(resubmitFlow.form_schema)
+    ? resubmitFlow.form_schema
+    : [];
+  const resubmitApproverNeeds = getDynamicApproverNeeds(resubmitFlow);
+
   // v20.18.0：按流程名模糊搜索 + 按 category 分组（与设计器列表一致的白名单顺序）
   const searchedFlows = flowSearch.trim()
     ? flowDefs.filter((flow) =>
@@ -418,43 +1011,59 @@ export default function OAApproval() {
   const [userFieldKeywords, setUserFieldKeywords] = useState<Record<string, string>>({});
   const [approverSearchKeywords, setApproverSearchKeywords] = useState<Record<string, string>>({});
 
-  useEffect(() => {
-    if (createView !== 'form') return;
-    const needsUserOptions = selectedSchema.some(field => field.type === 'user')
-      || dynamicApproverNeeds.some(need => need.kind === 'self_select');
+  /** v20.21.0：按流程所需加载 user/department/role 选项（发起页与重提弹窗共用） */
+  const loadOptionsForFlow = useCallback(async (flow: FlowDefLite | null) => {
+    const schema = flow && Array.isArray(flow.form_schema) ? flow.form_schema : [];
+    const needs = getDynamicApproverNeeds(flow);
+    const tasks: Promise<void>[] = [];
+
+    const needsUserOptions = schema.some(field => field.type === 'user')
+      || needs.some(need => need.kind === 'self_select');
     if (needsUserOptions) {
-      fetch('/api/oa/users?limit=200')
-        .then(resp => resp.json())
-        .then(json => { if (json?.success && Array.isArray(json.data)) setOaUsers(json.data); })
-        .catch(() => { /* ignore */ });
+      tasks.push(
+        fetch('/api/oa/users?limit=200')
+          .then(resp => resp.json())
+          .then(json => { if (json?.success && Array.isArray(json.data)) setOaUsers(json.data); })
+          .catch(() => { /* ignore */ }),
+      );
     }
-    if (selectedSchema.some(field => field.type === 'department')) {
-      fetch('/api/oa/departments')
-        .then(resp => resp.json())
-        .then(json => { if (json?.success && Array.isArray(json.data)) setDepartments(json.data); })
-        .catch(() => { /* ignore */ });
+    if (schema.some(field => field.type === 'department')) {
+      tasks.push(
+        fetch('/api/oa/departments')
+          .then(resp => resp.json())
+          .then(json => { if (json?.success && Array.isArray(json.data)) setDepartments(json.data); })
+          .catch(() => { /* ignore */ }),
+      );
     }
     const roleIds = [...new Set(
-      dynamicApproverNeeds
+      needs
         .filter(need => need.kind === 'role' && need.roleId)
         .map(need => String(need.roleId)),
     )];
     for (const roleId of roleIds) {
-      fetch(`/api/oa/approval-roles/${roleId}/members?forSelect=true`)
-        .then(resp => resp.json())
-        .then(json => {
-          if (json?.success && Array.isArray(json.data)) {
-            const options: OaUserOption[] = json.data.map((user: any) => ({
-              id: Number(user.id ?? user.user_id),
-              name: user.name || String(user.user_id || user.id || ''),
-              department: user.department,
-              position: user.position,
-            }));
-            setRoleMemberOptions(prev => ({ ...prev, [roleId]: options }));
-          }
-        })
-        .catch(() => { /* ignore */ });
+      tasks.push(
+        fetch(`/api/oa/approval-roles/${roleId}/members?forSelect=true`)
+          .then(resp => resp.json())
+          .then(json => {
+            if (json?.success && Array.isArray(json.data)) {
+              const options: OaUserOption[] = json.data.map((user: any) => ({
+                id: Number(user.id ?? user.user_id),
+                name: user.name || String(user.user_id || user.id || ''),
+                department: user.department,
+                position: user.position,
+              }));
+              setRoleMemberOptions(prev => ({ ...prev, [roleId]: options }));
+            }
+          })
+          .catch(() => { /* ignore */ }),
+      );
     }
+    await Promise.all(tasks);
+  }, []);
+
+  useEffect(() => {
+    if (createView !== 'form') return;
+    void loadOptionsForFlow(selectedFlow);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [createView, selectedFlowId, flowDefs]);
 
@@ -594,8 +1203,13 @@ export default function OAApproval() {
   // ════════════════════════════════════════════════════════
   // v16.3: 前端直传 OSS — STS 凭证 + 分片上传 + 进度条（保持不变）
   // v20.17.0：支持动态表单 attachment 字段指定 targetFieldKey
+  // v20.21.0：支持发起页与退回重提弹窗分别写入各自的字段附件状态
   // ════════════════════════════════════════════════════════
-  const handleAttachmentUpload = async (e: React.ChangeEvent<HTMLInputElement>, targetFieldKey?: string) => {
+  const handleAttachmentUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    targetFieldKey?: string,
+    context: 'create' | 'resubmit' = 'create',
+  ) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -648,10 +1262,17 @@ export default function OAApproval() {
       const saveJson = await saveResp.json();
       if (saveJson.success) {
         if (targetFieldKey) {
-          setFieldAttachments(prev => ({
-            ...prev,
-            [targetFieldKey]: [...(prev[targetFieldKey] || []), saveJson.data],
-          }));
+          if (context === 'resubmit') {
+            setResubmitFieldAttachments(prev => ({
+              ...prev,
+              [targetFieldKey]: [...(prev[targetFieldKey] || []), saveJson.data],
+            }));
+          } else {
+            setFieldAttachments(prev => ({
+              ...prev,
+              [targetFieldKey]: [...(prev[targetFieldKey] || []), saveJson.data],
+            }));
+          }
         } else {
           setAttachments(prev => [...prev, saveJson.data]);
         }
@@ -758,54 +1379,9 @@ export default function OAApproval() {
     setCreateView('form');
   };
 
-  const validateDynamicForm = (): string[] => {
-    const missing: string[] = [];
-    for (const field of selectedSchema) {
-      if (field.type === 'description') continue;
-      if (field.type === 'table') {
-        const rows = Array.isArray(formData[field.key]) ? formData[field.key] : [];
-        const cols = Array.isArray(field.columns) ? field.columns : [];
-        if (field.required && rows.length === 0) {
-          missing.push(`${field.title || field.key}（至少填写 1 行）`);
-          continue;
-        }
-        rows.forEach((row: any, rowIndex: number) => {
-          cols.forEach((col) => {
-            const raw = row?.[col.key];
-            const empty = raw === undefined || raw === null || String(raw).trim() === '';
-            if (empty) {
-              if (col.required) missing.push(`第 ${rowIndex + 1} 行 · ${col.title || col.key}`);
-            } else if (col.type === 'select' && Array.isArray(col.options) && !col.options.includes(String(raw))) {
-              missing.push(`第 ${rowIndex + 1} 行 · ${col.title || col.key}（选项无效）`);
-            }
-          });
-        });
-        continue;
-      }
-      if (!field.required) continue;
-      if (field.type === 'attachment') {
-        if ((fieldAttachments[field.key] || []).length === 0) {
-          missing.push(field.title || field.key);
-        }
-      } else if (field.type === 'checkbox') {
-        const value = formData[field.key];
-        if (!Array.isArray(value) || value.length === 0) {
-          missing.push(field.title || field.key);
-        }
-      } else if (field.type === 'dateRange') {
-        const value = formData[field.key];
-        if (!value || !String(value.start || '').trim() || !String(value.end || '').trim()) {
-          missing.push(field.title || field.key);
-        }
-      } else {
-        const value = formData[field.key];
-        if (value === undefined || value === null || String(value).trim() === '') {
-          missing.push(field.title || field.key);
-        }
-      }
-    }
-    return missing;
-  };
+  const validateDynamicForm = (): string[] => (
+    validateDynamicFormFields(selectedSchema, formData, fieldAttachments)
+  );
 
   const handleCreate = async () => {
     if (uploading) {
@@ -841,30 +1417,14 @@ export default function OAApproval() {
     try {
       let requestBody: Record<string, any>;
       if (usingDynamicForm && selectedFlow) {
-        const payloadFormData: Record<string, any> = {};
-        const allAttachmentIds = new Set<number>();
-        for (const field of selectedSchema) {
-          if (field.type === 'description') continue; // 说明文字不提交到 form_data
-          if (field.type === 'attachment') {
-            const list = fieldAttachments[field.key] || [];
-            const ids = list.map((att) => att.id);
-            payloadFormData[field.key] = ids;
-            ids.forEach((id) => allAttachmentIds.add(id));
-          } else if (formData[field.key] !== undefined) {
-            payloadFormData[field.key] = formData[field.key];
-          }
-        }
-        const firstTextField = selectedSchema.find((field) => field.type === 'text');
-        const derivedTitle = firstTextField
-          ? String(formData[firstTextField.key] || '').trim()
-          : '';
+        const submission = buildDynamicFormSubmission(selectedSchema, formData, fieldAttachments);
         requestBody = {
           flow_id: selectedFlow.id,
           business_type: selectedFlow.business_type,
-          title: derivedTitle || selectedFlow.name,
+          title: submission.derivedTitle || selectedFlow.name,
           content: '',
-          form_data: payloadFormData,
-          attachmentIds: [...allAttachmentIds],
+          form_data: submission.formData,
+          attachmentIds: submission.attachmentIds,
         };
       } else {
         requestBody = {
@@ -909,13 +1469,135 @@ export default function OAApproval() {
   };
 
   // ════════════════════════════════════════════════════════
-  // 修改重提
+  // 修改重提（v20.21.0：支持动态表单 + 动态审批人重新解析）
   // ════════════════════════════════════════════════════════
-  const openResubmitModal = (item: OAApproval) => {
+  const resetResubmitState = () => {
+    setResubmitItem(null);
+    setResubmitFlow(null);
+    setResubmitTitle('');
+    setResubmitContent('');
+    setResubmitFormData({});
+    setResubmitFieldAttachments({});
+    setResubmitApproverSelections({});
+    setResubmitApproverSearchKeywords({});
+    setResubmitUserFieldKeywords({});
+    setResubmitLoading(false);
+    setAttachments([]);
+  };
+
+  const closeResubmitModal = () => {
+    resetResubmitState();
+  };
+
+  const openResubmitModal = async (item: OAApproval) => {
+    const payload: Record<string, any> = isRecord(item.payload) ? item.payload : {};
     setResubmitItem(item);
-    setResubmitTitle(item.title || '');
-    setResubmitContent(item.content || '');
-    setAttachments(item.attachments || []);
+    setResubmitTitle(String(payload.title || item.title || ''));
+    setResubmitContent(String(payload.content ?? item.content ?? ''));
+    setAttachments(
+      Array.isArray(item.attachments)
+        ? item.attachments
+        : Array.isArray(payload.attachments)
+          ? payload.attachments as OAAttachment[]
+          : [],
+    );
+    setResubmitFlow(null);
+    setResubmitFormData({});
+    setResubmitFieldAttachments({});
+    setResubmitApproverSelections({});
+    setResubmitApproverSearchKeywords({});
+    setResubmitUserFieldKeywords({});
+    setResubmitLoading(true);
+
+    try {
+      const rawFlowId = item.flow_id ?? payload.flow_id;
+      const flowId = rawFlowId !== undefined && rawFlowId !== null && String(rawFlowId).trim() !== ''
+        ? String(rawFlowId).trim()
+        : '';
+      let flow: FlowDefLite | null = null;
+
+      if (flowId) {
+        let list = flowDefs;
+        if (list.length === 0) {
+          list = await loadFlowDefs();
+        }
+        flow = list.find((candidate) => String(candidate.id) === flowId) || null;
+        if (!flow) {
+          try {
+            const resp = await fetch(`/api/oa/approval-flow-defs/${flowId}`);
+            const json = await resp.json();
+            if (resp.ok && json.success && json.data) {
+              flow = json.data as FlowDefLite;
+            }
+          } catch {
+            // 模板详情加载失败时走 payload 快照兜底
+          }
+        }
+      }
+
+      if (!flow && (Array.isArray(payload.form_schema) || Array.isArray(payload.resolved_steps))) {
+        flow = {
+          id: Number(flowId) || 0,
+          name: String(payload.flow_name || item.title || ''),
+          business_type: String(item.business_type || 'other'),
+          steps: [],
+          form_schema: Array.isArray(payload.form_schema)
+            ? payload.form_schema as FlowFormField[]
+            : [],
+        };
+      }
+
+      setResubmitFlow(flow);
+
+      const schema = flow && Array.isArray(flow.form_schema) ? flow.form_schema : [];
+      if (schema.length > 0) {
+        const saved = isRecord(payload.form_data) ? payload.form_data : {};
+        const payloadAttachments: OAAttachment[] = Array.isArray(payload.attachments)
+          ? payload.attachments as OAAttachment[]
+          : [];
+        const nextData: Record<string, any> = buildInitialFormData(schema);
+        const nextFieldAttachments: Record<string, OAAttachment[]> = {};
+        for (const field of schema) {
+          if (field.type === 'description') continue;
+          if (Object.prototype.hasOwnProperty.call(saved, field.key)) {
+            nextData[field.key] = cloneFormValue(saved[field.key]);
+          }
+          if (field.type === 'attachment') {
+            const rawIds = saved[field.key];
+            const ids = (Array.isArray(rawIds) ? rawIds : rawIds !== undefined && rawIds !== null ? [rawIds] : [])
+              .map(Number)
+              .filter((id) => Number.isInteger(id) && id > 0);
+            nextData[field.key] = ids;
+            nextFieldAttachments[field.key] = ids
+              .map((id) => payloadAttachments.find((att) => Number(att.id) === id))
+              .filter((att): att is OAAttachment => Boolean(att));
+          }
+        }
+        setResubmitFormData(nextData);
+        setResubmitFieldAttachments(nextFieldAttachments);
+      }
+
+      const needs = getDynamicApproverNeeds(flow);
+      if (needs.length > 0) {
+        const resolved = Array.isArray(payload.resolved_steps) ? payload.resolved_steps : [];
+        const selections: Record<string, string> = {};
+        for (const need of needs) {
+          const resolvedStep = isRecord(resolved[need.stepIndex]) ? resolved[need.stepIndex] : null;
+          const approverObj = isRecord(resolvedStep?.approver) ? resolvedStep.approver : null;
+          const rawUserId = approverObj?.id
+            ?? resolvedStep?.approver_id
+            ?? (typeof resolvedStep?.approver === 'string' ? resolvedStep.approver : '');
+          if (rawUserId !== undefined && rawUserId !== null && String(rawUserId).trim() !== '') {
+            selections[String(need.stepIndex)] = String(rawUserId).trim();
+          }
+        }
+        setResubmitApproverSelections(selections);
+      }
+
+      void loadOptionsForFlow(flow);
+    } finally {
+      setResubmitLoading(false);
+    }
   };
 
   const handleResubmit = async () => {
@@ -924,24 +1606,76 @@ export default function OAApproval() {
       toast.error('请等待附件上传完成后再提交');
       return;
     }
-    if (!resubmitTitle.trim()) { toast.error('请填写审批标题'); return; }
+
+    const usingDynamicForm = Boolean(resubmitFlow && resubmitSchema.length > 0);
+
+    if (resubmitApproverNeeds.length > 0) {
+      const missingNeed = resubmitApproverNeeds.find(
+        need => !String(resubmitApproverSelections[String(need.stepIndex)] || '').trim(),
+      );
+      if (missingNeed) {
+        toast.error(`请选择第 ${missingNeed.stepIndex + 1} 步审批人：${missingNeed.stepName}`);
+        return;
+      }
+    }
+
+    if (usingDynamicForm) {
+      const missing = validateDynamicFormFields(resubmitSchema, resubmitFormData, resubmitFieldAttachments);
+      if (missing.length > 0) {
+        toast.error(`缺少必填字段：${missing.join('、')}`);
+        return;
+      }
+    } else if (!resubmitTitle.trim()) {
+      toast.error('请填写审批标题');
+      return;
+    }
 
     setResubmitting(true);
     try {
-      const resp = await fetch(`/api/oa/approval-requests/${resubmitItem.id}/resubmit`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      let requestBody: Record<string, any>;
+      if (usingDynamicForm && resubmitFlow) {
+        const submission = buildDynamicFormSubmission(
+          resubmitSchema,
+          resubmitFormData,
+          resubmitFieldAttachments,
+        );
+        requestBody = {
+          flow_id: resubmitFlow.id,
+          business_type: resubmitFlow.business_type || resubmitItem.business_type,
+          title: submission.derivedTitle || resubmitFlow.name || resubmitItem.title,
+          form_data: submission.formData,
+          attachmentIds: submission.attachmentIds,
+        };
+      } else {
+        requestBody = {
           title: resubmitTitle.trim(),
           content: resubmitContent.trim(),
           attachmentIds: attachments.map(a => a.id),
-        }),
+        };
+        if (resubmitFlow) {
+          requestBody.flow_id = resubmitFlow.id;
+          requestBody.business_type = resubmitFlow.business_type;
+        }
+      }
+
+      if (resubmitApproverNeeds.length > 0) {
+        requestBody.approverSelections = Object.fromEntries(
+          resubmitApproverNeeds.map(need => [
+            String(need.stepIndex),
+            String(resubmitApproverSelections[String(need.stepIndex)] || '').trim(),
+          ]),
+        );
+      }
+
+      const resp = await fetch(`/api/oa/approval-requests/${resubmitItem.id}/resubmit`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(requestBody),
       });
       const json = await resp.json();
       if (resp.ok && json.success) {
         toast.success(json.data?.message || '已重新提交');
-        setResubmitItem(null);
-        setAttachments([]);
+        closeResubmitModal();
         loadApprovals();
       } else {
         toast.error('重提失败: ' + (json.error || '未知错误'));
@@ -1124,7 +1858,7 @@ export default function OAApproval() {
             <p className="text-xs text-slate-500 mt-0.5">通用审批流引擎 · 多级审批 · 附件存阿里云 OSS</p>
           </div>
           <div className="ml-auto">
-            <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-600 font-mono font-medium border border-emerald-100">v20.20.1</span>
+            <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-600 font-mono font-medium border border-emerald-100">v20.21.0</span>
           </div>
         </div>
       </div>
@@ -1602,427 +2336,23 @@ export default function OAApproval() {
               </p>
             )}
 
-            {/* v20.20.0：动态审批人选择区 */}
-            {selectedFlow && dynamicApproverNeeds.length > 0 && (
-              <div
-                data-testid="oa-approver-selection-block"
-                className="mb-5 rounded-xl border border-indigo-100 bg-indigo-50/40 p-4"
-              >
-                <h4 className="text-xs font-semibold text-slate-700 mb-3">审批人选择</h4>
-                <div className="space-y-3">
-                  {dynamicApproverNeeds.map((need) => {
-                    const options = need.kind === 'role'
-                      ? (roleMemberOptions[String(need.roleId)] || [])
-                      : oaUsers;
-                    const selectId = `oa-approver-select-${need.stepIndex}`;
-                    const stepKey = String(need.stepIndex);
-                    const keyword = approverSearchKeywords[stepKey] || '';
-                    const selectedUserId = String(approverSelections[stepKey] || '');
-                    const filteredOptions = options.filter(
-                      (user) => matchesPersonKeyword(user, keyword) || String(user.id) === selectedUserId,
-                    );
-                    return (
-                      <div key={need.stepIndex} data-testid={`oa-approver-need-${need.stepIndex}`}>
-                        <label htmlFor={selectId} className="block text-xs font-medium text-slate-600 mb-1.5">
-                          第 {need.stepIndex + 1} 步 · {need.stepName}
-                          {need.kind === 'role' && need.roleName ? (
-                            <span className="text-slate-400">（角色：{need.roleName}）</span>
-                          ) : null}
-                        </label>
-                        <div className="relative max-w-md mb-1.5">
-                          <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                          <input
-                            type="text"
-                            data-testid={`oa-approver-search-${need.stepIndex}`}
-                            className={`${inputClass} w-full pl-8 py-1.5 text-xs`}
-                            placeholder="搜索姓名 / 拼音全拼 / 首字母（如 zs）"
-                            value={keyword}
-                            onChange={(e) => setApproverSearchKeywords((prev) => ({
-                              ...prev,
-                              [stepKey]: e.target.value,
-                            }))}
-                          />
-                        </div>
-                        <select
-                          id={selectId}
-                          data-testid={selectId}
-                          className={`${inputClass} w-full max-w-md`}
-                          value={approverSelections[stepKey] || ''}
-                          onChange={(e) => setApproverSelections((prev) => ({
-                            ...prev,
-                            [stepKey]: e.target.value,
-                          }))}
-                        >
-                          <option value="">{need.kind === 'role' ? '请选择角色成员' : '请选择审批人'}</option>
-                          {filteredOptions.map((user) => (
-                            <option key={String(user.id)} value={String(user.id)}>
-                              {user.name}{user.department ? `（${user.department}）` : ''}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
             {selectedFlow && selectedSchema.length > 0 ? (
-              <>
-                {/* v20.18.0：栅格布局（桌面端 6 列按 colSpan，移动端强制整行） */}
-                <style>{`@media (max-width: 767px) { .oa-dynamic-form-grid > [data-col-span] { grid-column: span 6 / span 6 !important; } }`}</style>
-                <div className="mb-5 grid grid-cols-6 gap-4 oa-dynamic-form-grid">
-                {selectedSchema.map(field => {
-                  const colSpan = normalizeColSpan(field.colSpan);
-                  const isDescription = field.type === 'description';
-                  return (
-                  <div
-                    key={field.key}
-                    data-testid={`oa-form-field-${field.key}`}
-                    data-col-span={colSpan}
-                    style={{ gridColumn: `span ${colSpan} / span ${colSpan}` }}
-                    className="min-w-0"
-                  >
-                    {isDescription ? (
-                      <div
-                        data-testid={`oa-form-description-${field.key}`}
-                        className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2.5 text-xs text-slate-500 whitespace-pre-wrap"
-                      >
-                        {field.placeholder || field.title}
-                      </div>
-                    ) : (
-                    <>
-                    <label className="block text-xs font-medium text-slate-600 mb-1.5">
-                      {field.title}
-                      {field.required && <span className="text-red-400"> *</span>}
-                    </label>
-
-                    {field.type === 'text' && (
-                      <input
-                        type="text"
-                        data-testid={`oa-form-input-${field.key}`}
-                        className={`${inputClass} w-full`}
-                        placeholder={field.placeholder || `请输入${field.title}`}
-                        value={formData[field.key] ?? field.default ?? ''}
-                        onChange={e => setFormData(prev => ({ ...prev, [field.key]: e.target.value }))}
-                      />
-                    )}
-
-                    {field.type === 'textarea' && (
-                      <textarea
-                        data-testid={`oa-form-input-${field.key}`}
-                        className={`${textareaClass} w-full h-20`}
-                        placeholder={field.placeholder || `请输入${field.title}`}
-                        value={formData[field.key] ?? field.default ?? ''}
-                        onChange={e => setFormData(prev => ({ ...prev, [field.key]: e.target.value }))}
-                      />
-                    )}
-
-                    {field.type === 'number' && (
-                      <input
-                        type="number"
-                        data-testid={`oa-form-input-${field.key}`}
-                        className={`${inputClass} w-full`}
-                        placeholder={field.placeholder || `请输入${field.title}`}
-                        value={formData[field.key] ?? field.default ?? ''}
-                        onChange={e => setFormData(prev => ({ ...prev, [field.key]: e.target.value }))}
-                      />
-                    )}
-
-                    {field.type === 'date' && (
-                      <input
-                        type="date"
-                        data-testid={`oa-form-input-${field.key}`}
-                        className={`${inputClass} w-full`}
-                        value={formData[field.key] ?? field.default ?? ''}
-                        onChange={e => setFormData(prev => ({ ...prev, [field.key]: e.target.value }))}
-                      />
-                    )}
-
-                    {field.type === 'select' && (
-                      <div className="flex gap-2 flex-wrap">
-                        {(field.options || []).map(option => (
-                          <button
-                            key={option}
-                            type="button"
-                            data-testid={`oa-form-option-${field.key}-${option}`}
-                            onClick={() => setFormData(prev => ({ ...prev, [field.key]: option }))}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-all ${
-                              formData[field.key] === option
-                                ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
-                                : 'bg-white text-slate-500 border-slate-200 hover:border-slate-300'
-                            }`}
-                          >
-                            {option}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-
-                    {field.type === 'radio' && (
-                      <div className="flex gap-4 flex-wrap py-1.5">
-                        {(field.options || []).map(option => (
-                          <label key={option} className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
-                            <input
-                              type="radio"
-                              name={`oa-radio-${field.key}`}
-                              data-testid={`oa-form-radio-${field.key}-${option}`}
-                              checked={formData[field.key] === option}
-                              onChange={() => setFormData(prev => ({ ...prev, [field.key]: option }))}
-                              className="accent-emerald-600"
-                            />
-                            {option}
-                          </label>
-                        ))}
-                      </div>
-                    )}
-
-                    {field.type === 'checkbox' && (
-                      <div className="flex gap-4 flex-wrap py-1.5">
-                        {(field.options || []).map(option => {
-                          const selected: string[] = Array.isArray(formData[field.key]) ? formData[field.key] : [];
-                          return (
-                            <label key={option} className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                data-testid={`oa-form-checkbox-${field.key}-${option}`}
-                                checked={selected.includes(option)}
-                                onChange={e => {
-                                  const next = e.target.checked
-                                    ? [...selected, option]
-                                    : selected.filter(item => item !== option);
-                                  setFormData(prev => ({ ...prev, [field.key]: next }));
-                                }}
-                                className="accent-emerald-600"
-                              />
-                              {option}
-                            </label>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    {field.type === 'dateRange' && (
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="date"
-                          data-testid={`oa-form-daterange-start-${field.key}`}
-                          className={`${inputClass} flex-1 min-w-0`}
-                          value={formData[field.key]?.start || ''}
-                          onChange={e => setFormData(prev => ({
-                            ...prev,
-                            [field.key]: { start: e.target.value, end: prev[field.key]?.end || '' },
-                          }))}
-                        />
-                        <span className="text-xs text-slate-400 shrink-0">~</span>
-                        <input
-                          type="date"
-                          data-testid={`oa-form-daterange-end-${field.key}`}
-                          className={`${inputClass} flex-1 min-w-0`}
-                          value={formData[field.key]?.end || ''}
-                          onChange={e => setFormData(prev => ({
-                            ...prev,
-                            [field.key]: { start: prev[field.key]?.start || '', end: e.target.value },
-                          }))}
-                        />
-                      </div>
-                    )}
-
-                    {field.type === 'user' && (() => {
-                      const keyword = userFieldKeywords[field.key] || '';
-                      const selectedUserId = String(formData[field.key] ?? '');
-                      const filteredUsers = oaUsers.filter(
-                        (user) => matchesPersonKeyword(user, keyword) || String(user.id) === selectedUserId,
-                      );
-                      return (
-                        <div className="space-y-1.5">
-                          <div className="relative">
-                            <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                            <input
-                              type="text"
-                              data-testid={`oa-form-user-search-${field.key}`}
-                              className={`${inputClass} w-full pl-8 py-1.5 text-xs`}
-                              placeholder="搜索姓名 / 拼音全拼 / 首字母（如 zs）"
-                              value={keyword}
-                              onChange={e => setUserFieldKeywords(prev => ({ ...prev, [field.key]: e.target.value }))}
-                            />
-                          </div>
-                          <select
-                            data-testid={`oa-form-user-${field.key}`}
-                            className={`${inputClass} w-full`}
-                            value={formData[field.key] || ''}
-                            onChange={e => setFormData(prev => ({ ...prev, [field.key]: e.target.value }))}
-                          >
-                            <option value="">请选择人员</option>
-                            {filteredUsers.map(user => (
-                              <option key={user.id} value={String(user.id)}>
-                                {user.name}{user.department ? `（${user.department}）` : ''}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      );
-                    })()}
-
-                    {field.type === 'department' && (
-                      <select
-                        data-testid={`oa-form-department-${field.key}`}
-                        className={`${inputClass} w-full`}
-                        value={formData[field.key] || ''}
-                        onChange={e => setFormData(prev => ({ ...prev, [field.key]: e.target.value }))}
-                      >
-                        <option value="">请选择部门</option>
-                        {departments.map(dept => (
-                          <option key={dept} value={dept}>{dept}</option>
-                        ))}
-                      </select>
-                    )}
-
-                    {field.type === 'table' && (() => {
-                      const columns = Array.isArray(field.columns) ? field.columns : [];
-                      const rows: Record<string, any>[] = Array.isArray(formData[field.key]) ? formData[field.key] : [];
-                      const updateRows = (nextRows: Record<string, any>[]) => {
-                        setFormData(prev => ({ ...prev, [field.key]: nextRows }));
-                      };
-                      const updateCell = (rowIndex: number, colKey: string, value: string) => {
-                        updateRows(rows.map((row, i) => (i === rowIndex ? { ...row, [colKey]: value } : row)));
-                      };
-                      return (
-                        <div
-                          data-testid={`oa-form-table-${field.key}`}
-                          className="overflow-x-auto rounded-lg border border-slate-200"
-                        >
-                          <table className="min-w-full text-xs">
-                            <thead className="bg-slate-50 text-slate-500">
-                              <tr>
-                                {columns.map(col => (
-                                  <th key={col.key} className="px-3 py-2 text-left font-medium whitespace-nowrap">
-                                    {col.title || col.key}
-                                    {col.required && <span className="text-red-400"> *</span>}
-                                  </th>
-                                ))}
-                                <th className="px-2 py-2 w-10" />
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-100">
-                              {rows.length === 0 ? (
-                                <tr>
-                                  <td colSpan={columns.length + 1} className="px-3 py-4 text-center text-slate-400">
-                                    暂无明细，请点击下方「添加一行」
-                                  </td>
-                                </tr>
-                              ) : rows.map((row, rowIndex) => (
-                                <tr key={rowIndex} data-testid={`oa-form-table-row-${field.key}-${rowIndex}`}>
-                                  {columns.map(col => (
-                                    <td key={col.key} className="px-2 py-2 align-top">
-                                      {col.type === 'select' ? (
-                                        <select
-                                          data-testid={`oa-form-table-cell-${field.key}-${rowIndex}-${col.key}`}
-                                          className={`${inputClass} w-full min-w-[100px]`}
-                                          value={row[col.key] ?? ''}
-                                          onChange={e => updateCell(rowIndex, col.key, e.target.value)}
-                                        >
-                                          <option value="">请选择</option>
-                                          {(col.options || []).map(option => (
-                                            <option key={option} value={option}>{option}</option>
-                                          ))}
-                                        </select>
-                                      ) : (
-                                        <input
-                                          type={col.type === 'number' ? 'number' : col.type === 'date' ? 'date' : 'text'}
-                                          data-testid={`oa-form-table-cell-${field.key}-${rowIndex}-${col.key}`}
-                                          className={`${inputClass} w-full min-w-[90px]`}
-                                          placeholder={col.title || col.key}
-                                          value={row[col.key] ?? ''}
-                                          onChange={e => updateCell(rowIndex, col.key, e.target.value)}
-                                        />
-                                      )}
-                                    </td>
-                                  ))}
-                                  <td className="px-2 py-2 align-top">
-                                    <button
-                                      type="button"
-                                      data-testid={`oa-form-table-remove-${field.key}-${rowIndex}`}
-                                      onClick={() => updateRows(rows.filter((_, i) => i !== rowIndex))}
-                                      title="删除行"
-                                      className="p-1.5 rounded-lg text-red-400 hover:bg-red-50"
-                                    >
-                                      <Trash2 size={14} />
-                                    </button>
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                          <div className="border-t border-slate-100 p-2">
-                            <button
-                              type="button"
-                              data-testid={`oa-form-table-add-${field.key}`}
-                              onClick={() => updateRows([...rows, {}])}
-                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100"
-                            >
-                              <Plus size={13} /> 添加一行
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })()}
-
-                    {field.type === 'attachment' && (
-                      <div>
-                        {(fieldAttachments[field.key] || []).length > 0 && (
-                          <div className="mb-2 space-y-1">
-                            {(fieldAttachments[field.key] || []).map(att => (
-                              <div key={att.id} className="flex items-center justify-between text-xs bg-slate-50 rounded-lg px-3 py-1.5 border border-slate-100">
-                                <span className="text-slate-600 truncate max-w-[300px]">{att.file_name}</span>
-                                <button
-                                  type="button"
-                                  onClick={() => setFieldAttachments(prev => ({
-                                    ...prev,
-                                    [field.key]: (prev[field.key] || []).filter(a => a.id !== att.id),
-                                  }))}
-                                  className="text-red-400 hover:text-red-600 ml-2 shrink-0"
-                                >
-                                  <X size={14} />
-                                </button>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                        {uploading && uploadFileName ? (
-                          <div className="w-full">
-                            <div className="flex items-center justify-between text-xs text-slate-500 mb-1.5">
-                              <span className="truncate max-w-[70%]">{uploadFileName}</span>
-                              <span className="font-mono text-emerald-600 font-medium">{uploadProgress}%</span>
-                            </div>
-                            <div className="w-full bg-slate-200 rounded-full h-2 overflow-hidden">
-                              <div
-                                className="bg-emerald-500 h-2 rounded-full transition-all duration-300 ease-out"
-                                style={{ width: `${uploadProgress}%` }}
-                              />
-                            </div>
-                          </div>
-                        ) : (
-                          <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border-2 border-dashed
-                            text-xs font-medium cursor-pointer transition-all
-                            border-slate-300 text-slate-500 hover:border-emerald-300 hover:text-emerald-600 hover:bg-emerald-50/30">
-                            <Upload size={14} /> 上传附件
-                            <input
-                              type="file"
-                              className="hidden"
-                              onChange={e => handleAttachmentUpload(e, field.key)}
-                            />
-                          </label>
-                        )}
-                      </div>
-                    )}
-                    </>
-                    )}
-                  </div>
-                  );
-                })}
-                </div>
-              </>
+              <DynamicFormFields
+                testIdPrefix="oa"
+                schema={selectedSchema}
+                formData={formData}
+                setFormData={setFormData}
+                fieldAttachments={fieldAttachments}
+                setFieldAttachments={setFieldAttachments}
+                oaUsers={oaUsers}
+                departments={departments}
+                userFieldKeywords={userFieldKeywords}
+                onUserFieldKeywordChange={(fieldKey, value) => setUserFieldKeywords(prev => ({ ...prev, [fieldKey]: value }))}
+                uploading={uploading}
+                uploadProgress={uploadProgress}
+                uploadFileName={uploadFileName}
+                onAttachmentUpload={(e, targetFieldKey) => handleAttachmentUpload(e, targetFieldKey, 'create')}
+              />
             ) : (
               <>
                 <div className="mb-4">
@@ -2125,6 +2455,20 @@ export default function OAApproval() {
               </>
             )}
 
+            {/* v20.20.0：动态审批人选择区（v20.21.0 移到表单下方，对齐钉钉顺序） */}
+            {selectedFlow && dynamicApproverNeeds.length > 0 && (
+              <ApproverSelectionBlock
+                testIdPrefix="oa"
+                needs={dynamicApproverNeeds}
+                selections={approverSelections}
+                onSelectionChange={(stepKey, value) => setApproverSelections(prev => ({ ...prev, [stepKey]: value }))}
+                searchKeywords={approverSearchKeywords}
+                onSearchKeywordChange={(stepKey, value) => setApproverSearchKeywords(prev => ({ ...prev, [stepKey]: value }))}
+                roleMemberOptions={roleMemberOptions}
+                oaUsers={oaUsers}
+              />
+            )}
+
             <div className="flex justify-end gap-2">
               <button
                 onClick={closeCreateView}
@@ -2154,10 +2498,12 @@ export default function OAApproval() {
       {resubmitItem && (
         <div
           className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setResubmitItem(null)}
+          onClick={closeResubmitModal}
         >
           <div
-            className="bg-white rounded-2xl shadow-2xl max-w-lg w-full p-6"
+            className={`bg-white rounded-2xl shadow-2xl w-full p-6 max-h-[92vh] overflow-y-auto ${
+              resubmitSchema.length > 0 ? 'max-w-3xl' : 'max-w-lg'
+            }`}
             onClick={e => e.stopPropagation()}
           >
             <div className="flex items-center justify-between mb-5">
@@ -2166,8 +2512,10 @@ export default function OAApproval() {
                 修改并重新提交
               </h3>
               <button
-                onClick={() => setResubmitItem(null)}
+                type="button"
+                onClick={closeResubmitModal}
                 className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+                aria-label="关闭修改重提"
               >
                 <X size={16} />
               </button>
@@ -2186,77 +2534,119 @@ export default function OAApproval() {
               <div className="text-sm text-slate-700">{resubmitItem.type}</div>
             </div>
 
-            <div className="mb-4">
-              <label className="block text-xs font-medium text-slate-600 mb-1.5">
-                审批标题 <span className="text-red-400">*</span>
-              </label>
-              <input
-                type="text"
-                data-testid="oa-resubmit-title"
-                className={`${inputClass} w-full`}
-                value={resubmitTitle}
-                onChange={e => setResubmitTitle(e.target.value)}
-              />
-            </div>
-
-            <div className="mb-4">
-              <label className="block text-xs font-medium text-slate-600 mb-1.5">
-                审批说明
-              </label>
-              <textarea
-                data-testid="oa-resubmit-content"
-                className={`${textareaClass} w-full h-20`}
-                value={resubmitContent}
-                onChange={e => setResubmitContent(e.target.value)}
-                maxLength={2000}
-              />
-            </div>
-
-            <div className="mb-5">
-              <label className="block text-xs font-medium text-slate-600 mb-2">
-                📎 附件（存阿里云 OSS）
-              </label>
-              {attachments.length > 0 && (
-                <div className="mb-2 space-y-1">
-                  {attachments.map(att => (
-                    <div key={att.id} className="flex items-center justify-between text-xs bg-slate-50 rounded-lg px-3 py-1.5 border border-slate-100">
-                      <span className="text-slate-600 truncate max-w-[300px]">{att.file_name}</span>
-                      <button
-                        onClick={() => setAttachments(prev => prev.filter(a => a.id !== att.id))}
-                        className="text-red-400 hover:text-red-600 ml-2 shrink-0"
-                      >
-                        <X size={14} />
-                      </button>
+            {resubmitLoading ? (
+              <div className="flex items-center justify-center py-10">
+                <Loader2 size={22} className="animate-spin text-slate-300" />
+              </div>
+            ) : (
+              <>
+                {resubmitSchema.length > 0 ? (
+                  <DynamicFormFields
+                    testIdPrefix="oa-resubmit"
+                    schema={resubmitSchema}
+                    formData={resubmitFormData}
+                    setFormData={setResubmitFormData}
+                    fieldAttachments={resubmitFieldAttachments}
+                    setFieldAttachments={setResubmitFieldAttachments}
+                    oaUsers={oaUsers}
+                    departments={departments}
+                    userFieldKeywords={resubmitUserFieldKeywords}
+                    onUserFieldKeywordChange={(fieldKey, value) => setResubmitUserFieldKeywords(prev => ({ ...prev, [fieldKey]: value }))}
+                    uploading={uploading}
+                    uploadProgress={uploadProgress}
+                    uploadFileName={uploadFileName}
+                    onAttachmentUpload={(e, targetFieldKey) => handleAttachmentUpload(e, targetFieldKey, 'resubmit')}
+                  />
+                ) : (
+                  <>
+                    <div className="mb-4">
+                      <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                        审批标题 <span className="text-red-400">*</span>
+                      </label>
+                      <input
+                        type="text"
+                        data-testid="oa-resubmit-title"
+                        className={`${inputClass} w-full`}
+                        value={resubmitTitle}
+                        onChange={e => setResubmitTitle(e.target.value)}
+                      />
                     </div>
-                  ))}
-                </div>
-              )}
-              {uploading && uploadFileName ? (
-                <div className="w-full">
-                  <div className="flex items-center justify-between text-xs text-slate-500 mb-1.5">
-                    <span className="truncate max-w-[70%]">{uploadFileName}</span>
-                    <span className="font-mono text-emerald-600 font-medium">{uploadProgress}%</span>
-                  </div>
-                  <div className="w-full bg-slate-200 rounded-full h-2 overflow-hidden">
-                    <div
-                      className="bg-emerald-500 h-2 rounded-full transition-all duration-300 ease-out"
-                      style={{ width: `${uploadProgress}%` }}
-                    />
-                  </div>
-                </div>
-              ) : (
-                <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border-2 border-dashed
-                  text-xs font-medium cursor-pointer transition-all
-                  border-slate-300 text-slate-500 hover:border-emerald-300 hover:text-emerald-600 hover:bg-emerald-50/30">
-                  <Upload size={14} /> 添加附件
-                  <input type="file" className="hidden" onChange={handleAttachmentUpload} />
-                </label>
-              )}
-            </div>
+
+                    <div className="mb-4">
+                      <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                        审批说明
+                      </label>
+                      <textarea
+                        data-testid="oa-resubmit-content"
+                        className={`${textareaClass} w-full h-20`}
+                        value={resubmitContent}
+                        onChange={e => setResubmitContent(e.target.value)}
+                        maxLength={2000}
+                      />
+                    </div>
+
+                    <div className="mb-5">
+                      <label className="block text-xs font-medium text-slate-600 mb-2">
+                        📎 附件（存阿里云 OSS）
+                      </label>
+                      {attachments.length > 0 && (
+                        <div className="mb-2 space-y-1">
+                          {attachments.map(att => (
+                            <div key={att.id} className="flex items-center justify-between text-xs bg-slate-50 rounded-lg px-3 py-1.5 border border-slate-100">
+                              <span className="text-slate-600 truncate max-w-[300px]">{att.file_name}</span>
+                              <button
+                                onClick={() => setAttachments(prev => prev.filter(a => a.id !== att.id))}
+                                className="text-red-400 hover:text-red-600 ml-2 shrink-0"
+                              >
+                                <X size={14} />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {uploading && uploadFileName ? (
+                        <div className="w-full">
+                          <div className="flex items-center justify-between text-xs text-slate-500 mb-1.5">
+                            <span className="truncate max-w-[70%]">{uploadFileName}</span>
+                            <span className="font-mono text-emerald-600 font-medium">{uploadProgress}%</span>
+                          </div>
+                          <div className="w-full bg-slate-200 rounded-full h-2 overflow-hidden">
+                            <div
+                              className="bg-emerald-500 h-2 rounded-full transition-all duration-300 ease-out"
+                              style={{ width: `${uploadProgress}%` }}
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border-2 border-dashed
+                          text-xs font-medium cursor-pointer transition-all
+                          border-slate-300 text-slate-500 hover:border-emerald-300 hover:text-emerald-600 hover:bg-emerald-50/30">
+                          <Upload size={14} /> 添加附件
+                          <input type="file" className="hidden" onChange={e => handleAttachmentUpload(e, undefined, 'resubmit')} />
+                        </label>
+                      )}
+                    </div>
+                  </>
+                )}
+
+                {resubmitFlow && resubmitApproverNeeds.length > 0 && (
+                  <ApproverSelectionBlock
+                    testIdPrefix="oa-resubmit"
+                    needs={resubmitApproverNeeds}
+                    selections={resubmitApproverSelections}
+                    onSelectionChange={(stepKey, value) => setResubmitApproverSelections(prev => ({ ...prev, [stepKey]: value }))}
+                    searchKeywords={resubmitApproverSearchKeywords}
+                    onSearchKeywordChange={(stepKey, value) => setResubmitApproverSearchKeywords(prev => ({ ...prev, [stepKey]: value }))}
+                    roleMemberOptions={roleMemberOptions}
+                    oaUsers={oaUsers}
+                  />
+                )}
+              </>
+            )}
 
             <div className="flex justify-end gap-2">
               <button
-                onClick={() => setResubmitItem(null)}
+                onClick={closeResubmitModal}
                 className="px-4 py-2 rounded-lg text-slate-600 text-sm hover:bg-slate-100 transition-colors"
               >
                 取消
@@ -2264,7 +2654,7 @@ export default function OAApproval() {
               <button
                 data-testid="oa-resubmit-submit"
                 onClick={handleResubmit}
-                disabled={resubmitting || uploading || !resubmitTitle.trim()}
+                disabled={resubmitting || uploading || resubmitLoading || (resubmitSchema.length > 0 ? false : !resubmitTitle.trim())}
                 className="px-5 py-2 rounded-lg bg-emerald-600 text-white text-sm font-medium
                            hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed
                            transition-all flex items-center gap-1.5 shadow-sm shadow-emerald-200"
@@ -2597,6 +2987,31 @@ export default function OAApproval() {
                       </div>
                     )}
                   </section>
+
+                  {/* v20.21.0：退回态详情抽屉提供修改重提入口（支持动态表单与审批人） */}
+                  {detailData.request.status === 'returned'
+                    && detailData.request.source !== 'legacy'
+                    && (
+                      String(authUser?.id ?? '') === String(detailData.request.applicant_id || '')
+                      || tab === 'mine'
+                    ) && (
+                      <div className="flex justify-end pt-1">
+                        <button
+                          type="button"
+                          data-testid="oa-detail-resubmit"
+                          onClick={() => {
+                            const request = detailData.request;
+                            closeDetail();
+                            void openResubmitModal(request);
+                          }}
+                          className="px-4 py-2 rounded-lg bg-orange-500 text-white text-sm font-medium
+                                     hover:bg-orange-400 transition-all flex items-center gap-1.5"
+                        >
+                          <RotateCcw size={14} />
+                          修改重提
+                        </button>
+                      </div>
+                    )}
                 </>
               ) : (
                 <p className="text-xs text-slate-400">暂无详情</p>

@@ -225,6 +225,13 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByTestId('oa-flow-picker')).toBeVisible();
     await page.getByTestId('oa-flow-card-903').click();
     await expect(page.getByTestId('oa-create-form-view')).toBeVisible();
+    // v20.21.0：全 user 类型模板不渲染审批人选择区，顺序为 表单 → 提交按钮
+    await expect(page.getByTestId('oa-approver-selection-block')).toHaveCount(0);
+    const staticFormBox = await page.getByTestId('oa-form-field-urgent').boundingBox();
+    const staticSubmitBox = await page.getByTestId('oa-create-submit').boundingBox();
+    expect(staticFormBox).toBeTruthy();
+    expect(staticSubmitBox).toBeTruthy();
+    expect(staticFormBox!.y).toBeLessThan(staticSubmitBox!.y);
     await expect(page.getByTestId('oa-form-description-notice')).toContainText('请如实填写用印信息');
     await expect(page.getByTestId('oa-form-radio-urgent-是')).toBeVisible();
     await expect(page.getByTestId('oa-form-checkbox-types-公章')).toBeVisible();
@@ -999,6 +1006,28 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await page.getByRole('button', { name: '发起审批' }).click();
     await page.getByTestId('oa-flow-card-905').click();
     await expect(page.getByTestId('oa-approver-selection-block')).toBeVisible({ timeout: 10000 });
+
+    // v20.21.0：发起审批页顺序断言（表单 → 审批人选择 → 提交按钮，对齐钉钉习惯）
+    const formBox = await page.getByTestId('oa-form-field-reason').boundingBox();
+    const approverBox = await page.getByTestId('oa-approver-selection-block').boundingBox();
+    const submitBox = await page.getByTestId('oa-create-submit').boundingBox();
+    expect(formBox).toBeTruthy();
+    expect(approverBox).toBeTruthy();
+    expect(submitBox).toBeTruthy();
+    expect(formBox!.y).toBeLessThan(approverBox!.y);
+    expect(approverBox!.y).toBeLessThan(submitBox!.y);
+    const domOrderOk = await page.evaluate(() => {
+      const form = document.querySelector('[data-testid="oa-form-field-reason"]');
+      const approver = document.querySelector('[data-testid="oa-approver-selection-block"]');
+      const submit = document.querySelector('[data-testid="oa-create-submit"]');
+      if (!form || !approver || !submit) return false;
+      return Boolean(
+        (form.compareDocumentPosition(approver) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+        (approver.compareDocumentPosition(submit) & Node.DOCUMENT_POSITION_FOLLOWING),
+      );
+    });
+    expect(domOrderOk).toBe(true);
+
     await expect(page.getByTestId('oa-approver-need-0')).toContainText('第 1 步 · 部门负责人审批');
     await expect(page.getByTestId('oa-approver-need-0')).toContainText('角色：测试角色A');
     await expect(page.getByTestId('oa-approver-need-1')).toContainText('第 2 步 · 分管副总审批');
@@ -2640,8 +2669,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByTestId('nav-group-system')).toContainText('审批流设计');
     await page.getByTestId('nav-group-toggle-system').click();
 
-    // v20.20.1 版本号
-    await expect(page.getByText('System v20.20.1')).toBeVisible();
+    // v20.21.0 版本号
+    await expect(page.getByText('System v20.21.0')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();

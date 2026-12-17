@@ -271,4 +271,256 @@ test.describe('通用审批流引擎 Phase 1', () => {
     expect(d.data.request.status).toBe('approved');
     expect(d.data.steps[1].status).toBe('approved');
   });
+
+  test('v20.21.0 退回 → 修改 form_data 与动态审批人 → 重提 → resolved_steps 重新解析', async ({ request }) => {
+    const unique = Date.now();
+    let roleId: number | null = null;
+    let flowId: number | null = null;
+    let requestId: number | null = null;
+    try {
+      // 1. 创建测试角色（2 名成员，用于 manual 选择）
+      const roleName = `[E2E] 退回重提角色-${unique}`;
+      const roleResp = await request.post('/api/oa/approval-roles', {
+        headers: auth(APPROVER_2),
+        data: { name: roleName, description: 'E2E 退回重提测试角色' },
+      });
+      if (roleResp.status() === 503) {
+        test.skip(true, '审批角色表尚未初始化：请先在 Supabase 执行 approval-roles-v20.20.0.sql');
+        return;
+      }
+      const roleJson = await roleResp.json();
+      expect(roleResp.status(), JSON.stringify(roleJson)).toBe(200);
+      expect(roleJson.success).toBe(true);
+      roleId = roleJson.data.id as number;
+
+      for (const userId of ['4', '18']) {
+        const memberResp = await request.post(`/api/oa/approval-roles/${roleId}/members`, {
+          headers: auth(APPROVER_2),
+          data: { userId },
+        });
+        const memberJson = await memberResp.json();
+        expect(memberResp.status(), JSON.stringify(memberJson)).toBe(200);
+      }
+
+      // 2. 创建含 role manual 步骤的动态表单模板
+      const flowName = `[E2E] 动态退回重提-${unique}`;
+      const flowBody = {
+        name: flowName,
+        description: 'E2E 退回重提动态解析测试',
+        category: '行政管理',
+        business_type: 'other',
+        is_active: true,
+        form_schema: [
+          { key: 'reason', type: 'text', title: '申请事由', required: true, colSpan: 6 },
+          { key: 'amount', type: 'number', title: '金额', required: true, colSpan: 6 },
+        ],
+        steps: [
+          {
+            key: 'step_1',
+            kind: 'approval',
+            name: '部门负责人审批',
+            approver: { type: 'role', roleId, roleName, selectionMode: 'manual' },
+          },
+        ],
+      };
+      const flowResp = await request.post('/api/oa/approval-flow-defs', {
+        headers: auth(APPROVER_2),
+        data: flowBody,
+      });
+      const flowJson = await flowResp.json();
+      expect(flowResp.status(), JSON.stringify(flowJson)).toBe(200);
+      flowId = flowJson.data.id as number;
+
+      // 3. 发起审批：选择成员 4
+      const submitResp = await request.post('/api/oa/approval-requests', {
+        headers: auth(APPLICANT),
+        data: {
+          flow_id: flowId,
+          business_type: 'other',
+          form_data: { reason: '初始申请事由', amount: 100 },
+          approverSelections: { '0': '4' },
+        },
+      });
+      const submitJson = await submitResp.json();
+      expect(submitResp.status(), JSON.stringify(submitJson)).toBe(200);
+      requestId = submitJson.data.request.id as number;
+      expect(submitJson.data.steps[0].approver_id).toBe('4');
+      expect(submitJson.data.request.payload.form_data).toMatchObject({
+        reason: '初始申请事由',
+        amount: 100,
+      });
+      expect(submitJson.data.request.payload.resolved_steps[0].approver.id).toBe('4');
+
+      // 4. 审批人 4 退回
+      const returnResp = await action(request, APPROVER_1, requestId, 'return', { reason: '请修改金额并更换审批人' });
+      const returnJson = await returnResp.json();
+      expect(returnResp.status(), JSON.stringify(returnJson)).toBe(200);
+      expect(returnJson.data.approvalStatus).toBe('returned');
+
+      // 5. 发起人修改 form_data 并把审批人改为成员 18 后重提
+      const resubmitResp = await request.put(`/api/oa/approval-requests/${requestId}/resubmit`, {
+        headers: auth(APPLICANT),
+        data: {
+          flow_id: flowId,
+          business_type: 'other',
+          form_data: { reason: '已修改后的申请事由', amount: 250 },
+          attachmentIds: [],
+          approverSelections: { '0': '18' },
+        },
+      });
+      const resubmitJson = await resubmitResp.json();
+      expect(resubmitResp.status(), JSON.stringify(resubmitJson)).toBe(200);
+      expect(resubmitJson.data.approvalStatus).toBe('pending');
+      expect(resubmitJson.data.request.payload.form_data).toMatchObject({
+        reason: '已修改后的申请事由',
+        amount: 250,
+      });
+      expect(resubmitJson.data.request.payload.resolved_steps[0].approver.id).toBe('18');
+      expect(resubmitJson.data.steps[0].approver_id).toBe('18');
+      expect(resubmitJson.data.request.current_approver_id).toBe('18');
+
+      // 6. 校验既有审批链已按新审批人重建
+      const detailResp = await request.get(`/api/oa/approval-requests/${requestId}`, {
+        headers: auth(APPLICANT),
+      });
+      const detailJson = await detailResp.json();
+      expect(detailResp.status(), JSON.stringify(detailJson)).toBe(200);
+      expect(detailJson.data.request.status).toBe('pending');
+      expect(detailJson.data.request.payload.form_data.amount).toBe(250);
+      expect(detailJson.data.request.payload.resolved_steps[0].approver.id).toBe('18');
+      expect(detailJson.data.steps).toHaveLength(1);
+      expect(detailJson.data.steps[0].approver_id).toBe('18');
+      expect(detailJson.data.steps[0].approver_name).toBe(APPROVER_2.name);
+      expect(detailJson.data.steps[0].status).toBe('pending');
+
+      // 7. 新审批人 18 通过，流程完成
+      const approveResp = await action(request, APPROVER_2, requestId, 'approve', { comment: '重提后通过' });
+      const approveJson = await approveResp.json();
+      expect(approveResp.status(), JSON.stringify(approveJson)).toBe(200);
+      expect(approveJson.data.approvalStatus).toBe('approved');
+    } finally {
+      if (requestId) {
+        try {
+          const detail = await request.get(`/api/oa/approval-requests/${requestId}`, { headers: auth(APPLICANT) });
+          const d = await detail.json();
+          if (d?.data?.request?.status === 'pending') {
+            await request.post(`/api/oa/approval-requests/${requestId}/cancel`, { headers: auth(APPLICANT) });
+          }
+        } catch { /* ignore cleanup */ }
+      }
+      if (flowId) {
+        await request.delete(`/api/oa/approval-flow-defs/${flowId}?hard=true`, { headers: auth(APPROVER_2) }).catch(() => {});
+      }
+      if (roleId) {
+        await request.delete(`/api/oa/approval-roles/${roleId}`, { headers: auth(APPROVER_2) }).catch(() => {});
+      }
+    }
+  });
+
+  test('v20.21.0 抄送快照：提交后修改模板 cc 步骤，通过仍按提交时快照写入', async ({ request }) => {
+    const unique = Date.now();
+    let flowId: number | null = null;
+    let requestId: number | null = null;
+    try {
+      const flowName = `[E2E] 抄送快照-${unique}`;
+      const baseForm = [
+        { key: 'reason', type: 'text', title: '申请事由', required: true, colSpan: 6 },
+      ];
+      const flowBody = {
+        name: flowName,
+        description: 'E2E 抄送快照测试',
+        category: '行政管理',
+        business_type: 'other',
+        is_active: true,
+        form_schema: baseForm,
+        steps: [
+          {
+            key: 'step_1',
+            kind: 'approval',
+            name: '部门负责人审批',
+            approver: { type: 'user', id: '4' },
+          },
+          {
+            key: 'cc_1',
+            kind: 'cc',
+            name: '抄送存档',
+            approver: { type: 'user', id: '19' },
+          },
+        ],
+      };
+      const createFlowResp = await request.post('/api/oa/approval-flow-defs', {
+        headers: auth(APPROVER_2),
+        data: flowBody,
+      });
+      const createFlowJson = await createFlowResp.json();
+      expect(createFlowResp.status(), JSON.stringify(createFlowJson)).toBe(200);
+      flowId = createFlowJson.data.id as number;
+
+      // 提交审批：快照中 cc 应为 19
+      const submitResp = await request.post('/api/oa/approval-requests', {
+        headers: auth(APPLICANT),
+        data: {
+          flow_id: flowId,
+          business_type: 'other',
+          form_data: { reason: '抄送快照测试' },
+          attachmentIds: [],
+        },
+      });
+      const submitJson = await submitResp.json();
+      expect(submitResp.status(), JSON.stringify(submitJson)).toBe(200);
+      requestId = submitJson.data.request.id as number;
+      const submitResolved = submitJson.data.request.payload.resolved_steps;
+      const submitCcStep = submitResolved.find((step: any) => step.kind === 'cc');
+      expect(submitCcStep?.approver?.id).toBe('19');
+
+      // 提交后由超管修改模板 cc 步骤为 18
+      const updateResp = await request.put(`/api/oa/approval-flow-defs/${flowId}`, {
+        headers: auth(APPROVER_2),
+        data: {
+          ...flowBody,
+          steps: [
+            flowBody.steps[0],
+            {
+              key: 'cc_1',
+              kind: 'cc',
+              name: '抄送存档',
+              approver: { type: 'user', id: '18' },
+            },
+          ],
+        },
+      });
+      const updateJson = await updateResp.json();
+      expect(updateResp.status(), JSON.stringify(updateJson)).toBe(200);
+
+      // 审批通过：抄送仍应写入提交时快照的 19，而非模板最新的 18
+      const approveResp = await action(request, APPROVER_1, requestId, 'approve', { comment: '通过' });
+      const approveJson = await approveResp.json();
+      expect(approveResp.status(), JSON.stringify(approveJson)).toBe(200);
+      expect(approveJson.data.completed).toBe(true);
+      expect(approveJson.data.ccUserIds).toContain('19');
+      expect(approveJson.data.ccUserIds).not.toContain('18');
+
+      const detailResp = await request.get(`/api/oa/approval-requests/${requestId}`, {
+        headers: auth(APPLICANT),
+      });
+      const detailJson = await detailResp.json();
+      expect(detailResp.status(), JSON.stringify(detailJson)).toBe(200);
+      expect(detailJson.data.request.status).toBe('approved');
+      expect(detailJson.data.cc).toHaveLength(1);
+      expect(detailJson.data.cc[0].cc_user_id).toBe('19');
+    } finally {
+      if (requestId) {
+        try {
+          const detail = await request.get(`/api/oa/approval-requests/${requestId}`, { headers: auth(APPLICANT) });
+          const d = await detail.json();
+          if (d?.data?.request?.status === 'pending') {
+            await request.post(`/api/oa/approval-requests/${requestId}/cancel`, { headers: auth(APPLICANT) });
+          }
+        } catch { /* ignore cleanup */ }
+      }
+      if (flowId) {
+        await request.delete(`/api/oa/approval-flow-defs/${flowId}?hard=true`, { headers: auth(APPROVER_2) }).catch(() => {});
+      }
+    }
+  });
 });

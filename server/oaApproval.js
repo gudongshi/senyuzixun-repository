@@ -470,6 +470,161 @@ async function buildPayload(client, body, actor, existingPayload, businessType) 
   };
 }
 
+function normalizeFormSchema(rawSchema) {
+  if (!Array.isArray(rawSchema)) return [];
+  return rawSchema
+    .filter((field) => isPlainObject(field) && typeof field.key === 'string' && field.key)
+    .map((field) => ({
+      key: field.key,
+      type: field.type,
+      title: field.title || field.key,
+      required: field.type === 'description' ? false : Boolean(field.required),
+      colSpan: normalizeColSpan(field.colSpan),
+      ...(field.placeholder !== undefined ? { placeholder: field.placeholder } : {}),
+      ...(Array.isArray(field.options) ? { options: field.options } : {}),
+      ...(Array.isArray(field.columns) ? {
+        columns: field.columns
+          .filter((col) => isPlainObject(col))
+          .map((col) => ({
+            key: col.key,
+            type: col.type,
+            title: col.title || col.key,
+            required: Boolean(col.required),
+            ...(Array.isArray(col.options) ? { options: col.options } : {}),
+          })),
+      } : {}),
+      ...(field.default !== undefined ? { default: field.default } : {}),
+    }));
+}
+
+/**
+ * v20.21.0：动态表单 payload 构建（发起与退回重提共用）
+ * 返回 { payload } 或 { error, missingFields? }
+ */
+async function buildDynamicFormPayload(client, body, actor, flow, existingPayload, typeLabel) {
+  const rawSchema = Array.isArray(flow?.form_schema) ? flow.form_schema : [];
+  const formSchema = normalizeFormSchema(rawSchema);
+  const formDataRaw = isPlainObject(body.form_data) ? body.form_data : {};
+  const existing = isPlainObject(existingPayload) ? existingPayload : {};
+
+  const missingFields = formSchema.filter((field) => (
+    field.required && isFieldValueMissing(field, formDataRaw[field.key])
+  ));
+  if (missingFields.length > 0) {
+    return {
+      error: `缺少必填字段：${missingFields.map((field) => field.title || field.key).join('、')}`,
+      missingFields: missingFields.map((field) => ({
+        key: field.key,
+        title: field.title || field.key,
+      })),
+    };
+  }
+
+  const formData = {};
+  const attachmentIdSet = new Set(normalizeAttachmentIdList(body.attachmentIds));
+  for (const field of formSchema) {
+    if (field.type === 'description') continue; // 说明文字不存入 form_data
+    const value = formDataRaw[field.key];
+    if (field.type === 'attachment') {
+      const ids = normalizeAttachmentIdList(value);
+      ids.forEach((id) => attachmentIdSet.add(id));
+      formData[field.key] = ids;
+    } else if (field.type === 'checkbox') {
+      if (value !== undefined) {
+        formData[field.key] = (Array.isArray(value) ? value : [value])
+          .map((item) => String(item))
+          .filter(Boolean);
+      }
+    } else if (field.type === 'dateRange') {
+      if (isPlainObject(value)) {
+        formData[field.key] = {
+          start: String(value.start || ''),
+          end: String(value.end || ''),
+        };
+      }
+    } else if (field.type === 'table') {
+      const normalizedTable = normalizeTableValue(field, value);
+      if (normalizedTable.error) {
+        return { error: normalizedTable.error };
+      }
+      formData[field.key] = normalizedTable.value;
+    } else if (value !== undefined) {
+      formData[field.key] = value;
+    }
+  }
+
+  // user 类型 form_data 只存 id，额外快照姓名便于详情展示
+  const userIds = [...new Set(
+    formSchema
+      .filter((field) => field.type === 'user' && formData[field.key] !== undefined && formData[field.key] !== '')
+      .map((field) => String(formData[field.key]).trim())
+      .filter(Boolean),
+  )];
+  const numericUserIds = userIds.map(Number).filter((num) => Number.isInteger(num) && num > 0);
+  const userLabels = {};
+  if (numericUserIds.length > 0) {
+    const { data: labelUsers, error: labelError } = await client
+      .from('sys_users')
+      .select('id, name')
+      .in('id', numericUserIds);
+    if (!labelError) {
+      for (const user of labelUsers || []) {
+        userLabels[String(user.id)] = user.name || '';
+      }
+    }
+  }
+
+  const loaded = await loadAttachments(client, [...attachmentIdSet], actor);
+  if (loaded.error) {
+    return { error: loaded.error.message };
+  }
+
+  const firstTextField = formSchema.find((field) => field.type === 'text');
+  const firstTextValue = firstTextField && formDataRaw[firstTextField.key] !== undefined &&
+    formDataRaw[firstTextField.key] !== null
+    ? String(formDataRaw[firstTextField.key]).trim()
+    : '';
+  const title = firstTextValue || String(body.title || '').trim()
+    || String(existing.title || '').trim() || String(flow.name || '').trim();
+  if (!title) {
+    return { error: '审批标题不能为空' };
+  }
+
+  const reservedKeys = new Set([
+    'title', 'type', 'content', 'attachmentIds', 'attachments',
+    'form_data', 'form_schema', 'flow_name', 'user_labels', 'resolved_steps',
+  ]);
+  const existingExtra = Object.fromEntries(
+    Object.entries(existing).filter(([key]) => !reservedKeys.has(key)),
+  );
+  const incomingExtra = isPlainObject(body.payload)
+    ? Object.fromEntries(Object.entries(body.payload).filter(([key]) => !reservedKeys.has(key)))
+    : {};
+
+  const resolvedTypeLabel = typeLabel
+    || String(existing.type || '').trim()
+    || BUSINESS_TO_TYPE[flow.business_type]
+    || String(flow.business_type || '');
+
+  return {
+    payload: {
+      ...existingExtra,
+      ...incomingExtra,
+      title,
+      type: resolvedTypeLabel,
+      content: body.content !== undefined
+        ? String(body.content || '').trim()
+        : String(existing.content || '').trim(),
+      form_data: formData,
+      form_schema: formSchema,
+      flow_name: flow.name || '',
+      user_labels: userLabels,
+      attachmentIds: loaded.attachmentIds,
+      attachments: loaded.attachments,
+    },
+  };
+}
+
 function respondRpc(res, rpcData, rpcError, context = '审批操作') {
   if (rpcError) {
     if (isMissingEngineError(rpcError)) return sendEngineNotInitialized(res);
@@ -1963,126 +2118,22 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
 
       if (rawSchema.length > 0) {
         // ── 新版动态表单 ──
-        const formDataRaw = isPlainObject(body.form_data) ? body.form_data : {};
-        const formSchema = rawSchema
-          .filter((field) => isPlainObject(field) && typeof field.key === 'string' && field.key)
-          .map((field) => ({
-            key: field.key,
-            type: field.type,
-            title: field.title || field.key,
-            required: field.type === 'description' ? false : Boolean(field.required),
-            colSpan: normalizeColSpan(field.colSpan),
-            ...(field.placeholder !== undefined ? { placeholder: field.placeholder } : {}),
-            ...(Array.isArray(field.options) ? { options: field.options } : {}),
-            ...(Array.isArray(field.columns) ? {
-              columns: field.columns
-                .filter((col) => isPlainObject(col))
-                .map((col) => ({
-                  key: col.key,
-                  type: col.type,
-                  title: col.title || col.key,
-                  required: Boolean(col.required),
-                  ...(Array.isArray(col.options) ? { options: col.options } : {}),
-                })),
-            } : {}),
-            ...(field.default !== undefined ? { default: field.default } : {}),
-          }));
-
-        const missingFields = formSchema.filter((field) => (
-          field.required && isFieldValueMissing(field, formDataRaw[field.key])
-        ));
-        if (missingFields.length > 0) {
+        const builtDynamic = await buildDynamicFormPayload(
+          supabaseAdmin,
+          body,
+          actor,
+          flow,
+          null,
+          typeLabel,
+        );
+        if (builtDynamic.error) {
           return res.status(400).json({
             success: false,
-            error: `缺少必填字段：${missingFields.map((field) => field.title || field.key).join('、')}`,
-            missingFields: missingFields.map((field) => ({
-              key: field.key,
-              title: field.title || field.key,
-            })),
+            error: builtDynamic.error,
+            ...(builtDynamic.missingFields ? { missingFields: builtDynamic.missingFields } : {}),
           });
         }
-
-        const formData = {};
-        const attachmentIdSet = new Set(normalizeAttachmentIdList(body.attachmentIds));
-        for (const field of formSchema) {
-          if (field.type === 'description') continue; // 说明文字不存入 form_data
-          const value = formDataRaw[field.key];
-          if (field.type === 'attachment') {
-            const ids = normalizeAttachmentIdList(value);
-            ids.forEach((id) => attachmentIdSet.add(id));
-            formData[field.key] = ids;
-          } else if (field.type === 'checkbox') {
-            if (value !== undefined) {
-              formData[field.key] = (Array.isArray(value) ? value : [value])
-                .map((item) => String(item))
-                .filter(Boolean);
-            }
-          } else if (field.type === 'dateRange') {
-            if (isPlainObject(value)) {
-              formData[field.key] = {
-                start: String(value.start || ''),
-                end: String(value.end || ''),
-              };
-            }
-          } else if (field.type === 'table') {
-            const normalizedTable = normalizeTableValue(field, value);
-            if (normalizedTable.error) {
-              return res.status(400).json({ success: false, error: normalizedTable.error });
-            }
-            formData[field.key] = normalizedTable.value;
-          } else if (value !== undefined) {
-            formData[field.key] = value;
-          }
-        }
-
-        // v20.18.0：user 类型 form_data 只存 id，额外快照姓名便于详情展示
-        const userIds = [...new Set(
-          formSchema
-            .filter((field) => field.type === 'user' && formData[field.key] !== undefined && formData[field.key] !== '')
-            .map((field) => String(formData[field.key]).trim())
-            .filter(Boolean),
-        )];
-        const numericUserIds = userIds.map(Number).filter((num) => Number.isInteger(num) && num > 0);
-        const userLabels = {};
-        if (numericUserIds.length > 0) {
-          const { data: labelUsers, error: labelError } = await supabaseAdmin
-            .from('sys_users')
-            .select('id, name')
-            .in('id', numericUserIds);
-          if (!labelError) {
-            for (const user of labelUsers || []) {
-              userLabels[String(user.id)] = user.name || '';
-            }
-          }
-        }
-
-        const loaded = await loadAttachments(supabaseAdmin, [...attachmentIdSet], actor);
-        if (loaded.error) {
-          return res.status(400).json({ success: false, error: loaded.error.message });
-        }
-
-        const firstTextField = formSchema.find((field) => field.type === 'text');
-        const firstTextValue = firstTextField && formDataRaw[firstTextField.key] !== undefined &&
-          formDataRaw[firstTextField.key] !== null
-          ? String(formDataRaw[firstTextField.key]).trim()
-          : '';
-        const title = firstTextValue || String(body.title || '').trim() || String(flow.name || '').trim();
-        if (!title) {
-          return res.status(400).json({ success: false, error: '审批标题不能为空' });
-        }
-
-        payload = {
-          ...(isPlainObject(body.payload) ? body.payload : {}),
-          title,
-          type: typeLabel,
-          content: String(body.content || '').trim(),
-          form_data: formData,
-          form_schema: formSchema,
-          flow_name: flow.name || '',
-          user_labels: userLabels,
-          attachmentIds: loaded.attachmentIds,
-          attachments: loaded.attachments,
-        };
+        payload = builtDynamic.payload;
       } else {
         // ── 旧版默认表单（form_schema 为空） ──
         const title = String(body.title || '').trim();
@@ -2448,24 +2499,92 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
         return res.status(409).json({ success: false, error: '仅「已退回」的审批可以修改后重新提交' });
       }
 
-      const built = await buildPayload(
+      const body = req.body || {};
+      const flowId = existing.flow_id !== null && existing.flow_id !== undefined
+        ? parsePositiveId(existing.flow_id)
+        : null;
+      if (!flowId) {
+        return res.status(400).json({ success: false, error: '审批流模板不存在，无法重新提交' });
+      }
+
+      let flowRes = await supabaseAdmin
+        .from('approval_flows')
+        .select('id, name, business_type, steps, form_schema')
+        .eq('id', flowId)
+        .maybeSingle();
+      if (flowRes.error && isMissingFlowDesignerColumn(flowRes.error)) {
+        flowRes = await supabaseAdmin
+          .from('approval_flows')
+          .select('id, name, business_type, steps')
+          .eq('id', flowId)
+          .maybeSingle();
+        if (!flowRes.error && flowRes.data) flowRes.data.form_schema = [];
+      }
+      if (flowRes.error) {
+        if (isMissingEngineError(flowRes.error)) return sendEngineNotInitialized(res);
+        throw flowRes.error;
+      }
+      if (!flowRes.data) {
+        return res.status(400).json({ success: false, error: '审批流模板不存在或已删除，无法重新提交' });
+      }
+      const flow = flowRes.data;
+      const rawSchema = Array.isArray(flow.form_schema) ? flow.form_schema : [];
+      const typeLabel = BUSINESS_TO_TYPE[existing.business_type]
+        || String(existing.payload?.type || existing.business_type || '');
+
+      let payload;
+      if (rawSchema.length > 0) {
+        // v20.21.0：退回重提同样走动态表单校验与规范化
+        const builtDynamic = await buildDynamicFormPayload(
+          supabaseAdmin,
+          body,
+          actor,
+          flow,
+          existing.payload,
+          typeLabel,
+        );
+        if (builtDynamic.error) {
+          return res.status(400).json({
+            success: false,
+            error: builtDynamic.error,
+            ...(builtDynamic.missingFields ? { missingFields: builtDynamic.missingFields } : {}),
+          });
+        }
+        payload = builtDynamic.payload;
+      } else {
+        // ── 旧版默认表单 ──
+        const built = await buildPayload(
+          supabaseAdmin,
+          body,
+          actor,
+          existing.payload,
+          existing.business_type,
+        );
+        if (built.error) {
+          return res.status(400).json({ success: false, error: built.error });
+        }
+        if (!built.payload.title) {
+          return res.status(400).json({ success: false, error: '审批标题不能为空' });
+        }
+        payload = built.payload;
+      }
+
+      // v20.21.0：退回重提重新解析审批人（role / self_select），刷新 resolved_steps
+      const approverResolution = await resolveFlowStepsForSubmission(
         supabaseAdmin,
-        req.body || {},
-        actor,
-        existing.payload,
-        existing.business_type,
+        flow.steps,
+        body.approverSelections,
       );
-      if (built.error) {
-        return res.status(400).json({ success: false, error: built.error });
+      if (approverResolution.notInitialized) return sendRolesNotInitialized(res);
+      if (approverResolution.error) {
+        return res.status(400).json({ success: false, error: approverResolution.error });
       }
-      if (!built.payload.title) {
-        return res.status(400).json({ success: false, error: '审批标题不能为空' });
-      }
+      payload.resolved_steps = approverResolution.steps;
 
       const { data, error } = await supabaseAdmin.rpc('resubmit_request', {
         p_request_id: requestId,
         p_user_id: actor.id,
-        p_payload: built.payload,
+        p_payload: payload,
       });
       return respondRpc(res, data, error, '重新提交审批');
     } catch (err) {
