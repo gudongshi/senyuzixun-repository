@@ -1188,4 +1188,163 @@ test.describe('审批流模板设计器 Phase A', () => {
       await hardDeleteFlow(request, Number(flow.id));
     }
   });
+
+  // ============================================================
+  // v20.24.0：条件值类型校验 + 模板复制
+  // ============================================================
+  test('v20.24.0 保存校验：number 字段条件 value 非数字 → 400', async ({ request }) => {
+    const resp = await request.post('/api/oa/approval-flow-defs', {
+      headers: auth(ADMIN),
+      data: buildFlowBody({
+        form_schema: [
+          { key: 'reason', type: 'text', title: '申请事由', required: true },
+          { key: 'amount', type: 'number', title: '金额', required: true },
+          { key: 'request_date', type: 'date', title: '申请日期', required: false },
+        ],
+        steps: [
+          {
+            key: 'step_1',
+            kind: 'approval',
+            name: '财务审批',
+            approver: { type: 'user', id: '18' },
+            conditions: [{ field: 'amount', op: 'gt', value: 'abc' }],
+          },
+        ],
+      }),
+    });
+    const json = await resp.json();
+    expect(resp.status(), JSON.stringify(json)).toBe(400);
+    expect(json.success).toBe(false);
+    expect(json.error).toContain('必须为有效数字');
+
+    // date 字段非法日期同样拒绝
+    const dateResp = await request.post('/api/oa/approval-flow-defs', {
+      headers: auth(ADMIN),
+      data: buildFlowBody({
+        form_schema: [
+          { key: 'reason', type: 'text', title: '申请事由', required: true },
+          { key: 'request_date', type: 'date', title: '申请日期', required: false },
+        ],
+        steps: [
+          {
+            key: 'step_1',
+            kind: 'approval',
+            name: '财务审批',
+            approver: { type: 'user', id: '18' },
+            conditions: [{ field: 'request_date', op: 'gt', value: '2026-02-30' }],
+          },
+        ],
+      }),
+    });
+    const dateJson = await dateResp.json();
+    expect(dateResp.status(), JSON.stringify(dateJson)).toBe(400);
+    expect(dateJson.success).toBe(false);
+    expect(dateJson.error).toContain('必须为 YYYY-MM-DD');
+  });
+
+  test('v20.24.0 模板复制：列表复制按钮预填并保存副本', async ({ page, request }) => {
+    const original = await createFlow(request, branchFlowOverrides({
+      description: '复制源模板',
+      steps: [
+        {
+          key: 'branch_copy',
+          kind: 'branch',
+          name: '按部门分流',
+          branches: [
+            {
+              key: 'b_admin',
+              name: '行政部',
+              isDefault: false,
+              conditions: [{ field: 'dept', op: 'eq', value: '行政部' }],
+              steps: [leafApproval('admin_step_1', '行政经理审批', '4')],
+            },
+            {
+              key: 'b_hr',
+              name: '人事部',
+              isDefault: false,
+              conditions: [{ field: 'dept', op: 'eq', value: '人事部' }],
+              steps: [leafApproval('hr_step_1', '人事经理审批', '18')],
+            },
+          ],
+        },
+      ],
+    }));
+    const originalDetailResp = await request.get(`/api/oa/approval-flow-defs/${original.id}`, {
+      headers: auth(ADMIN),
+    });
+    const originalDetailJson = await originalDetailResp.json();
+    expect(originalDetailResp.status(), JSON.stringify(originalDetailJson)).toBe(200);
+    const originalDetail = originalDetailJson.data;
+
+    let copiedId = 0;
+    try {
+      await page.context().addCookies([
+        { name: 'token', value: signJwt(ADMIN), domain: 'localhost', path: '/' },
+      ]);
+      await page.route('**/api/dingtalk/me', (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            success: true,
+            user: {
+              id: ADMIN.id,
+              userId: ADMIN.userId,
+              user_id: ADMIN.userId,
+              name: ADMIN.name,
+              role: 'super_admin',
+            },
+          }),
+        })
+      );
+
+      await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+      await expandSidebarGroup(page, 'system');
+      await page.click('text=⚙️ 审批流设计');
+
+      const originalRow = page.getByTestId(`oa-flow-row-${original.id}`);
+      await expect(originalRow).toBeVisible({ timeout: 10000 });
+      await page.getByTestId(`oa-flow-duplicate-${original.id}`).click();
+
+      // 预填原模板内容
+      await expect(page.getByTestId('oa-flow-name')).toHaveValue(`${original.name}（副本）`);
+      await expect(page.getByTestId('oa-flow-category')).toHaveValue(originalDetail.category);
+      await expect(page.getByPlaceholder('可选，说明该审批流的适用场景')).toHaveValue('复制源模板');
+      await page.getByTestId('oa-flow-tab-2').click();
+      await expect(page.getByTestId('oa-field-row-dept')).toBeVisible();
+      await page.getByTestId('oa-flow-tab-3').click();
+      await expect(page.getByTestId('oa-branch-node-0')).toContainText('按部门分流');
+
+      // 改名保存
+      await page.getByTestId('oa-flow-tab-1').click();
+      const copyName = `[E2E] 复制副本-${Date.now()}`;
+      await page.getByTestId('oa-flow-name').fill(copyName);
+      const postResponsePromise = page.waitForResponse(
+        (resp) => resp.url().endsWith('/api/oa/approval-flow-defs') && resp.request().method() === 'POST',
+      );
+      await page.getByTestId('oa-flow-save').click();
+      const postResponse = await postResponsePromise;
+      const postJson = await postResponse.json();
+      expect(postResponse.status(), JSON.stringify(postJson)).toBe(200);
+      copiedId = Number(postJson.data.id);
+      createdFlowIds.add(copiedId);
+
+      // 列表出现副本
+      await expect(page.getByTestId(`oa-flow-row-${copiedId}`)).toContainText(copyName, { timeout: 10000 });
+
+      // 副本与原模板 steps 一致（key 一致）
+      const copyDetailResp = await request.get(`/api/oa/approval-flow-defs/${copiedId}`, {
+        headers: auth(ADMIN),
+      });
+      const copyDetailJson = await copyDetailResp.json();
+      expect(copyDetailResp.status(), JSON.stringify(copyDetailJson)).toBe(200);
+      expect(copyDetailJson.data.name).toBe(copyName);
+      expect(copyDetailJson.data.steps).toEqual(originalDetail.steps);
+      expect(copyDetailJson.data.form_schema).toEqual(originalDetail.form_schema);
+    } finally {
+      if (copiedId) await hardDeleteFlow(request, copiedId);
+      await hardDeleteFlow(request, Number(original.id));
+    }
+  });
 });

@@ -1035,6 +1035,71 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     console.log('✅ 冒烟测试通过：分支节点卡片渲染、展开/收起、条件摘要正常');
   });
 
+  test('OA 审批发起 → 条件步骤执行预览随表单实时更新', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+    await page.route(/\/api\/oa\/approval-flows$/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [
+            {
+              id: 907,
+              name: '条件预览流程',
+              description: '金额大于 5 万增加财务总监',
+              category: '财务管理',
+              business_type: 'other',
+              is_active: true,
+              steps: [
+                {
+                  key: 'step_1',
+                  kind: 'approval',
+                  name: '部门负责人审批',
+                  approver: { type: 'user', id: '4' },
+                },
+                {
+                  key: 'step_2',
+                  kind: 'approval',
+                  name: '财务总监审批',
+                  approver: { type: 'user', id: '18' },
+                  conditions: [{ field: 'amount', op: 'gt', value: 50000 }],
+                },
+              ],
+              form_schema: [
+                { key: 'reason', type: 'text', title: '申请事由', required: true, colSpan: 6 },
+                { key: 'amount', type: 'number', title: '金额', required: true, colSpan: 6 },
+              ],
+            },
+          ],
+        }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await expandSidebarGroup(page, 'admin');
+    await page.getByRole('button', { name: '📋 OA 审批' }).click();
+    await page.getByRole('button', { name: '发起审批' }).click();
+    await page.getByTestId('oa-flow-picker').waitFor({ state: 'visible', timeout: 10000 });
+    await page.getByTestId('oa-flow-card-907').click();
+
+    const preview = page.getByTestId('oa-preview-steps');
+    await expect(preview).toBeVisible({ timeout: 10000 });
+    await expect(preview).toContainText('1. 部门负责人审批');
+    await expect(preview).not.toContainText('财务总监审批');
+
+    await page.getByTestId('oa-form-input-amount').fill('60000');
+    await expect(preview).toContainText('1. 部门负责人审批 → 2. 财务总监审批');
+
+    await page.getByTestId('oa-form-input-amount').fill('10000');
+    await expect(preview).not.toContainText('财务总监审批');
+
+    console.log('✅ 冒烟测试通过：条件步骤执行预览随表单实时更新正常');
+  });
+
   test('OA 审批发起 → 动态审批人选择器校验与 approverSelections 提交', async ({ page }) => {
     await page.context().addCookies([
       { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
@@ -2792,8 +2857,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByTestId('nav-group-system')).toContainText('审批流设计');
     await page.getByTestId('nav-group-toggle-system').click();
 
-    // v20.23.0 版本号
-    await expect(page.getByText('System v20.23.0')).toBeVisible();
+    // v20.24.0 版本号
+    await expect(page.getByText('System v20.24.0')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, type ReactNode, type Dispatch, type SetStateAction, type ChangeEvent } from 'react';
+import { useState, useEffect, useCallback, useMemo, type ReactNode, type Dispatch, type SetStateAction, type ChangeEvent } from 'react';
 import { toast } from 'sonner';
 import {
   FileText, Send, CheckCircle, Ban, Loader2, Plus,
@@ -228,6 +228,82 @@ function getDynamicApproverNeeds(
 
   visitSteps(flow.steps);
   return needs;
+}
+
+// ============================================================
+// v20.24.0：发起页/重提页步骤执行预览（乐观预判，与后端展开规则一致）
+// ============================================================
+function flowHasConditionalSteps(flow: FlowDefLite | null): boolean {
+  if (!flow || !Array.isArray(flow.steps)) return false;
+  return flow.steps.some((step) => {
+    if (!step || typeof step !== 'object') return false;
+    if (String(step.kind || 'approval').trim() === 'branch') return true;
+    return Array.isArray(step.conditions) && step.conditions.length > 0;
+  });
+}
+
+export interface PreviewStepItem {
+  key?: string;
+  kind: string;
+  name: string;
+}
+
+function previewResolvedSteps(
+  flow: FlowDefLite | null,
+  formData?: Record<string, any> | null,
+): PreviewStepItem[] {
+  if (!flow || !Array.isArray(flow.steps)) return [];
+  const safeFormData = formData || {};
+  const previewSteps: PreviewStepItem[] = [];
+
+  const visitSteps = (steps: FlowStepLite[]) => {
+    for (const step of steps) {
+      if (!step || typeof step !== 'object') continue;
+      const kind = String(step.kind || 'approval').trim();
+      if (kind === 'branch') {
+        const branches = Array.isArray(step.branches) ? step.branches : [];
+        let matchedBranch: FlowBranchLite | null = null;
+        for (const branch of branches) {
+          if (!branch || typeof branch !== 'object' || branch.isDefault) continue;
+          if (evaluateConditions(branch.conditions, safeFormData)) {
+            matchedBranch = branch;
+            break;
+          }
+        }
+        if (!matchedBranch) {
+          matchedBranch = branches.find((branch) => branch && typeof branch === 'object' && branch.isDefault) || null;
+        }
+        if (matchedBranch) {
+          visitSteps(Array.isArray(matchedBranch.steps) ? matchedBranch.steps : []);
+        }
+        continue;
+      }
+      if (!evaluateConditions(step.conditions, safeFormData)) continue;
+      const name = String(step.name || '').trim() || (kind === 'cc' ? '抄送步骤' : '审批步骤');
+      previewSteps.push({ key: step.key, kind, name });
+    }
+  };
+
+  visitSteps(flow.steps);
+  return previewSteps;
+}
+
+function StepPreviewBanner({ steps }: { steps: PreviewStepItem[] }) {
+  return (
+    <div
+      data-testid="oa-preview-steps"
+      className="mb-5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs text-slate-600"
+    >
+      {steps.length > 0 ? (
+        <span>
+          📋 根据当前表单，将执行以下步骤：
+          {steps.map((step, index) => `${index + 1}. ${step.name}`).join(' → ')}
+        </span>
+      ) : (
+        <span className="text-amber-700">⚠️ 当前表单所有审批步骤条件不满足，无法发起</span>
+      )}
+    </div>
+  );
 }
 
 interface OaUserOption {
@@ -1047,12 +1123,29 @@ export default function OAApproval() {
   // v20.20.0：需要发起人选择的动态审批人步骤
   // v20.22.0：按当前 formData 乐观过滤条件步骤
   const dynamicApproverNeeds = getDynamicApproverNeeds(selectedFlow, formData);
+  // v20.24.0：步骤执行预览（仅当流程含 conditions 或 branch 节点时显示/计算）
+  const selectedFlowHasConditional = useMemo(
+    () => flowHasConditionalSteps(selectedFlow),
+    [selectedFlow],
+  );
+  const selectedPreviewSteps = useMemo(
+    () => (selectedFlowHasConditional ? previewResolvedSteps(selectedFlow, formData) : []),
+    [selectedFlow, selectedFlowHasConditional, formData],
+  );
 
   // v20.21.0：重提弹窗对应的动态表单与动态审批人
   const resubmitSchema: FlowFormField[] = resubmitFlow && Array.isArray(resubmitFlow.form_schema)
     ? resubmitFlow.form_schema
     : [];
   const resubmitApproverNeeds = getDynamicApproverNeeds(resubmitFlow, resubmitFormData);
+  const resubmitFlowHasConditional = useMemo(
+    () => flowHasConditionalSteps(resubmitFlow),
+    [resubmitFlow],
+  );
+  const resubmitPreviewSteps = useMemo(
+    () => (resubmitFlowHasConditional ? previewResolvedSteps(resubmitFlow, resubmitFormData) : []),
+    [resubmitFlow, resubmitFlowHasConditional, resubmitFormData],
+  );
 
   // v20.18.0：按流程名模糊搜索 + 按 category 分组（与设计器列表一致的白名单顺序）
   const searchedFlows = flowSearch.trim()
@@ -1938,7 +2031,7 @@ export default function OAApproval() {
             <p className="text-xs text-slate-500 mt-0.5">通用审批流引擎 · 多级审批 · 附件存阿里云 OSS</p>
           </div>
           <div className="ml-auto">
-            <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-600 font-mono font-medium border border-emerald-100">v20.23.0</span>
+            <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-600 font-mono font-medium border border-emerald-100">v20.24.0</span>
           </div>
         </div>
       </div>
@@ -2535,6 +2628,11 @@ export default function OAApproval() {
               </>
             )}
 
+            {/* v20.24.0：步骤执行预览（表单底部、审批人选择区块上方） */}
+            {selectedFlow && selectedFlowHasConditional && (
+              <StepPreviewBanner steps={selectedPreviewSteps} />
+            )}
+
             {/* v20.20.0：动态审批人选择区（v20.21.0 移到表单下方，对齐钉钉顺序） */}
             {selectedFlow && dynamicApproverNeeds.length > 0 && (
               <ApproverSelectionBlock
@@ -2707,6 +2805,10 @@ export default function OAApproval() {
                       )}
                     </div>
                   </>
+                )}
+
+                {resubmitFlow && resubmitFlowHasConditional && (
+                  <StepPreviewBanner steps={resubmitPreviewSteps} />
                 )}
 
                 {resubmitFlow && resubmitApproverNeeds.length > 0 && (

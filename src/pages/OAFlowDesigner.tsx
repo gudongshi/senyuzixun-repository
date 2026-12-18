@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import {
-  Plus, Edit, Trash2, ArrowUp, ArrowDown, Loader2, X, Search,
+  Plus, Edit, Trash2, Copy, ArrowUp, ArrowDown, Loader2, X, Search,
   Settings, Save, ChevronLeft, ChevronRight, ChevronDown, FileText, ListChecks,
   UserCheck, Bell, Sparkles,
 } from 'lucide-react';
@@ -562,6 +562,52 @@ export default function OAFlowDesigner() {
     }
   };
 
+  // v20.24.0：复制模板——读取详情 → 预填新建编辑器（保留原 step/branch key）
+  const openDuplicate = async (flowId: number) => {
+    if (!isAdmin) {
+      toast.error('仅超级管理员可复制审批流模板');
+      return;
+    }
+    try {
+      const resp = await fetch(`/api/oa/approval-flow-defs/${flowId}`);
+      const json = await resp.json();
+      if (!resp.ok || !json.success) {
+        toast.error(json.error || '加载模板详情失败');
+        return;
+      }
+      const detail: FlowDef = json.data;
+      resetEditor();
+      setEditingId(null);
+      setRefName(`${detail.name || '未命名模板'}（副本）`.slice(0, 100));
+      setRefDescription(detail.description || '');
+      setRefCategory(
+        detail.category && (FLOW_CATEGORIES as readonly string[]).includes(detail.category)
+          ? detail.category
+          : '其他'
+      );
+      setRefBusinessType(
+        detail.business_type && BUSINESS_TYPE_REGEX.test(detail.business_type)
+          ? detail.business_type
+          : DEFAULT_BUSINESS_TYPE
+      );
+      setRefIsActive(true);
+      setFormFields(
+        (Array.isArray(detail.form_schema) ? detail.form_schema : []).map((field) => ({
+          ...field,
+          type: field.type as FieldType,
+          colSpan: normalizeColSpan(field.colSpan),
+        })),
+      );
+      setFlowSteps(
+        (Array.isArray(detail.steps) ? detail.steps : []).map((step: any) => normalizeStepFromApi(step)),
+      );
+      setEditorTab(1);
+      setMode('editor');
+    } catch (err: any) {
+      toast.error('复制模板异常: ' + (err.message || '未知错误'));
+    }
+  };
+
   const handleToggleFlow = async (flow: FlowDef) => {
     if (!isAdmin) return;
     try {
@@ -930,6 +976,13 @@ export default function OAFlowDesigner() {
             return null;
           }
           value = num;
+        } else if (fieldDef?.type === 'date') {
+          const dateStr = String(raw).trim();
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr) || Number.isNaN(Date.parse(dateStr))) {
+            toast.error(`${scopeLabel}第 ${i + 1} 条条件分支的比较值必须为 YYYY-MM-DD`);
+            return null;
+          }
+          value = dateStr;
         }
         nextConditions.push({ field: fieldKey, op, value });
       }
@@ -1544,6 +1597,14 @@ export default function OAFlowDesigner() {
                             className="px-3 py-1.5 rounded-lg bg-white text-slate-600 text-xs font-medium border border-slate-200 hover:bg-slate-50 inline-flex items-center gap-1"
                           >
                             <Edit size={13} /> 编辑
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`oa-flow-duplicate-${flow.id}`}
+                            onClick={() => void openDuplicate(flow.id)}
+                            className="px-3 py-1.5 rounded-lg bg-violet-50 text-violet-700 text-xs font-medium border border-violet-200 hover:bg-violet-100 inline-flex items-center gap-1"
+                          >
+                            <Copy size={13} /> 复制模板
                           </button>
                           <button
                             type="button"

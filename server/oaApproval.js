@@ -54,6 +54,22 @@ function parsePositiveId(value) {
   return Number.isInteger(num) && num > 0 ? num : null;
 }
 
+// v20.24.0：严格解析 YYYY-MM-DD（格式 + 真实日历日期），非法返回 null
+function parseDateOnly(value) {
+  const str = String(value ?? '').trim();
+  if (!TABLE_DATE_REGEX.test(str)) return null;
+  const [year, month, day] = str.split('-').map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (
+    date.getUTCFullYear() !== year
+    || date.getUTCMonth() !== month - 1
+    || date.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return str;
+}
+
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -626,6 +642,15 @@ function validateStepConditions(rawConditions, formSchema, prefix, errors) {
         errors.push(`${condPrefix}（in）的 value 必须为数组`);
         return;
       }
+      // v20.24.0：number / date 类型数组值逐项类型校验
+      if (fieldType === 'number' && cond.value.some((item) => !Number.isFinite(Number(item)))) {
+        errors.push(`${condPrefix}：number 类型字段的比较值必须为有效数字`);
+        return;
+      }
+      if (fieldType === 'date' && cond.value.some((item) => !parseDateOnly(item))) {
+        errors.push(`${condPrefix}：date 类型字段的比较值必须为 YYYY-MM-DD`);
+        return;
+      }
       normalizedValue = cond.value.map((item) => String(item));
     } else if (op === 'exists') {
       if (cond.value !== undefined && typeof cond.value !== 'boolean') {
@@ -640,6 +665,15 @@ function validateStepConditions(rawConditions, formSchema, prefix, errors) {
       }
       if (cond.value === undefined || cond.value === null || String(cond.value).trim() === '') {
         errors.push(`${condPrefix}（${op}）缺少 value`);
+        return;
+      }
+      // v20.24.0：number / date 类型比较值校验，防止“保存成功但条件永远不满足”
+      if (fieldType === 'number' && !Number.isFinite(Number(cond.value))) {
+        errors.push(`${condPrefix}：number 类型字段的比较值必须为有效数字`);
+        return;
+      }
+      if (fieldType === 'date' && !parseDateOnly(cond.value)) {
+        errors.push(`${condPrefix}：date 类型字段的比较值必须为 YYYY-MM-DD`);
         return;
       }
       normalizedValue = cond.value;
