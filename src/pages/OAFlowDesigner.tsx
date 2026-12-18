@@ -2,11 +2,18 @@ import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import {
   Plus, Edit, Trash2, ArrowUp, ArrowDown, Loader2, X, Search,
-  Settings, Save, ChevronLeft, ChevronRight, FileText, ListChecks,
+  Settings, Save, ChevronLeft, ChevronRight, ChevronDown, FileText, ListChecks,
   UserCheck, Bell, Sparkles,
 } from 'lucide-react';
 import { useAuthUser } from '../components/AuthGate';
 import { useAppNavigation } from '../contexts/AppNavigationContext';
+import {
+  allowedOpsForFieldType,
+  CONDITION_OP_LABEL,
+  formatCondition,
+  type ApprovalCondition,
+  type ConditionOp,
+} from '../utils/approvalConditions';
 
 // ============================================================
 // 类型
@@ -56,6 +63,7 @@ interface FlowStepDef {
   name: string;
   approver: FlowStepApprover;
   approver_name?: string;
+  conditions?: ApprovalCondition[];
 }
 
 interface ApprovalRoleOption {
@@ -124,6 +132,7 @@ interface StepModalState {
   keyword: string;
   results: ApproverUser[];
   searching: boolean;
+  conditions: ApprovalCondition[];
 }
 
 const FIELD_TYPES: Array<{ value: FieldType; label: string; icon: string }> = [
@@ -344,6 +353,7 @@ export default function OAFlowDesigner() {
   const [fieldModal, setFieldModal] = useState<FieldModalState | null>(null);
   // 步骤弹窗
   const [stepModal, setStepModal] = useState<StepModalState | null>(null);
+  const [conditionsExpanded, setConditionsExpanded] = useState(false);
   // v20.20.0：审批角色选项
   const [approvalRoles, setApprovalRoles] = useState<ApprovalRoleOption[]>([]);
 
@@ -382,6 +392,7 @@ export default function OAFlowDesigner() {
     setFlowSteps([]);
     setFieldModal(null);
     setStepModal(null);
+    setConditionsExpanded(false);
   };
 
   const openCreate = () => {
@@ -457,6 +468,15 @@ export default function OAFlowDesigner() {
             name: step.name || '',
             approver,
             approver_name: step.approver_name || '',
+            ...(Array.isArray(step.conditions) && step.conditions.length > 0
+              ? {
+                  conditions: step.conditions.map((cond: any) => ({
+                    field: cond?.field || '',
+                    op: cond?.op || 'eq',
+                    value: Array.isArray(cond?.value) ? [...cond.value] : cond?.value,
+                  })),
+                }
+              : {}),
           };
         }),
       );
@@ -703,7 +723,9 @@ export default function OAFlowDesigner() {
       keyword: '',
       results,
       searching: false,
+      conditions: [],
     });
+    setConditionsExpanded(false);
   };
 
   const openEditStep = async (index: number) => {
@@ -715,6 +737,13 @@ export default function OAFlowDesigner() {
       ? String(step.approver.roleId)
       : '';
     const matchedRole = roles.find((role) => String(role.id) === roleId);
+    const existingConditions: ApprovalCondition[] = Array.isArray(step.conditions)
+      ? step.conditions.map((cond) => ({
+          field: cond.field || '',
+          op: cond.op || 'eq',
+          value: Array.isArray(cond.value) ? [...cond.value] : cond.value,
+        }))
+      : [];
     setStepModal({
       index,
       kind: step.kind,
@@ -728,7 +757,52 @@ export default function OAFlowDesigner() {
       keyword: '',
       results,
       searching: false,
+      conditions: existingConditions,
     });
+    setConditionsExpanded(existingConditions.length > 0);
+  };
+
+  const addStepCondition = () => {
+    setStepModal((prev) => (
+      prev
+        ? { ...prev, conditions: [...prev.conditions, { field: '', op: '', value: '' }] }
+        : prev
+    ));
+  };
+
+  const updateStepCondition = (index: number, patch: Partial<ApprovalCondition>) => {
+    setStepModal((prev) => (
+      prev
+        ? {
+            ...prev,
+            conditions: prev.conditions.map((cond, idx) => (
+              idx === index ? { ...cond, ...patch } : cond
+            )),
+          }
+        : prev
+    ));
+  };
+
+  const removeStepCondition = (index: number) => {
+    setStepModal((prev) => (
+      prev ? { ...prev, conditions: prev.conditions.filter((_, idx) => idx !== index) } : prev
+    ));
+  };
+
+  const handleConditionFieldChange = (index: number, fieldKey: string) => {
+    if (!stepModal) return;
+    const prevCond = stepModal.conditions[index];
+    const fieldDef = formFields.find((field) => field.key === fieldKey);
+    const allowedOps = allowedOpsForFieldType(fieldDef?.type);
+    const prevOp = String(prevCond?.op || '');
+    const nextOp = (allowedOps as string[]).includes(prevOp) ? prevOp : (allowedOps[0] || '');
+    const nextValue = nextOp === 'in' ? [] : nextOp === 'exists' ? true : '';
+    updateStepCondition(index, { field: fieldKey, op: nextOp, value: nextValue });
+  };
+
+  const handleConditionOpChange = (index: number, op: string) => {
+    const nextValue = op === 'in' ? [] : op === 'exists' ? true : '';
+    updateStepCondition(index, { op: op as ConditionOp, value: nextValue });
   };
 
   const searchStepApprovers = async (keyword: string) => {
@@ -770,6 +844,46 @@ export default function OAFlowDesigner() {
         ...(stepModal.approverName ? { name: stepModal.approverName } : {}),
       };
     }
+
+    // v20.22.0：校验并规范化条件分支（AND 关系）
+    const nextConditions: ApprovalCondition[] = [];
+    for (let i = 0; i < stepModal.conditions.length; i++) {
+      const cond = stepModal.conditions[i];
+      const fieldKey = String(cond.field || '').trim();
+      const op = String(cond.op || '').trim();
+      if (!fieldKey || !op) {
+        toast.error(`请完善第 ${i + 1} 条条件分支`);
+        return;
+      }
+      const fieldDef = formFields.find((field) => field.key === fieldKey);
+      if (op === 'exists') {
+        nextConditions.push({ field: fieldKey, op, value: cond.value === false ? false : true });
+      } else if (op === 'in') {
+        const list = Array.isArray(cond.value) ? cond.value.map(String).filter(Boolean) : [];
+        if (list.length === 0) {
+          toast.error(`请选择第 ${i + 1} 条条件分支的比较值`);
+          return;
+        }
+        nextConditions.push({ field: fieldKey, op, value: list });
+      } else {
+        const raw = cond.value;
+        if (raw === undefined || raw === null || String(raw).trim() === '') {
+          toast.error(`请填写第 ${i + 1} 条条件分支的比较值`);
+          return;
+        }
+        let value: any = raw;
+        if (fieldDef?.type === 'number') {
+          const num = Number(raw);
+          if (!Number.isFinite(num)) {
+            toast.error(`第 ${i + 1} 条条件分支的比较值必须为数字`);
+            return;
+          }
+          value = num;
+        }
+        nextConditions.push({ field: fieldKey, op, value });
+      }
+    }
+
     const name = stepModal.name.trim() || (stepModal.kind === 'approval' ? '审批步骤' : '抄送步骤');
     const existingKey = stepModal.index !== null ? flowSteps[stepModal.index]?.key : undefined;
     const nextStep: FlowStepDef = {
@@ -778,12 +892,14 @@ export default function OAFlowDesigner() {
       name,
       approver,
       approver_name: approverName,
+      ...(nextConditions.length > 0 ? { conditions: nextConditions } : {}),
     };
     setFlowSteps((prev) => {
       if (stepModal.index === null) return [...prev, nextStep];
       return prev.map((step, index) => (index === stepModal.index ? nextStep : step));
     });
     setStepModal(null);
+    setConditionsExpanded(false);
   };
 
   const moveStep = (index: number, direction: -1 | 1) => {
@@ -906,6 +1022,9 @@ export default function OAFlowDesigner() {
         kind: step.kind,
         name: step.name,
         approver: buildStepApproverPayload(step),
+        ...(Array.isArray(step.conditions) && step.conditions.length > 0
+          ? { conditions: step.conditions }
+          : {}),
       })),
       conditions: [],
     };
@@ -1404,6 +1523,20 @@ export default function OAFlowDesigner() {
                           <UserCheck size={12} />
                           {stepApproverSummary(step)}
                         </p>
+                        {Array.isArray(step.conditions) && step.conditions.length > 0 && (
+                          <p
+                            data-testid={`oa-step-conditions-summary-${index}`}
+                            className="text-[11px] text-violet-600 mt-1 flex items-start gap-1"
+                          >
+                            <ListChecks size={12} className="shrink-0 mt-0.5" />
+                            <span>
+                              条件：{step.conditions.map((cond) => formatCondition(
+                                cond,
+                                formFields.find((field) => field.key === cond.field),
+                              )).join(' 且 ')}
+                            </span>
+                          </p>
+                        )}
                       </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
@@ -1431,8 +1564,8 @@ export default function OAFlowDesigner() {
         {editorTab === 4 && (
           <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center">
             <ListChecks size={40} className="mx-auto text-slate-200" />
-            <p className="mt-3 text-sm text-slate-500">条件分支将在后续版本支持</p>
-            <p className="mt-1 text-xs text-slate-400">Phase A 仅支持按顺序执行的审批步骤与最终通过时抄送</p>
+            <p className="mt-3 text-sm text-slate-500">步骤条件分支已支持</p>
+            <p className="mt-1 text-xs text-slate-400">在「流程设计」中编辑步骤，可配置条件分支（AND 关系），满足条件的步骤才会进入审批链</p>
           </div>
         )}
       </div>
@@ -1740,7 +1873,7 @@ export default function OAFlowDesigner() {
       {/* 步骤弹窗 */}
       {stepModal && (
         <div className="fixed inset-0 z-[70] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setStepModal(null)}>
-          <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full p-6" onClick={(e) => e.stopPropagation()}>
+          <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full p-6 max-h-[92vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-sm font-bold text-slate-800">
                 {stepModal.index === null ? '添加' : '编辑'}{stepModal.kind === 'cc' ? '抄送步骤' : '审批步骤'}
@@ -1908,6 +2041,178 @@ export default function OAFlowDesigner() {
                   <p>发起时可从所有 active 用户中选择</p>
                 </div>
               )}
+
+              {/* v20.22.0：条件分支（可选折叠块，AND 关系） */}
+              <div className="rounded-xl border border-violet-100 bg-violet-50/30 p-3" data-testid="oa-step-conditions-block">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    data-testid="oa-step-conditions-toggle"
+                    onClick={() => setConditionsExpanded((prev) => !prev)}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-violet-700"
+                  >
+                    <ListChecks size={13} />
+                    条件分支（可选）
+                    {stepModal.conditions.length > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-violet-100 text-[10px] text-violet-700">
+                        已配置 {stepModal.conditions.length} 条
+                      </span>
+                    )}
+                    {conditionsExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                  </button>
+                  {conditionsExpanded && (
+                    <button
+                      type="button"
+                      data-testid="oa-step-condition-add"
+                      onClick={addStepCondition}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-violet-700 bg-white border border-violet-200 hover:bg-violet-50"
+                    >
+                      <Plus size={13} /> 添加条件
+                    </button>
+                  )}
+                </div>
+
+                {conditionsExpanded && (
+                  <div className="mt-3 space-y-2">
+                    {stepModal.conditions.length === 0 ? (
+                      <p className="text-[11px] text-slate-500">
+                        未配置条件：该步骤始终执行；多条条件之间为 AND（全部满足才执行）。
+                      </p>
+                    ) : stepModal.conditions.map((cond, condIndex) => {
+                      const fieldDef = formFields.find((field) => field.key === cond.field);
+                      const allowedOps = allowedOpsForFieldType(fieldDef?.type);
+                      const op = String(cond.op || '');
+                      const isIn = op === 'in';
+                      const isExists = op === 'exists';
+                      const selectedInValues: string[] = Array.isArray(cond.value) ? cond.value.map(String) : [];
+                      return (
+                        <div
+                          key={condIndex}
+                          data-testid={`oa-step-condition-row-${condIndex}`}
+                          className="rounded-lg border border-violet-100 bg-white p-2.5 space-y-2"
+                        >
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                            <select
+                              data-testid={`oa-step-condition-field-${condIndex}`}
+                              className={inputClass}
+                              value={cond.field || ''}
+                              onChange={e => handleConditionFieldChange(condIndex, e.target.value)}
+                            >
+                              <option value="">选择字段</option>
+                              {formFields.map((field) => (
+                                <option key={field.key} value={field.key}>
+                                  {field.title || field.key}（{field.key} · {FIELD_TYPE_LABEL[field.type] || field.type}）
+                                </option>
+                              ))}
+                            </select>
+                            <select
+                              data-testid={`oa-step-condition-op-${condIndex}`}
+                              className={inputClass}
+                              value={op}
+                              disabled={!fieldDef || allowedOps.length === 0}
+                              onChange={e => handleConditionOpChange(condIndex, e.target.value)}
+                            >
+                              {!fieldDef ? <option value="">先选择字段</option> : null}
+                              {fieldDef && allowedOps.length === 0 ? <option value="">该字段类型不支持条件</option> : null}
+                              {(fieldDef ? allowedOps : []).map((item) => (
+                                <option key={item} value={item}>{CONDITION_OP_LABEL[item] || item}</option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="flex items-start gap-2">
+                            <div className="flex-1 min-w-0">
+                              {isExists ? (
+                                <select
+                                  data-testid={`oa-step-condition-value-${condIndex}`}
+                                  className={inputClass}
+                                  value={cond.value === false ? 'false' : 'true'}
+                                  onChange={e => updateStepCondition(condIndex, { value: e.target.value === 'true' })}
+                                >
+                                  <option value="true">字段存在（有值）</option>
+                                  <option value="false">字段不存在（为空）</option>
+                                </select>
+                              ) : isIn ? (
+                                <div
+                                  data-testid={`oa-step-condition-value-${condIndex}`}
+                                  className="flex flex-wrap gap-2 py-1"
+                                >
+                                  {(fieldDef?.options || []).map((option) => (
+                                    <label key={option} className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        data-testid={`oa-step-condition-in-${condIndex}-${option}`}
+                                        checked={selectedInValues.includes(option)}
+                                        onChange={e => {
+                                          const next = e.target.checked
+                                            ? [...selectedInValues, option]
+                                            : selectedInValues.filter((item) => item !== option);
+                                          updateStepCondition(condIndex, { value: [...new Set(next)] });
+                                        }}
+                                        className="accent-violet-600"
+                                      />
+                                      {option}
+                                    </label>
+                                  ))}
+                                  {(!fieldDef?.options || fieldDef.options.length === 0) && (
+                                    <span className="text-[11px] text-slate-400">该字段未配置可选项</span>
+                                  )}
+                                </div>
+                              ) : fieldDef?.type === 'number' ? (
+                                <input
+                                  type="number"
+                                  data-testid={`oa-step-condition-value-${condIndex}`}
+                                  className={inputClass}
+                                  value={cond.value ?? ''}
+                                  placeholder="输入数值"
+                                  onChange={e => updateStepCondition(condIndex, { value: e.target.value })}
+                                />
+                              ) : fieldDef?.type === 'date' ? (
+                                <input
+                                  type="date"
+                                  data-testid={`oa-step-condition-value-${condIndex}`}
+                                  className={inputClass}
+                                  value={cond.value ?? ''}
+                                  onChange={e => updateStepCondition(condIndex, { value: e.target.value })}
+                                />
+                              ) : fieldDef?.type === 'select' ? (
+                                <select
+                                  data-testid={`oa-step-condition-value-${condIndex}`}
+                                  className={inputClass}
+                                  value={cond.value ?? ''}
+                                  onChange={e => updateStepCondition(condIndex, { value: e.target.value })}
+                                >
+                                  <option value="">请选择值</option>
+                                  {(fieldDef.options || []).map((option) => (
+                                    <option key={option} value={option}>{option}</option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <input
+                                  type="text"
+                                  data-testid={`oa-step-condition-value-${condIndex}`}
+                                  className={inputClass}
+                                  value={cond.value ?? ''}
+                                  placeholder="输入比较值"
+                                  onChange={e => updateStepCondition(condIndex, { value: e.target.value })}
+                                />
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              data-testid={`oa-step-condition-delete-${condIndex}`}
+                              onClick={() => removeStepCondition(condIndex)}
+                              title="删除条件"
+                              className="p-2 rounded-lg text-red-400 hover:bg-red-50 shrink-0"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
 
             <div className="flex justify-end gap-2 mt-5">

@@ -365,4 +365,253 @@ test.describe('审批流模板设计器 Phase A', () => {
     const deleteOk = await hardDeleteFlow(request, Number(flow.id));
     expect(deleteOk.status()).toBe(200);
   });
+
+  // ============================================================
+  // v20.22.0 Phase B-3：步骤级条件分支
+  // ============================================================
+  test('v20.22.0 条件过滤：amount > 50000 才加入步骤 2', async ({ request }) => {
+    const flow = await createFlow(request, {
+      form_schema: [
+        { key: 'reason', type: 'text', title: '报销事由', required: true },
+        { key: 'amount', type: 'number', title: '报销金额', required: true },
+      ],
+      steps: [
+        { key: 'step_1', kind: 'approval', name: '部门负责人审批', approver: { type: 'user', id: '4' } },
+        {
+          key: 'step_2',
+          kind: 'approval',
+          name: '财务总监审批',
+          approver: { type: 'user', id: '18' },
+          conditions: [{ field: 'amount', op: 'gt', value: 50000 }],
+        },
+      ],
+    });
+    try {
+      // 模板详情保留步骤条件
+      const detailResp = await request.get(`/api/oa/approval-flow-defs/${flow.id}`, {
+        headers: auth(ADMIN),
+      });
+      const detailJson = await detailResp.json();
+      expect(detailResp.status(), JSON.stringify(detailJson)).toBe(200);
+      expect(detailJson.data.steps[1].conditions).toEqual([
+        { field: 'amount', op: 'gt', value: 50000 },
+      ]);
+
+      // amount=10000：条件不满足，只有步骤 1
+      const lowResp = await request.post('/api/oa/approval-requests', {
+        headers: auth(APPLICANT),
+        data: {
+          flow_id: flow.id,
+          form_data: { reason: '小额报销', amount: 10000 },
+        },
+      });
+      const lowJson = await lowResp.json();
+      expect(lowResp.status(), JSON.stringify(lowJson)).toBe(200);
+      expect(lowJson.data.request.payload.resolved_steps).toHaveLength(1);
+      expect(lowJson.data.request.payload.resolved_steps[0].name).toBe('部门负责人审批');
+      expect(lowJson.data.steps).toHaveLength(1);
+      expect(lowJson.data.steps[0].approver_id).toBe('4');
+      expect(lowJson.data.request.current_approver_id).toBe('4');
+      await request.post(`/api/oa/approval-requests/${lowJson.data.request.id}/cancel`, {
+        headers: auth(APPLICANT),
+      });
+
+      // amount=60000：条件满足，步骤 1 + 步骤 2
+      const highResp = await request.post('/api/oa/approval-requests', {
+        headers: auth(APPLICANT),
+        data: {
+          flow_id: flow.id,
+          form_data: { reason: '大额报销', amount: 60000 },
+        },
+      });
+      const highJson = await highResp.json();
+      expect(highResp.status(), JSON.stringify(highJson)).toBe(200);
+      expect(highJson.data.request.payload.resolved_steps).toHaveLength(2);
+      expect(highJson.data.request.payload.resolved_steps.map((s: any) => s.name)).toEqual([
+        '部门负责人审批',
+        '财务总监审批',
+      ]);
+      expect(highJson.data.steps).toHaveLength(2);
+      expect(highJson.data.steps.map((s: any) => s.approver_id)).toEqual(['4', '18']);
+      expect(highJson.data.request.current_approver_id).toBe('4');
+      await request.post(`/api/oa/approval-requests/${highJson.data.request.id}/cancel`, {
+        headers: auth(APPLICANT),
+      });
+    } finally {
+      await hardDeleteFlow(request, Number(flow.id));
+    }
+  });
+
+  test('v20.22.0 条件不满足全部跳过返回 400', async ({ request }) => {
+    const flow = await createFlow(request, {
+      form_schema: [
+        { key: 'amount', type: 'number', title: '报销金额', required: true },
+      ],
+      steps: [
+        {
+          key: 'step_1',
+          kind: 'approval',
+          name: '财务总监审批',
+          approver: { type: 'user', id: '18' },
+          conditions: [{ field: 'amount', op: 'gt', value: 100000 }],
+        },
+      ],
+    });
+    try {
+      const resp = await request.post('/api/oa/approval-requests', {
+        headers: auth(APPLICANT),
+        data: {
+          flow_id: flow.id,
+          form_data: { amount: 10000 },
+        },
+      });
+      const json = await resp.json();
+      expect(resp.status(), JSON.stringify(json)).toBe(400);
+      expect(json.success).toBe(false);
+      expect(json.error).toContain('所有审批步骤条件不满足，无法发起');
+    } finally {
+      await hardDeleteFlow(request, Number(flow.id));
+    }
+  });
+
+  test('v20.22.0 退回重提按新 form_data 重算条件', async ({ request }) => {
+    const flow = await createFlow(request, {
+      form_schema: [
+        { key: 'reason', type: 'text', title: '报销事由', required: true },
+        { key: 'amount', type: 'number', title: '报销金额', required: true },
+      ],
+      steps: [
+        { key: 'step_1', kind: 'approval', name: '部门负责人审批', approver: { type: 'user', id: '4' } },
+        {
+          key: 'step_2',
+          kind: 'approval',
+          name: '财务总监审批',
+          approver: { type: 'user', id: '18' },
+          conditions: [{ field: 'amount', op: 'gt', value: 50000 }],
+        },
+      ],
+    });
+    let requestId: number | null = null;
+    try {
+      // 发起 amount=10000：步骤 2 被跳过
+      const submitResp = await request.post('/api/oa/approval-requests', {
+        headers: auth(APPLICANT),
+        data: {
+          flow_id: flow.id,
+          form_data: { reason: '初始小额', amount: 10000 },
+        },
+      });
+      const submitJson = await submitResp.json();
+      expect(submitResp.status(), JSON.stringify(submitJson)).toBe(200);
+      requestId = submitJson.data.request.id as number;
+      expect(submitJson.data.request.payload.resolved_steps).toHaveLength(1);
+      expect(submitJson.data.steps).toHaveLength(1);
+
+      // 审批人 4 退回
+      const returnResp = await request.put(`/api/oa/approval-requests/${requestId}/return`, {
+        headers: auth(APPROVER_1),
+        data: { reason: '金额调整后可重新提交' },
+      });
+      expect(returnResp.status()).toBe(200);
+
+      // 重提修改 amount=60000：条件重新评估，步骤 2 进入审批链
+      const resubmitResp = await request.put(`/api/oa/approval-requests/${requestId}/resubmit`, {
+        headers: auth(APPLICANT),
+        data: {
+          flow_id: flow.id,
+          form_data: { reason: '已调整为超额', amount: 60000 },
+          attachmentIds: [],
+        },
+      });
+      const resubmitJson = await resubmitResp.json();
+      expect(resubmitResp.status(), JSON.stringify(resubmitJson)).toBe(200);
+      expect(resubmitJson.data.request.payload.form_data.amount).toBe(60000);
+      expect(resubmitJson.data.request.payload.resolved_steps).toHaveLength(2);
+      expect(resubmitJson.data.request.payload.resolved_steps.map((s: any) => s.name)).toEqual([
+        '部门负责人审批',
+        '财务总监审批',
+      ]);
+      expect(resubmitJson.data.steps).toHaveLength(2);
+      expect(resubmitJson.data.steps.map((s: any) => s.approver_id)).toEqual(['4', '18']);
+      expect(resubmitJson.data.request.current_approver_id).toBe('4');
+
+      await request.post(`/api/oa/approval-requests/${requestId}/cancel`, {
+        headers: auth(APPLICANT),
+      });
+    } finally {
+      if (requestId) {
+        try {
+          const detail = await request.get(`/api/oa/approval-requests/${requestId}`, { headers: auth(APPLICANT) });
+          const d = await detail.json();
+          if (d?.data?.request?.status === 'pending') {
+            await request.post(`/api/oa/approval-requests/${requestId}/cancel`, { headers: auth(APPLICANT) });
+          }
+        } catch { /* ignore cleanup */ }
+      }
+      await hardDeleteFlow(request, Number(flow.id));
+    }
+  });
+
+  test('v20.22.0 保存校验：条件 field 不存在于 form_schema → 400', async ({ request }) => {
+    const resp = await request.post('/api/oa/approval-flow-defs', {
+      headers: auth(ADMIN),
+      data: buildFlowBody({
+        steps: [
+          {
+            key: 'step_1',
+            kind: 'approval',
+            name: '部门负责人审批',
+            approver: { type: 'user', id: '4' },
+            conditions: [{ field: 'not_exists', op: 'eq', value: 'x' }],
+          },
+        ],
+      }),
+    });
+    const json = await resp.json();
+    expect(resp.status(), JSON.stringify(json)).toBe(400);
+    expect(json.success).toBe(false);
+    expect(json.error).toContain('不存在于 form_schema');
+  });
+
+  test('v20.22.0 保存校验：条件 op 不在白名单 → 400', async ({ request }) => {
+    const resp = await request.post('/api/oa/approval-flow-defs', {
+      headers: auth(ADMIN),
+      data: buildFlowBody({
+        steps: [
+          {
+            key: 'step_1',
+            kind: 'approval',
+            name: '部门负责人审批',
+            approver: { type: 'user', id: '4' },
+            conditions: [{ field: 'amount', op: 'contains', value: 100 }],
+          },
+        ],
+      }),
+    });
+    const json = await resp.json();
+    expect(resp.status(), JSON.stringify(json)).toBe(400);
+    expect(json.success).toBe(false);
+    expect(json.error).toContain('白名单');
+  });
+
+  test('v20.22.0 保存校验：text 类型字段使用 gt → 400', async ({ request }) => {
+    const resp = await request.post('/api/oa/approval-flow-defs', {
+      headers: auth(ADMIN),
+      data: buildFlowBody({
+        steps: [
+          {
+            key: 'step_1',
+            kind: 'approval',
+            name: '部门负责人审批',
+            approver: { type: 'user', id: '4' },
+            conditions: [{ field: 'reason', op: 'gt', value: 5 }],
+          },
+        ],
+      }),
+    });
+    const json = await resp.json();
+    expect(resp.status(), JSON.stringify(json)).toBe(400);
+    expect(json.success).toBe(false);
+    expect(json.error).toContain('不支持运算符');
+  });
 });

@@ -497,6 +497,160 @@ function normalizeFormSchema(rawSchema) {
     }));
 }
 
+// ============================================================
+// v20.22.0：步骤级条件分支安全求值（白名单 switch，严禁 eval / new Function）
+// ============================================================
+const CONDITION_OPS = ['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'in', 'exists'];
+const CONDITION_OP_SET = new Set(CONDITION_OPS);
+const CONDITION_ALLOWED_OPS_BY_FIELD_TYPE = {
+  number: ['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'exists'],
+  date: ['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'exists'],
+  select: ['eq', 'neq', 'in', 'exists'],
+  text: ['eq', 'neq', 'exists'],
+};
+
+function evaluateCondition(condition, formData) {
+  // 校验条件结构，非法返回 false（保守：不满足则跳过步骤）
+  if (!condition || typeof condition !== 'object') return false;
+  const field = String(condition.field || '').trim();
+  const op = String(condition.op || '').trim();
+  if (!field || !CONDITION_OP_SET.has(op)) return false;
+
+  const rawValue = formData && typeof formData === 'object' ? formData[field] : undefined;
+
+  // exists：判断字段是否有值
+  if (op === 'exists') {
+    const wantExists = condition.value === undefined ? true : Boolean(condition.value);
+    const hasValue = rawValue !== undefined && rawValue !== null && String(rawValue).trim() !== '';
+    return wantExists ? hasValue : !hasValue;
+  }
+
+  // 其他 op：缺失值一律视为不满足
+  if (rawValue === undefined || rawValue === null || String(rawValue).trim() === '') return false;
+
+  // in：数组包含判断（字符串化比较，兼容 select 选项）
+  if (op === 'in') {
+    if (!Array.isArray(condition.value)) return false;
+    return condition.value.some((v) => String(v) === String(rawValue));
+  }
+
+  // 数值 / 日期比较：优先转 Number，NaN 时对 YYYY-MM-DD 日期字符串按字典序比较，其余保守返回 false
+  const numericOps = ['gt', 'gte', 'lt', 'lte'];
+  if (numericOps.includes(op)) {
+    const left = Number(rawValue);
+    const right = Number(condition.value);
+    if (!Number.isNaN(left) && !Number.isNaN(right)) {
+      if (op === 'gt') return left > right;
+      if (op === 'gte') return left >= right;
+      if (op === 'lt') return left < right;
+      if (op === 'lte') return left <= right;
+      return false;
+    }
+    const leftStr = String(rawValue).trim();
+    const rightStr = String(condition.value ?? '').trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(leftStr) && /^\d{4}-\d{2}-\d{2}$/.test(rightStr)) {
+      if (op === 'gt') return leftStr > rightStr;
+      if (op === 'gte') return leftStr >= rightStr;
+      if (op === 'lt') return leftStr < rightStr;
+      if (op === 'lte') return leftStr <= rightStr;
+      return false;
+    }
+    return false;
+  }
+
+  // eq / neq：字符串化比较（兼容 select、text）
+  const leftStr = String(rawValue).trim();
+  const rightStr = String(condition.value ?? '').trim();
+  if (op === 'eq') return leftStr === rightStr;
+  if (op === 'neq') return leftStr !== rightStr;
+  return false;
+}
+
+function evaluateConditions(conditions, formData) {
+  if (!Array.isArray(conditions) || conditions.length === 0) return true;
+  return conditions.every((cond) => evaluateCondition(cond, formData));
+}
+
+/**
+ * v20.22.0：保存模板时校验步骤 conditions 并规范化
+ * 返回规范化后的条件数组，错误追加到 errors
+ */
+function validateStepConditions(rawConditions, formSchema, prefix, errors) {
+  if (rawConditions === undefined || rawConditions === null) return [];
+  if (!Array.isArray(rawConditions)) {
+    errors.push(`${prefix}的 conditions 必须为数组`);
+    return [];
+  }
+  const schemaMap = new Map(formSchema.map((field) => [field.key, field]));
+  const normalized = [];
+
+  rawConditions.forEach((cond, index) => {
+    const condPrefix = `${prefix}的第 ${index + 1} 个条件`;
+    if (!isPlainObject(cond)) {
+      errors.push(`${condPrefix}格式错误`);
+      return;
+    }
+    const fieldKey = String(cond.field ?? '').trim();
+    const op = String(cond.op ?? '').trim();
+    if (!fieldKey) {
+      errors.push(`${condPrefix}缺少字段 field`);
+      return;
+    }
+    const fieldDef = schemaMap.get(fieldKey);
+    if (!fieldDef) {
+      errors.push(`${condPrefix}引用的字段「${fieldKey}」不存在于 form_schema`);
+      return;
+    }
+    const fieldType = String(fieldDef.type || '').trim();
+    const allowedOps = CONDITION_ALLOWED_OPS_BY_FIELD_TYPE[fieldType];
+    if (!allowedOps) {
+      errors.push(`${condPrefix}的字段「${fieldDef.title || fieldKey}」类型 ${fieldType || '未知'} 不支持条件分支`);
+      return;
+    }
+    if (!op) {
+      errors.push(`${condPrefix}缺少运算符 op`);
+      return;
+    }
+    if (!CONDITION_OP_SET.has(op)) {
+      errors.push(`${condPrefix}的运算符「${op}」不在白名单内（${CONDITION_OPS.join(' / ')}）`);
+      return;
+    }
+    if (!allowedOps.includes(op)) {
+      errors.push(`${condPrefix}：${fieldType} 类型字段「${fieldDef.title || fieldKey}」不支持运算符「${op}」`);
+      return;
+    }
+
+    let normalizedValue;
+    if (op === 'in') {
+      if (!Array.isArray(cond.value)) {
+        errors.push(`${condPrefix}（in）的 value 必须为数组`);
+        return;
+      }
+      normalizedValue = cond.value.map((item) => String(item));
+    } else if (op === 'exists') {
+      if (cond.value !== undefined && typeof cond.value !== 'boolean') {
+        errors.push(`${condPrefix}（exists）的 value 必须为布尔值`);
+        return;
+      }
+      normalizedValue = cond.value === undefined ? true : cond.value;
+    } else {
+      if (Array.isArray(cond.value)) {
+        errors.push(`${condPrefix}（${op}）的 value 不能为数组`);
+        return;
+      }
+      if (cond.value === undefined || cond.value === null || String(cond.value).trim() === '') {
+        errors.push(`${condPrefix}（${op}）缺少 value`);
+        return;
+      }
+      normalizedValue = cond.value;
+    }
+
+    normalized.push({ field: fieldKey, op, value: normalizedValue });
+  });
+
+  return normalized;
+}
+
 /**
  * v20.21.0：动态表单 payload 构建（发起与退回重提共用）
  * 返回 { payload } 或 { error, missingFields? }
@@ -879,11 +1033,16 @@ async function validateFlowDefinition(body, client) {
         || (kind === 'approval' ? '审批步骤' : '抄送步骤');
       const stepKey = String(item.key ?? '').trim() || `step_${index + 1}`;
       if (kind === 'approval') approvalStepCount++;
+
+      // v20.22.0：步骤级条件分支校验（AND 条件数组）
+      const stepConditions = validateStepConditions(item.conditions, formSchema, prefix, errors);
+
       steps.push({
         key: stepKey,
         kind,
         name: stepName,
         approver: normalizedApprover,
+        ...(stepConditions.length > 0 ? { conditions: stepConditions } : {}),
       });
     });
     if (approvalStepCount < 1) {
@@ -972,7 +1131,8 @@ async function validateFlowDefinition(body, client) {
 }
 
 // v20.20.0：发起审批前动态解析审批人（user / role auto|manual / self_select）
-async function resolveFlowStepsForSubmission(client, rawSteps, approverSelections) {
+// v20.22.0：支持步骤级 conditions 条件过滤（不满足条件的步骤不进入 resolved_steps）
+async function resolveFlowStepsForSubmission(client, rawSteps, approverSelections, formData) {
   const steps = Array.isArray(rawSteps) ? rawSteps : [];
   if (steps.length === 0) return { error: '审批流模板未配置步骤' };
   const selections = isPlainObject(approverSelections) ? approverSelections : {};
@@ -986,6 +1146,11 @@ async function resolveFlowStepsForSubmission(client, rawSteps, approverSelection
     const stepName = String(step.name || '').trim() || (kind === 'cc' ? '抄送步骤' : '审批步骤');
     const approver = isPlainObject(step.approver) ? step.approver : {};
     const type = String(approver.type || 'user').trim();
+
+    // v20.22.0：先做条件求值，不满足则跳过该步骤（审批与抄送步骤均适用）
+    if (!evaluateConditions(step.conditions, formData)) {
+      continue;
+    }
 
     if (kind !== 'approval') {
       resolvedSteps.push({ ...step, kind, name: stepName });
@@ -1091,6 +1256,14 @@ async function resolveFlowStepsForSubmission(client, rawSteps, approverSelection
       approver_name: step.approver_name || approver.name || '',
     });
     userIdsToResolve.add(resolvedUserId);
+  }
+
+  // v20.22.0：条件过滤后至少保留 1 个审批步骤，否则返回明确错误
+  const resolvedApprovalCount = resolvedSteps.filter(
+    (step) => String(step.kind || 'approval').trim() === 'approval',
+  ).length;
+  if (resolvedApprovalCount === 0) {
+    return { error: '所有审批步骤条件不满足，无法发起' };
   }
 
   // 补齐 approver_name 快照（RPC 仍会再次校验 active 用户）
@@ -2153,10 +2326,12 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
         : null;
 
       // v20.20.0：调用 RPC 前先解析 role / self_select 审批人
+      // v20.22.0：传入 form_data 用于步骤条件分支求值
       const approverResolution = await resolveFlowStepsForSubmission(
         supabaseAdmin,
         flow.steps,
         body.approverSelections,
+        isPlainObject(payload.form_data) ? payload.form_data : {},
       );
       if (approverResolution.notInitialized) return sendRolesNotInitialized(res);
       if (approverResolution.error) {
@@ -2570,10 +2745,12 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
       }
 
       // v20.21.0：退回重提重新解析审批人（role / self_select），刷新 resolved_steps
+      // v20.22.0：重提时按最新 form_data 重新评估步骤条件
       const approverResolution = await resolveFlowStepsForSubmission(
         supabaseAdmin,
         flow.steps,
         body.approverSelections,
+        isPlainObject(payload.form_data) ? payload.form_data : {},
       );
       if (approverResolution.notInitialized) return sendRolesNotInitialized(res);
       if (approverResolution.error) {

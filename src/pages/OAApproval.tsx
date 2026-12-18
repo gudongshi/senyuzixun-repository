@@ -6,6 +6,7 @@ import {
   Trash2, RotateCcw, Undo2, Bell, ChevronLeft, ChevronRight, Search,
 } from 'lucide-react';
 import { matchesPersonKeyword } from '../utils/pinyin';
+import { evaluateConditions } from '../utils/approvalConditions';
 import { useAuthUser } from '../components/AuthGate';
 
 // ============================================================
@@ -102,6 +103,7 @@ interface FlowFormField {
 interface FlowStepLite {
   kind?: string;
   name?: string;
+  conditions?: any[];
   approver?: {
     type?: string;
     id?: string;
@@ -133,11 +135,17 @@ interface DynamicApproverNeed {
   label?: string;
 }
 
-function getDynamicApproverNeeds(flow: FlowDefLite | null): DynamicApproverNeed[] {
+function getDynamicApproverNeeds(
+  flow: FlowDefLite | null,
+  formData?: Record<string, any> | null,
+  ignoreConditions = false,
+): DynamicApproverNeed[] {
   if (!flow || !Array.isArray(flow.steps)) return [];
   const needs: DynamicApproverNeed[] = [];
   flow.steps.forEach((step, index) => {
     if ((step?.kind || 'approval') !== 'approval') return;
+    // v20.22.0：前端乐观预判步骤条件，不满足条件的步骤不展示审批人选择器
+    if (!ignoreConditions && !evaluateConditions(step?.conditions, formData || {})) return;
     const approver = step?.approver;
     if (!approver || typeof approver !== 'object') return;
     const stepName = String(step.name || '').trim() || `第 ${index + 1} 步`;
@@ -978,13 +986,14 @@ export default function OAApproval() {
     ? selectedFlow.form_schema
     : [];
   // v20.20.0：需要发起人选择的动态审批人步骤
-  const dynamicApproverNeeds = getDynamicApproverNeeds(selectedFlow);
+  // v20.22.0：按当前 formData 乐观过滤条件步骤
+  const dynamicApproverNeeds = getDynamicApproverNeeds(selectedFlow, formData);
 
   // v20.21.0：重提弹窗对应的动态表单与动态审批人
   const resubmitSchema: FlowFormField[] = resubmitFlow && Array.isArray(resubmitFlow.form_schema)
     ? resubmitFlow.form_schema
     : [];
-  const resubmitApproverNeeds = getDynamicApproverNeeds(resubmitFlow);
+  const resubmitApproverNeeds = getDynamicApproverNeeds(resubmitFlow, resubmitFormData);
 
   // v20.18.0：按流程名模糊搜索 + 按 category 分组（与设计器列表一致的白名单顺序）
   const searchedFlows = flowSearch.trim()
@@ -1014,7 +1023,8 @@ export default function OAApproval() {
   /** v20.21.0：按流程所需加载 user/department/role 选项（发起页与重提弹窗共用） */
   const loadOptionsForFlow = useCallback(async (flow: FlowDefLite | null) => {
     const schema = flow && Array.isArray(flow.form_schema) ? flow.form_schema : [];
-    const needs = getDynamicApproverNeeds(flow);
+    // 选项加载不按条件过滤，避免表单值变化后缺少可选项
+    const needs = getDynamicApproverNeeds(flow, null, true);
     const tasks: Promise<void>[] = [];
 
     const needsUserOptions = schema.some(field => field.type === 'user')
@@ -1550,6 +1560,7 @@ export default function OAApproval() {
       setResubmitFlow(flow);
 
       const schema = flow && Array.isArray(flow.form_schema) ? flow.form_schema : [];
+      let initializedFormData: Record<string, any> = isRecord(payload.form_data) ? payload.form_data : {};
       if (schema.length > 0) {
         const saved = isRecord(payload.form_data) ? payload.form_data : {};
         const payloadAttachments: OAAttachment[] = Array.isArray(payload.attachments)
@@ -1573,11 +1584,13 @@ export default function OAApproval() {
               .filter((att): att is OAAttachment => Boolean(att));
           }
         }
+        initializedFormData = nextData;
         setResubmitFormData(nextData);
         setResubmitFieldAttachments(nextFieldAttachments);
       }
 
-      const needs = getDynamicApproverNeeds(flow);
+      // v20.22.0：按重提表单值过滤当前需要选择的动态审批人步骤
+      const needs = getDynamicApproverNeeds(flow, initializedFormData);
       if (needs.length > 0) {
         const resolved = Array.isArray(payload.resolved_steps) ? payload.resolved_steps : [];
         const selections: Record<string, string> = {};
@@ -1858,7 +1871,7 @@ export default function OAApproval() {
             <p className="text-xs text-slate-500 mt-0.5">通用审批流引擎 · 多级审批 · 附件存阿里云 OSS</p>
           </div>
           <div className="ml-auto">
-            <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-600 font-mono font-medium border border-emerald-100">v20.21.0</span>
+            <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-600 font-mono font-medium border border-emerald-100">v20.22.0</span>
           </div>
         </div>
       </div>
