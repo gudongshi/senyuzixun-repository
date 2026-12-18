@@ -960,6 +960,202 @@ async function validateFlowDefinition(body, client) {
   const approverIds = [];
   const roleRefs = [];
   let approvalStepCount = 0;
+  // v20.23.0：所有步骤与分支的 key 全局唯一（含分支内部步骤）
+  const seenStepKeys = new Set();
+
+  function registerKey(rawKey, prefix, { requireKey = false } = {}) {
+    const key = String(rawKey ?? '').trim();
+    if (!key) {
+      if (requireKey) errors.push(`${prefix}缺少 key`);
+      return '';
+    }
+    if (seenStepKeys.has(key)) {
+      errors.push(`${prefix}的 key「${key}」重复`);
+      return key;
+    }
+    seenStepKeys.add(key);
+    return key;
+  }
+
+  // v20.22.0：approval / cc 叶子步骤校验（v20.23.0 抽取为函数供分支内部复用）
+  function validateLeafStep(item, prefix, fallbackKey) {
+    if (!isPlainObject(item)) {
+      errors.push(`${prefix}格式错误`);
+      return null;
+    }
+    const kind = String(item.kind || 'approval').trim();
+    if (kind === 'branch') {
+      // v20.23.0：一期限制，分支内部不允许嵌套分支
+      errors.push(`${prefix}：分支内部不允许嵌套分支节点`);
+      return null;
+    }
+    if (!['approval', 'cc'].includes(kind)) {
+      errors.push(`${prefix}的 kind 仅支持 approval / cc`);
+      return null;
+    }
+
+    const approverObj = isPlainObject(item.approver) ? item.approver : null;
+    const approverType = String(approverObj?.type || 'user').trim();
+    if (!['user', 'role', 'self_select'].includes(approverType)) {
+      errors.push(`${prefix}的审批人类型仅支持 user / role / self_select`);
+      return null;
+    }
+    if (kind === 'cc' && approverType !== 'user') {
+      errors.push(`${prefix}抄送步骤仅支持指定用户`);
+      return null;
+    }
+
+    let normalizedApprover;
+    if (approverType === 'role') {
+      const roleId = parsePositiveId(approverObj?.roleId ?? approverObj?.role_id);
+      if (!roleId) {
+        errors.push(`${prefix}的角色引用缺少有效 roleId`);
+      }
+      const selectionModeRaw = approverObj?.selectionMode;
+      const selectionMode = selectionModeRaw === undefined || selectionModeRaw === null || selectionModeRaw === ''
+        ? 'auto'
+        : String(selectionModeRaw).trim();
+      if (!['auto', 'manual'].includes(selectionMode)) {
+        errors.push(`${prefix}的 selectionMode 仅支持 auto / manual`);
+      }
+      normalizedApprover = {
+        type: 'role',
+        roleId: roleId || 0,
+        roleName: String(approverObj?.roleName ?? approverObj?.role_name ?? '').trim(),
+        selectionMode: selectionMode === 'manual' ? 'manual' : 'auto',
+      };
+      if (roleId) roleRefs.push({ prefix, roleId, approver: normalizedApprover });
+    } else if (approverType === 'self_select') {
+      normalizedApprover = {
+        type: 'self_select',
+        label: String(approverObj?.label ?? '').trim() || '请选择审批人',
+      };
+    } else {
+      const approverRaw = approverObj
+        ? approverObj.id
+        : (item.approver_id ?? item.approver);
+      const approverId = approverRaw === undefined || approverRaw === null
+        ? ''
+        : String(approverRaw).trim();
+      if (!approverId) errors.push(`${prefix}缺少审批人`);
+      else approverIds.push(approverId);
+      normalizedApprover = {
+        type: 'user',
+        id: approverId,
+        ...(approverObj && approverObj.name && String(approverObj.name).trim()
+          ? { name: String(approverObj.name).trim() }
+          : {}),
+      };
+    }
+
+    const stepName = String(item.name ?? '').trim()
+      || (kind === 'approval' ? '审批步骤' : '抄送步骤');
+    const stepKey = registerKey(item.key, prefix) || fallbackKey;
+    if (stepKey && !seenStepKeys.has(stepKey)) seenStepKeys.add(stepKey);
+    if (kind === 'approval') approvalStepCount++;
+
+    // v20.22.0：步骤级条件分支校验（AND 条件数组）
+    const stepConditions = validateStepConditions(item.conditions, formSchema, prefix, errors);
+
+    return {
+      key: stepKey,
+      kind,
+      name: stepName,
+      approver: normalizedApprover,
+      ...(stepConditions.length > 0 ? { conditions: stepConditions } : {}),
+    };
+  }
+
+  // v20.23.0：分支节点校验
+  function validateBranchStep(item, prefix, fallbackKey) {
+    const nodeKey = registerKey(item.key, prefix) || fallbackKey;
+    if (nodeKey && !seenStepKeys.has(nodeKey)) seenStepKeys.add(nodeKey);
+
+    const name = String(item.name ?? '').trim();
+    if (!name) {
+      errors.push(`${prefix}缺少分支节点名称`);
+    }
+
+    const rawBranches = item.branches === undefined ? [] : item.branches;
+    if (!Array.isArray(rawBranches) || rawBranches.length < 1) {
+      errors.push(`${prefix}的 branches 至少需要 1 个分支`);
+      return { key: nodeKey, kind: 'branch', name, branches: [] };
+    }
+
+    let defaultBranchCount = 0;
+    const normalizedBranches = [];
+
+    rawBranches.forEach((branch, branchIndex) => {
+      const branchPrefix = `${prefix}的分支第 ${branchIndex + 1} 项`;
+      if (!isPlainObject(branch)) {
+        errors.push(`${branchPrefix}格式错误`);
+        return;
+      }
+
+      const branchKey = registerKey(branch.key, branchPrefix, { requireKey: true });
+      const branchName = String(branch.name ?? '').trim();
+      if (!branchName) {
+        errors.push(`${branchPrefix}缺少分支名称`);
+      }
+
+      const isDefault = Boolean(branch.isDefault);
+      if (isDefault) defaultBranchCount++;
+
+      let branchConditions = [];
+      const rawConditions = branch.conditions;
+      if (isDefault) {
+        // 默认分支忽略 conditions，要求为空
+        if (Array.isArray(rawConditions) && rawConditions.length > 0) {
+          errors.push(`${branchPrefix}为默认分支，conditions 必须为空`);
+        } else if (rawConditions !== undefined && rawConditions !== null && !Array.isArray(rawConditions)) {
+          errors.push(`${branchPrefix}的 conditions 必须为数组`);
+        }
+      } else if (!Array.isArray(rawConditions) || rawConditions.length === 0) {
+        errors.push(`${branchPrefix}的 conditions 至少需要配置 1 条`);
+      } else {
+        branchConditions = validateStepConditions(rawConditions, formSchema, branchPrefix, errors);
+      }
+
+      const rawBranchSteps = Array.isArray(branch.steps) ? branch.steps : [];
+      if (rawBranchSteps.length < 1) {
+        errors.push(`${branchPrefix}的 steps 至少需要 1 个步骤`);
+      }
+      const branchSteps = [];
+      let branchApprovalCount = 0;
+      rawBranchSteps.forEach((subStep, subIndex) => {
+        const subPrefix = `${branchPrefix}第 ${subIndex + 1} 步`;
+        const fallbackSubKey = `${nodeKey || `branch_${branchIndex + 1}`}_${branchKey || `b_${branchIndex + 1}`}_step_${subIndex + 1}`;
+        const normalized = validateLeafStep(subStep, subPrefix, fallbackSubKey);
+        if (normalized) {
+          branchSteps.push(normalized);
+          if (normalized.kind === 'approval') branchApprovalCount++;
+        }
+      });
+      if (rawBranchSteps.length > 0 && branchApprovalCount === 0) {
+        errors.push(`${branchPrefix}至少需要 1 个审批步骤`);
+      }
+
+      normalizedBranches.push({
+        key: branchKey,
+        name: branchName,
+        conditions: branchConditions,
+        isDefault,
+        steps: branchSteps,
+      });
+    });
+
+    if (defaultBranchCount > 1) {
+      errors.push(`${prefix}：分支节点最多只能有一个默认分支`);
+    }
+
+    return {
+      key: nodeKey,
+      kind: 'branch',
+      name,
+      branches: normalizedBranches,
+    };
+  }
+
   if (!Array.isArray(rawSteps)) {
     errors.push('steps 必须为数组');
   } else {
@@ -970,80 +1166,16 @@ async function validateFlowDefinition(body, client) {
         return;
       }
       const kind = String(item.kind || 'approval').trim();
+      if (kind === 'branch') {
+        steps.push(validateBranchStep(item, prefix, `branch_${index + 1}`));
+        return;
+      }
       if (!['approval', 'cc'].includes(kind)) {
-        errors.push(`${prefix}的 kind 仅支持 approval / cc`);
+        errors.push(`${prefix}的 kind 仅支持 approval / cc / branch`);
         return;
       }
-
-      const approverObj = isPlainObject(item.approver) ? item.approver : null;
-      const approverType = String(approverObj?.type || 'user').trim();
-      if (!['user', 'role', 'self_select'].includes(approverType)) {
-        errors.push(`${prefix}的审批人类型仅支持 user / role / self_select`);
-        return;
-      }
-      if (kind === 'cc' && approverType !== 'user') {
-        errors.push(`${prefix}抄送步骤仅支持指定用户`);
-        return;
-      }
-
-      let normalizedApprover;
-      if (approverType === 'role') {
-        const roleId = parsePositiveId(approverObj?.roleId ?? approverObj?.role_id);
-        if (!roleId) {
-          errors.push(`${prefix}的角色引用缺少有效 roleId`);
-        }
-        const selectionModeRaw = approverObj?.selectionMode;
-        const selectionMode = selectionModeRaw === undefined || selectionModeRaw === null || selectionModeRaw === ''
-          ? 'auto'
-          : String(selectionModeRaw).trim();
-        if (!['auto', 'manual'].includes(selectionMode)) {
-          errors.push(`${prefix}的 selectionMode 仅支持 auto / manual`);
-        }
-        normalizedApprover = {
-          type: 'role',
-          roleId: roleId || 0,
-          roleName: String(approverObj?.roleName ?? approverObj?.role_name ?? '').trim(),
-          selectionMode: selectionMode === 'manual' ? 'manual' : 'auto',
-        };
-        if (roleId) roleRefs.push({ prefix, roleId, approver: normalizedApprover });
-      } else if (approverType === 'self_select') {
-        normalizedApprover = {
-          type: 'self_select',
-          label: String(approverObj?.label ?? '').trim() || '请选择审批人',
-        };
-      } else {
-        const approverRaw = approverObj
-          ? approverObj.id
-          : (item.approver_id ?? item.approver);
-        const approverId = approverRaw === undefined || approverRaw === null
-          ? ''
-          : String(approverRaw).trim();
-        if (!approverId) errors.push(`${prefix}缺少审批人`);
-        else approverIds.push(approverId);
-        normalizedApprover = {
-          type: 'user',
-          id: approverId,
-          ...(approverObj && approverObj.name && String(approverObj.name).trim()
-            ? { name: String(approverObj.name).trim() }
-            : {}),
-        };
-      }
-
-      const stepName = String(item.name ?? '').trim()
-        || (kind === 'approval' ? '审批步骤' : '抄送步骤');
-      const stepKey = String(item.key ?? '').trim() || `step_${index + 1}`;
-      if (kind === 'approval') approvalStepCount++;
-
-      // v20.22.0：步骤级条件分支校验（AND 条件数组）
-      const stepConditions = validateStepConditions(item.conditions, formSchema, prefix, errors);
-
-      steps.push({
-        key: stepKey,
-        kind,
-        name: stepName,
-        approver: normalizedApprover,
-        ...(stepConditions.length > 0 ? { conditions: stepConditions } : {}),
-      });
+      const normalized = validateLeafStep(item, prefix, `step_${index + 1}`);
+      if (normalized) steps.push(normalized);
     });
     if (approvalStepCount < 1) {
       errors.push('审批流程至少需要 1 个 approval 审批步骤');
@@ -1132,6 +1264,7 @@ async function validateFlowDefinition(body, client) {
 
 // v20.20.0：发起审批前动态解析审批人（user / role auto|manual / self_select）
 // v20.22.0：支持步骤级 conditions 条件过滤（不满足条件的步骤不进入 resolved_steps）
+// v20.23.0：支持分支节点 kind='branch' 递归展开；approverSelections 优先用 step.key，兼容旧前端回退索引
 async function resolveFlowStepsForSubmission(client, rawSteps, approverSelections, formData) {
   const steps = Array.isArray(rawSteps) ? rawSteps : [];
   if (steps.length === 0) return { error: '审批流模板未配置步骤' };
@@ -1140,123 +1273,165 @@ async function resolveFlowStepsForSubmission(client, rawSteps, approverSelection
   const roleCache = new Map();
   const userIdsToResolve = new Set();
 
-  for (let i = 0; i < steps.length; i++) {
-    const step = isPlainObject(steps[i]) ? steps[i] : {};
-    const kind = String(step.kind || 'approval').trim();
-    const stepName = String(step.name || '').trim() || (kind === 'cc' ? '抄送步骤' : '审批步骤');
-    const approver = isPlainObject(step.approver) ? step.approver : {};
-    const type = String(approver.type || 'user').trim();
-
-    // v20.22.0：先做条件求值，不满足则跳过该步骤（审批与抄送步骤均适用）
-    if (!evaluateConditions(step.conditions, formData)) {
-      continue;
+  // v20.23.0：approverSelections 优先按 step.key 取，未命中回退旧前端索引 key
+  function pickApproverSelection(step, fallbackIndex) {
+    const stepKey = String(step?.key ?? '').trim();
+    if (stepKey && selections[stepKey] !== undefined && selections[stepKey] !== null) {
+      return String(selections[stepKey]).trim();
     }
-
-    if (kind !== 'approval') {
-      resolvedSteps.push({ ...step, kind, name: stepName });
-      continue;
+    const legacy = selections[String(fallbackIndex)];
+    if (legacy !== undefined && legacy !== null) {
+      return String(legacy).trim();
     }
-
-    let resolvedUserId = '';
-
-    if (type === 'role') {
-      const roleId = parsePositiveId(approver.roleId ?? approver.role_id);
-      if (!roleId) return { error: `第 ${i + 1} 步「${stepName}」的角色配置无效` };
-
-      let role = roleCache.get(roleId);
-      if (role === undefined) {
-        const { data, error } = await client
-          .from('approval_roles')
-          .select('id, name, is_active')
-          .eq('id', roleId)
-          .maybeSingle();
-        if (error) {
-          if (isMissingRolesError(error)) return { notInitialized: true };
-          throw error;
-        }
-        role = data || null;
-        roleCache.set(roleId, role);
-      }
-      if (!role || role.is_active === false) {
-        const roleName = approver.roleName || approver.role_name || (role && role.name) || roleId;
-        return { error: `角色 ${roleName} 已停用或不存在，请联系管理员` };
-      }
-
-      const selectionMode = approver.selectionMode === 'manual' ? 'manual' : 'auto';
-      const { data: memberRows, error: memberError } = await client
-        .from('approval_role_members')
-        .select('user_id')
-        .eq('role_id', roleId);
-      if (memberError) {
-        if (isMissingRolesError(memberError)) return { notInitialized: true };
-        throw memberError;
-      }
-
-      const memberIds = [...new Set(
-        (memberRows || []).map((row) => String(row.user_id || '').trim()).filter(Boolean),
-      )];
-      const numericIds = memberIds.map(Number).filter((num) => Number.isInteger(num) && num > 0);
-      let activeMembers = [];
-      if (numericIds.length > 0) {
-        const { data: users, error: userError } = await client
-          .from('sys_users')
-          .select('id, name')
-          .in('id', numericIds)
-          .eq('status', 'active');
-        if (userError) throw userError;
-        activeMembers = (users || []).map((u) => ({ id: String(u.id), name: u.name || '' }));
-      }
-
-      if (selectionMode === 'auto') {
-        if (activeMembers.length === 0) return { error: `角色 ${role.name} 无可用成员` };
-        if (activeMembers.length > 1) {
-          return { error: `角色 ${role.name} 有多个成员，请改为发起人选择` };
-        }
-        resolvedUserId = activeMembers[0].id;
-      } else {
-        const selected = selections[String(i)] !== undefined && selections[String(i)] !== null
-          ? String(selections[String(i)]).trim()
-          : '';
-        if (!selected) return { error: `第 ${i + 1} 步需要选择审批人：${role.name}` };
-        if (!activeMembers.some((member) => member.id === selected)) {
-          return { error: `第 ${i + 1} 步所选审批人不属于角色 ${role.name}` };
-        }
-        resolvedUserId = selected;
-      }
-    } else if (type === 'self_select') {
-      const selected = selections[String(i)] !== undefined && selections[String(i)] !== null
-        ? String(selections[String(i)]).trim()
-        : '';
-      if (!selected) return { error: `第 ${i + 1} 步需要选择审批人：${stepName}` };
-      const numericId = Number(selected);
-      let user = null;
-      if (Number.isInteger(numericId) && numericId > 0) {
-        const { data, error } = await client
-          .from('sys_users')
-          .select('id, name, status')
-          .eq('id', numericId)
-          .maybeSingle();
-        if (error) throw error;
-        if (data && data.status === 'active') user = data;
-      }
-      if (!user) return { error: `第 ${i + 1} 步所选审批人不存在或已停用` };
-      resolvedUserId = String(user.id);
-    } else {
-      const rawId = approver.id ?? step.approver_id
-        ?? (typeof step.approver === 'string' ? step.approver : '');
-      resolvedUserId = rawId === undefined || rawId === null ? '' : String(rawId).trim();
-      if (!resolvedUserId) return { error: `第 ${i + 1} 步「${stepName}」缺少审批人` };
-    }
-
-    resolvedSteps.push({
-      ...step,
-      kind,
-      name: stepName,
-      approver: { type: 'user', id: resolvedUserId },
-      approver_name: step.approver_name || approver.name || '',
-    });
-    userIdsToResolve.add(resolvedUserId);
+    return '';
   }
+
+  async function processSteps(stepList, labelPrefix) {
+    for (let i = 0; i < stepList.length; i++) {
+      const step = isPlainObject(stepList[i]) ? stepList[i] : {};
+      const kind = String(step.kind || 'approval').trim();
+
+      // v20.23.0：分支节点——取第一个满足条件的非默认分支，否则取默认分支；都无则跳过整个节点
+      if (kind === 'branch') {
+        const branches = (Array.isArray(step.branches) ? step.branches : []).filter(isPlainObject);
+        let matchedBranch = null;
+        for (const branch of branches) {
+          if (branch.isDefault) continue;
+          if (evaluateConditions(branch.conditions, formData)) {
+            matchedBranch = branch;
+            break;
+          }
+        }
+        if (!matchedBranch) {
+          matchedBranch = branches.find((branch) => branch.isDefault) || null;
+        }
+        if (matchedBranch) {
+          const branchName = String(matchedBranch.name || '').trim() || '未命名';
+          const nested = await processSteps(
+            Array.isArray(matchedBranch.steps) ? matchedBranch.steps : [],
+            `${labelPrefix}分支「${branchName}」`,
+          );
+          if (nested) return nested;
+        }
+        continue;
+      }
+
+      const stepName = String(step.name || '').trim() || (kind === 'cc' ? '抄送步骤' : '审批步骤');
+      const stepLabel = `${labelPrefix}第 ${i + 1} 步`;
+      const approver = isPlainObject(step.approver) ? step.approver : {};
+      const type = String(approver.type || 'user').trim();
+
+      // v20.22.0：先做条件求值，不满足则跳过该步骤（审批与抄送步骤均适用）
+      if (!evaluateConditions(step.conditions, formData)) {
+        continue;
+      }
+
+      if (kind !== 'approval') {
+        resolvedSteps.push({ ...step, kind, name: stepName });
+        continue;
+      }
+
+      let resolvedUserId = '';
+
+      if (type === 'role') {
+        const roleId = parsePositiveId(approver.roleId ?? approver.role_id);
+        if (!roleId) return { error: `${stepLabel}「${stepName}」的角色配置无效` };
+
+        let role = roleCache.get(roleId);
+        if (role === undefined) {
+          const { data, error } = await client
+            .from('approval_roles')
+            .select('id, name, is_active')
+            .eq('id', roleId)
+            .maybeSingle();
+          if (error) {
+            if (isMissingRolesError(error)) return { notInitialized: true };
+            throw error;
+          }
+          role = data || null;
+          roleCache.set(roleId, role);
+        }
+        if (!role || role.is_active === false) {
+          const roleName = approver.roleName || approver.role_name || (role && role.name) || roleId;
+          return { error: `角色 ${roleName} 已停用或不存在，请联系管理员` };
+        }
+
+        const selectionMode = approver.selectionMode === 'manual' ? 'manual' : 'auto';
+        const { data: memberRows, error: memberError } = await client
+          .from('approval_role_members')
+          .select('user_id')
+          .eq('role_id', roleId);
+        if (memberError) {
+          if (isMissingRolesError(memberError)) return { notInitialized: true };
+          throw memberError;
+        }
+
+        const memberIds = [...new Set(
+          (memberRows || []).map((row) => String(row.user_id || '').trim()).filter(Boolean),
+        )];
+        const numericIds = memberIds.map(Number).filter((num) => Number.isInteger(num) && num > 0);
+        let activeMembers = [];
+        if (numericIds.length > 0) {
+          const { data: users, error: userError } = await client
+            .from('sys_users')
+            .select('id, name')
+            .in('id', numericIds)
+            .eq('status', 'active');
+          if (userError) throw userError;
+          activeMembers = (users || []).map((u) => ({ id: String(u.id), name: u.name || '' }));
+        }
+
+        if (selectionMode === 'auto') {
+          if (activeMembers.length === 0) return { error: `角色 ${role.name} 无可用成员` };
+          if (activeMembers.length > 1) {
+            return { error: `角色 ${role.name} 有多个成员，请改为发起人选择` };
+          }
+          resolvedUserId = activeMembers[0].id;
+        } else {
+          const selected = pickApproverSelection(step, i);
+          if (!selected) return { error: `${stepLabel}需要选择审批人：${role.name}` };
+          if (!activeMembers.some((member) => member.id === selected)) {
+            return { error: `${stepLabel}所选审批人不属于角色 ${role.name}` };
+          }
+          resolvedUserId = selected;
+        }
+      } else if (type === 'self_select') {
+        const selected = pickApproverSelection(step, i);
+        if (!selected) return { error: `${stepLabel}需要选择审批人：${stepName}` };
+        const numericId = Number(selected);
+        let user = null;
+        if (Number.isInteger(numericId) && numericId > 0) {
+          const { data, error } = await client
+            .from('sys_users')
+            .select('id, name, status')
+            .eq('id', numericId)
+            .maybeSingle();
+          if (error) throw error;
+          if (data && data.status === 'active') user = data;
+        }
+        if (!user) return { error: `${stepLabel}所选审批人不存在或已停用` };
+        resolvedUserId = String(user.id);
+      } else {
+        const rawId = approver.id ?? step.approver_id
+          ?? (typeof step.approver === 'string' ? step.approver : '');
+        resolvedUserId = rawId === undefined || rawId === null ? '' : String(rawId).trim();
+        if (!resolvedUserId) return { error: `${stepLabel}「${stepName}」缺少审批人` };
+      }
+
+      resolvedSteps.push({
+        ...step,
+        kind,
+        name: stepName,
+        approver: { type: 'user', id: resolvedUserId },
+        approver_name: step.approver_name || approver.name || '',
+      });
+      userIdsToResolve.add(resolvedUserId);
+    }
+    return null;
+  }
+
+  const processError = await processSteps(steps, '');
+  if (processError) return processError;
 
   // v20.22.0：条件过滤后至少保留 1 个审批步骤，否则返回明确错误
   const resolvedApprovalCount = resolvedSteps.filter(

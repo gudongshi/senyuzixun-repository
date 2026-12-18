@@ -100,10 +100,20 @@ interface FlowFormField {
   default?: any;
 }
 
+interface FlowBranchLite {
+  key?: string;
+  name?: string;
+  isDefault?: boolean;
+  conditions?: any[];
+  steps?: FlowStepLite[];
+}
+
 interface FlowStepLite {
+  key?: string;
   kind?: string;
   name?: string;
   conditions?: any[];
+  branches?: FlowBranchLite[];
   approver?: {
     type?: string;
     id?: string;
@@ -128,6 +138,7 @@ interface FlowDefLite {
 
 interface DynamicApproverNeed {
   stepIndex: number;
+  stepKey: string;
   stepName: string;
   kind: 'role' | 'self_select';
   roleId?: number;
@@ -135,6 +146,11 @@ interface DynamicApproverNeed {
   label?: string;
 }
 
+/**
+ * v20.23.0：递归展开分支节点（kind='branch'），与后端 resolveFlowStepsForSubmission
+ * 的展开规则保持一致：按顺序取第一个满足条件的非默认分支，否则取默认分支；都不满足跳过节点。
+ * approverSelections 使用 stepKey 作为 key（老模板无 key 时回退展开顺序索引字符串）。
+ */
 function getDynamicApproverNeeds(
   flow: FlowDefLite | null,
   formData?: Record<string, any> | null,
@@ -142,33 +158,75 @@ function getDynamicApproverNeeds(
 ): DynamicApproverNeed[] {
   if (!flow || !Array.isArray(flow.steps)) return [];
   const needs: DynamicApproverNeed[] = [];
-  flow.steps.forEach((step, index) => {
-    if ((step?.kind || 'approval') !== 'approval') return;
-    // v20.22.0：前端乐观预判步骤条件，不满足条件的步骤不展示审批人选择器
-    if (!ignoreConditions && !evaluateConditions(step?.conditions, formData || {})) return;
-    const approver = step?.approver;
-    if (!approver || typeof approver !== 'object') return;
-    const stepName = String(step.name || '').trim() || `第 ${index + 1} 步`;
-    if (approver.type === 'role' && (approver.selectionMode || 'auto') === 'manual') {
-      const roleId = Number(approver.roleId);
-      if (Number.isInteger(roleId) && roleId > 0) {
+  const safeFormData = formData || {};
+  let expandedIndex = 0;
+
+  const visitSteps = (steps: FlowStepLite[]) => {
+    for (const step of steps) {
+      if (!step || typeof step !== 'object') continue;
+      const kind = String(step.kind || 'approval').trim();
+      if (kind === 'branch') {
+        const branches = Array.isArray(step.branches) ? step.branches : [];
+        if (ignoreConditions) {
+          // 选项加载阶段：展开所有分支，避免切换条件后缺少可选项
+          for (const branch of branches) {
+            if (!branch || typeof branch !== 'object') continue;
+            visitSteps(Array.isArray(branch.steps) ? branch.steps : []);
+          }
+        } else {
+          let matchedBranch: FlowBranchLite | null = null;
+          for (const branch of branches) {
+            if (!branch || typeof branch !== 'object' || branch.isDefault) continue;
+            if (evaluateConditions(branch.conditions, safeFormData)) {
+              matchedBranch = branch;
+              break;
+            }
+          }
+          if (!matchedBranch) {
+            matchedBranch = branches.find((branch) => branch && typeof branch === 'object' && branch.isDefault) || null;
+          }
+          if (matchedBranch) {
+            visitSteps(Array.isArray(matchedBranch.steps) ? matchedBranch.steps : []);
+          }
+        }
+        continue;
+      }
+
+      const currentIndex = expandedIndex;
+      expandedIndex += 1;
+
+      if (kind !== 'approval') continue;
+      // v20.22.0：前端乐观预判步骤条件，不满足条件的步骤不展示审批人选择器
+      if (!ignoreConditions && !evaluateConditions(step.conditions, safeFormData)) continue;
+      const approver = step.approver;
+      if (!approver || typeof approver !== 'object') continue;
+      const stepName = String(step.name || '').trim() || `第 ${currentIndex + 1} 步`;
+      const stepKey = String(step.key ?? '').trim() || String(currentIndex);
+      if (approver.type === 'role' && (approver.selectionMode || 'auto') === 'manual') {
+        const roleId = Number(approver.roleId);
+        if (Number.isInteger(roleId) && roleId > 0) {
+          needs.push({
+            stepIndex: currentIndex,
+            stepKey,
+            stepName,
+            kind: 'role',
+            roleId,
+            roleName: approver.roleName || '',
+          });
+        }
+      } else if (approver.type === 'self_select') {
         needs.push({
-          stepIndex: index,
+          stepIndex: currentIndex,
+          stepKey,
           stepName,
-          kind: 'role',
-          roleId,
-          roleName: approver.roleName || '',
+          kind: 'self_select',
+          label: approver.label || '',
         });
       }
-    } else if (approver.type === 'self_select') {
-      needs.push({
-        stepIndex: index,
-        stepName,
-        kind: 'self_select',
-        label: approver.label || '',
-      });
     }
-  });
+  };
+
+  visitSteps(flow.steps);
   return needs;
 }
 
@@ -852,14 +910,15 @@ function ApproverSelectionBlock({
             ? (roleMemberOptions[String(need.roleId)] || [])
             : oaUsers;
           const selectId = `${testIdPrefix}-approver-select-${need.stepIndex}`;
-          const stepKey = String(need.stepIndex);
-          const keyword = searchKeywords[stepKey] || '';
-          const selectedUserId = String(selections[stepKey] || '');
+          // v20.23.0：approverSelections / 搜索关键词统一用 stepKey 作为 key
+          const selectionKey = need.stepKey || String(need.stepIndex);
+          const keyword = searchKeywords[selectionKey] || '';
+          const selectedUserId = String(selections[selectionKey] || '');
           const filteredOptions = options.filter(
             (user) => matchesPersonKeyword(user, keyword) || String(user.id) === selectedUserId,
           );
           return (
-            <div key={need.stepIndex} data-testid={tid(`approver-need-${need.stepIndex}`)}>
+            <div key={selectionKey} data-testid={tid(`approver-need-${need.stepIndex}`)}>
               <label htmlFor={selectId} className="block text-xs font-medium text-slate-600 mb-1.5">
                 第 {need.stepIndex + 1} 步 · {need.stepName}
                 {need.kind === 'role' && need.roleName ? (
@@ -874,15 +933,15 @@ function ApproverSelectionBlock({
                   className={`${inputClass} w-full pl-8 py-1.5 text-xs`}
                   placeholder="搜索姓名 / 拼音全拼 / 首字母（如 zs）"
                   value={keyword}
-                  onChange={(e) => onSearchKeywordChange(stepKey, e.target.value)}
+                  onChange={(e) => onSearchKeywordChange(selectionKey, e.target.value)}
                 />
               </div>
               <select
                 id={selectId}
                 data-testid={selectId}
                 className={`${inputClass} w-full max-w-md`}
-                value={selections[stepKey] || ''}
-                onChange={(e) => onSelectionChange(stepKey, e.target.value)}
+                value={selections[selectionKey] || ''}
+                onChange={(e) => onSelectionChange(selectionKey, e.target.value)}
               >
                 <option value="">{need.kind === 'role' ? '请选择角色成员' : '请选择审批人'}</option>
                 {filteredOptions.map((user) => (
@@ -1401,10 +1460,10 @@ export default function OAApproval() {
 
     const usingDynamicForm = Boolean(selectedFlow && selectedSchema.length > 0);
 
-    // v20.20.0：动态审批人选择校验
+    // v20.20.0：动态审批人选择校验（v20.23.0 用 stepKey 作为 key）
     if (dynamicApproverNeeds.length > 0) {
       const missingNeed = dynamicApproverNeeds.find(
-        need => !String(approverSelections[String(need.stepIndex)] || '').trim(),
+        need => !String(approverSelections[need.stepKey] || '').trim(),
       );
       if (missingNeed) {
         toast.error(`请选择第 ${missingNeed.stepIndex + 1} 步审批人：${missingNeed.stepName}`);
@@ -1447,10 +1506,11 @@ export default function OAApproval() {
       }
 
       if (dynamicApproverNeeds.length > 0) {
+        // v20.23.0：approverSelections 的 key 使用 stepKey（老模板无 key 时为展开索引）
         requestBody.approverSelections = Object.fromEntries(
           dynamicApproverNeeds.map(need => [
-            String(need.stepIndex),
-            String(approverSelections[String(need.stepIndex)] || '').trim(),
+            need.stepKey,
+            String(approverSelections[need.stepKey] || '').trim(),
           ]),
         );
       }
@@ -1590,18 +1650,24 @@ export default function OAApproval() {
       }
 
       // v20.22.0：按重提表单值过滤当前需要选择的动态审批人步骤
+      // v20.23.0：支持分支节点展开 + 按 stepKey 回填（老模板回退索引位置）
       const needs = getDynamicApproverNeeds(flow, initializedFormData);
       if (needs.length > 0) {
         const resolved = Array.isArray(payload.resolved_steps) ? payload.resolved_steps : [];
         const selections: Record<string, string> = {};
         for (const need of needs) {
-          const resolvedStep = isRecord(resolved[need.stepIndex]) ? resolved[need.stepIndex] : null;
+          const matchedByKey = resolved.find(
+            (candidate: any) => isRecord(candidate) && String(candidate.key ?? '').trim() === need.stepKey,
+          );
+          const resolvedStep = isRecord(matchedByKey)
+            ? matchedByKey
+            : (isRecord(resolved[need.stepIndex]) ? resolved[need.stepIndex] : null);
           const approverObj = isRecord(resolvedStep?.approver) ? resolvedStep.approver : null;
           const rawUserId = approverObj?.id
             ?? resolvedStep?.approver_id
             ?? (typeof resolvedStep?.approver === 'string' ? resolvedStep.approver : '');
           if (rawUserId !== undefined && rawUserId !== null && String(rawUserId).trim() !== '') {
-            selections[String(need.stepIndex)] = String(rawUserId).trim();
+            selections[need.stepKey] = String(rawUserId).trim();
           }
         }
         setResubmitApproverSelections(selections);
@@ -1624,7 +1690,7 @@ export default function OAApproval() {
 
     if (resubmitApproverNeeds.length > 0) {
       const missingNeed = resubmitApproverNeeds.find(
-        need => !String(resubmitApproverSelections[String(need.stepIndex)] || '').trim(),
+        need => !String(resubmitApproverSelections[need.stepKey] || '').trim(),
       );
       if (missingNeed) {
         toast.error(`请选择第 ${missingNeed.stepIndex + 1} 步审批人：${missingNeed.stepName}`);
@@ -1672,10 +1738,11 @@ export default function OAApproval() {
       }
 
       if (resubmitApproverNeeds.length > 0) {
+        // v20.23.0：重提时同样以 stepKey 作为 approverSelections key
         requestBody.approverSelections = Object.fromEntries(
           resubmitApproverNeeds.map(need => [
-            String(need.stepIndex),
-            String(resubmitApproverSelections[String(need.stepIndex)] || '').trim(),
+            need.stepKey,
+            String(resubmitApproverSelections[need.stepKey] || '').trim(),
           ]),
         );
       }
@@ -1871,7 +1938,7 @@ export default function OAApproval() {
             <p className="text-xs text-slate-500 mt-0.5">通用审批流引擎 · 多级审批 · 附件存阿里云 OSS</p>
           </div>
           <div className="ml-auto">
-            <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-600 font-mono font-medium border border-emerald-100">v20.22.0</span>
+            <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-600 font-mono font-medium border border-emerald-100">v20.23.0</span>
           </div>
         </div>
       </div>

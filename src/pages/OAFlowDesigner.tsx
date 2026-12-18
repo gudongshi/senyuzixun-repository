@@ -57,13 +57,22 @@ interface FlowStepApprover {
   label?: string;
 }
 
+interface FlowBranchDef {
+  key: string;
+  name: string;
+  conditions: ApprovalCondition[];
+  isDefault: boolean;
+  steps: FlowStepDef[];
+}
+
 interface FlowStepDef {
   key?: string;
-  kind: 'approval' | 'cc';
+  kind: 'approval' | 'cc' | 'branch';
   name: string;
-  approver: FlowStepApprover;
+  approver?: FlowStepApprover;
   approver_name?: string;
   conditions?: ApprovalCondition[];
+  branches?: FlowBranchDef[];
 }
 
 interface ApprovalRoleOption {
@@ -120,6 +129,9 @@ interface FieldModalState {
 }
 
 interface StepModalState {
+  /** v20.23.0：编辑目标为顶层步骤列表或分支弹窗内的步骤草稿 */
+  target: 'top' | 'branch';
+  branchIndex: number | null;
   index: number | null;
   kind: 'approval' | 'cc';
   name: string;
@@ -133,6 +145,12 @@ interface StepModalState {
   results: ApproverUser[];
   searching: boolean;
   conditions: ApprovalCondition[];
+}
+
+interface BranchModalState {
+  index: number | null;
+  name: string;
+  branches: FlowBranchDef[];
 }
 
 const FIELD_TYPES: Array<{ value: FieldType; label: string; icon: string }> = [
@@ -320,6 +338,101 @@ function buildStepApproverPayload(step: FlowStepDef): FlowStepApprover {
   };
 }
 
+// v20.23.0：分支节点相关辅助函数
+function genBranchKey(prefix = 'branch'): string {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function normalizeConditionFromApi(cond: any): ApprovalCondition {
+  return {
+    field: cond?.field || '',
+    op: cond?.op || 'eq',
+    value: Array.isArray(cond?.value) ? [...cond.value] : cond?.value,
+  };
+}
+
+function normalizeStepFromApi(step: any): FlowStepDef {
+  const rawKind = String(step?.kind || 'approval').trim();
+  if (rawKind === 'branch') {
+    return {
+      key: step?.key,
+      kind: 'branch',
+      name: step?.name || '',
+      branches: (Array.isArray(step?.branches) ? step.branches : []).map((branch: any) => ({
+        key: String(branch?.key || genBranchKey()),
+        name: branch?.name || '',
+        isDefault: Boolean(branch?.isDefault),
+        conditions: (Array.isArray(branch?.conditions) ? branch.conditions : []).map(normalizeConditionFromApi),
+        steps: (Array.isArray(branch?.steps) ? branch.steps : []).map(normalizeStepFromApi),
+      })),
+    };
+  }
+
+  const rawApprover = step?.approver && typeof step.approver === 'object' ? step.approver : {};
+  const approverType = rawApprover.type === 'role'
+    ? 'role'
+    : rawApprover.type === 'self_select'
+      ? 'self_select'
+      : 'user';
+  let approver: FlowStepApprover;
+  if (approverType === 'role') {
+    approver = {
+      type: 'role',
+      roleId: rawApprover.roleId ?? rawApprover.role_id,
+      roleName: rawApprover.roleName || rawApprover.role_name || '',
+      selectionMode: rawApprover.selectionMode === 'manual' ? 'manual' : 'auto',
+    };
+  } else if (approverType === 'self_select') {
+    approver = {
+      type: 'self_select',
+      label: rawApprover.label || '请选择审批人',
+    };
+  } else {
+    approver = {
+      type: 'user',
+      id: normApproverId(step),
+      ...(rawApprover.name ? { name: rawApprover.name } : {}),
+    };
+  }
+  return {
+    key: step?.key,
+    kind: rawKind === 'cc' ? 'cc' : 'approval',
+    name: step?.name || '',
+    approver,
+    approver_name: step?.approver_name || '',
+    ...(Array.isArray(step?.conditions) && step.conditions.length > 0
+      ? { conditions: step.conditions.map(normalizeConditionFromApi) }
+      : {}),
+  };
+}
+
+/** 收集所有叶子步骤（顶层步骤 + 分支内部步骤），用于审批步骤数统计与审批人校验 */
+function collectLeafSteps(steps: FlowStepDef[]): FlowStepDef[] {
+  const result: FlowStepDef[] = [];
+  for (const step of steps) {
+    if (step.kind === 'branch') {
+      for (const branch of step.branches || []) {
+        for (const subStep of branch.steps || []) {
+          result.push(subStep);
+        }
+      }
+    } else {
+      result.push(step);
+    }
+  }
+  return result;
+}
+
+function createEmptyBranchDraft(): FlowBranchDef {
+  return {
+    key: genBranchKey(),
+    name: '',
+    conditions: [],
+    isDefault: false,
+    steps: [],
+  };
+}
+
 export default function OAFlowDesigner() {
   const user = useAuthUser();
   const { navigateTo } = useAppNavigation();
@@ -354,6 +467,9 @@ export default function OAFlowDesigner() {
   // 步骤弹窗
   const [stepModal, setStepModal] = useState<StepModalState | null>(null);
   const [conditionsExpanded, setConditionsExpanded] = useState(false);
+  // v20.23.0：分支节点弹窗 + 卡片展开状态
+  const [branchModal, setBranchModal] = useState<BranchModalState | null>(null);
+  const [expandedBranchNodes, setExpandedBranchNodes] = useState<Record<string, boolean>>({});
   // v20.20.0：审批角色选项
   const [approvalRoles, setApprovalRoles] = useState<ApprovalRoleOption[]>([]);
 
@@ -393,6 +509,8 @@ export default function OAFlowDesigner() {
     setFieldModal(null);
     setStepModal(null);
     setConditionsExpanded(false);
+    setBranchModal(null);
+    setExpandedBranchNodes({});
   };
 
   const openCreate = () => {
@@ -435,50 +553,7 @@ export default function OAFlowDesigner() {
         })),
       );
       setFlowSteps(
-        (Array.isArray(detail.steps) ? detail.steps : []).map((step: any) => {
-          const rawApprover = step?.approver && typeof step.approver === 'object' ? step.approver : {};
-          const approverType = rawApprover.type === 'role'
-            ? 'role'
-            : rawApprover.type === 'self_select'
-              ? 'self_select'
-              : 'user';
-          let approver: FlowStepApprover;
-          if (approverType === 'role') {
-            approver = {
-              type: 'role',
-              roleId: rawApprover.roleId ?? rawApprover.role_id,
-              roleName: rawApprover.roleName || rawApprover.role_name || '',
-              selectionMode: rawApprover.selectionMode === 'manual' ? 'manual' : 'auto',
-            };
-          } else if (approverType === 'self_select') {
-            approver = {
-              type: 'self_select',
-              label: rawApprover.label || '请选择审批人',
-            };
-          } else {
-            approver = {
-              type: 'user',
-              id: normApproverId(step),
-              ...(rawApprover.name ? { name: rawApprover.name } : {}),
-            };
-          }
-          return {
-            key: step.key,
-            kind: step.kind === 'cc' ? 'cc' : 'approval',
-            name: step.name || '',
-            approver,
-            approver_name: step.approver_name || '',
-            ...(Array.isArray(step.conditions) && step.conditions.length > 0
-              ? {
-                  conditions: step.conditions.map((cond: any) => ({
-                    field: cond?.field || '',
-                    op: cond?.op || 'eq',
-                    value: Array.isArray(cond?.value) ? [...cond.value] : cond?.value,
-                  })),
-                }
-              : {}),
-          };
-        }),
+        (Array.isArray(detail.steps) ? detail.steps : []).map((step: any) => normalizeStepFromApi(step)),
       );
       setEditorTab(1);
       setMode('editor');
@@ -708,36 +783,21 @@ export default function OAFlowDesigner() {
     return [];
   };
 
-  const openAddStep = async (kind: 'approval' | 'cc') => {
-    const [results] = await Promise.all([fetchApprovers(''), fetchApprovalRoles()]);
-    setStepModal({
-      index: null,
-      kind,
-      name: '',
-      approverType: 'user',
-      approverId: '',
-      approverName: '',
-      roleId: '',
-      roleName: '',
-      selectionMode: 'auto',
-      keyword: '',
-      results,
-      searching: false,
-      conditions: [],
-    });
-    setConditionsExpanded(false);
-  };
-
-  const openEditStep = async (index: number) => {
-    const step = flowSteps[index];
-    const id = normApproverId(step);
-    const approverType = getStepApproverType(step);
+  const openStepModalFor = async (
+    step: FlowStepDef | null,
+    kind: 'approval' | 'cc',
+    index: number | null,
+    target: 'top' | 'branch',
+    branchIndex: number | null,
+  ) => {
     const [results, roles] = await Promise.all([fetchApprovers(''), fetchApprovalRoles()]);
-    const roleId = step.approver?.roleId !== undefined && step.approver?.roleId !== null
+    const id = step ? normApproverId(step) : '';
+    const approverType = step ? getStepApproverType(step) : 'user';
+    const roleId = step?.approver?.roleId !== undefined && step?.approver?.roleId !== null
       ? String(step.approver.roleId)
       : '';
     const matchedRole = roles.find((role) => String(role.id) === roleId);
-    const existingConditions: ApprovalCondition[] = Array.isArray(step.conditions)
+    const existingConditions: ApprovalCondition[] = Array.isArray(step?.conditions)
       ? step.conditions.map((cond) => ({
           field: cond.field || '',
           op: cond.op || 'eq',
@@ -745,21 +805,43 @@ export default function OAFlowDesigner() {
         }))
       : [];
     setStepModal({
+      target,
+      branchIndex,
       index,
-      kind: step.kind,
-      name: step.name || '',
+      kind,
+      name: step?.name || '',
       approverType,
       approverId: id,
-      approverName: step.approver_name || step.approver?.name || '',
+      approverName: step?.approver_name || step?.approver?.name || '',
       roleId,
-      roleName: step.approver?.roleName || matchedRole?.name || '',
-      selectionMode: step.approver?.selectionMode === 'manual' ? 'manual' : 'auto',
+      roleName: step?.approver?.roleName || matchedRole?.name || '',
+      selectionMode: step?.approver?.selectionMode === 'manual' ? 'manual' : 'auto',
       keyword: '',
       results,
       searching: false,
       conditions: existingConditions,
     });
     setConditionsExpanded(existingConditions.length > 0);
+  };
+
+  const openAddStep = async (kind: 'approval' | 'cc') => {
+    await openStepModalFor(null, kind, null, 'top', null);
+  };
+
+  const openEditStep = async (index: number) => {
+    const step = flowSteps[index];
+    if (!step || step.kind === 'branch') return;
+    await openStepModalFor(step, step.kind, index, 'top', null);
+  };
+
+  const openAddBranchStep = async (branchIndex: number, kind: 'approval' | 'cc') => {
+    await openStepModalFor(null, kind, null, 'branch', branchIndex);
+  };
+
+  const openEditBranchStep = async (branchIndex: number, stepIndex: number) => {
+    const step = branchModal?.branches[branchIndex]?.steps[stepIndex];
+    if (!step) return;
+    await openStepModalFor(step, step.kind === 'cc' ? 'cc' : 'approval', stepIndex, 'branch', branchIndex);
   };
 
   const addStepCondition = () => {
@@ -811,6 +893,50 @@ export default function OAFlowDesigner() {
     setStepModal((prev) => (prev ? { ...prev, keyword, results, searching: false } : prev));
   };
 
+  const normalizeConditionList = (
+    rawConditions: ApprovalCondition[],
+    scopeLabel = '',
+  ): ApprovalCondition[] | null => {
+    const nextConditions: ApprovalCondition[] = [];
+    for (let i = 0; i < rawConditions.length; i++) {
+      const cond = rawConditions[i];
+      const fieldKey = String(cond.field || '').trim();
+      const op = String(cond.op || '').trim();
+      if (!fieldKey || !op) {
+        toast.error(`${scopeLabel}请完善第 ${i + 1} 条条件分支`);
+        return null;
+      }
+      const fieldDef = formFields.find((field) => field.key === fieldKey);
+      if (op === 'exists') {
+        nextConditions.push({ field: fieldKey, op, value: cond.value === false ? false : true });
+      } else if (op === 'in') {
+        const list = Array.isArray(cond.value) ? cond.value.map(String).filter(Boolean) : [];
+        if (list.length === 0) {
+          toast.error(`${scopeLabel}请选择第 ${i + 1} 条条件分支的比较值`);
+          return null;
+        }
+        nextConditions.push({ field: fieldKey, op, value: list });
+      } else {
+        const raw = cond.value;
+        if (raw === undefined || raw === null || String(raw).trim() === '') {
+          toast.error(`${scopeLabel}请填写第 ${i + 1} 条条件分支的比较值`);
+          return null;
+        }
+        let value: any = raw;
+        if (fieldDef?.type === 'number') {
+          const num = Number(raw);
+          if (!Number.isFinite(num)) {
+            toast.error(`${scopeLabel}第 ${i + 1} 条条件分支的比较值必须为数字`);
+            return null;
+          }
+          value = num;
+        }
+        nextConditions.push({ field: fieldKey, op, value });
+      }
+    }
+    return nextConditions;
+  };
+
   const saveStepModal = () => {
     if (!stepModal) return;
     const canUseDynamic = stepModal.kind === 'approval';
@@ -846,58 +972,49 @@ export default function OAFlowDesigner() {
     }
 
     // v20.22.0：校验并规范化条件分支（AND 关系）
-    const nextConditions: ApprovalCondition[] = [];
-    for (let i = 0; i < stepModal.conditions.length; i++) {
-      const cond = stepModal.conditions[i];
-      const fieldKey = String(cond.field || '').trim();
-      const op = String(cond.op || '').trim();
-      if (!fieldKey || !op) {
-        toast.error(`请完善第 ${i + 1} 条条件分支`);
-        return;
-      }
-      const fieldDef = formFields.find((field) => field.key === fieldKey);
-      if (op === 'exists') {
-        nextConditions.push({ field: fieldKey, op, value: cond.value === false ? false : true });
-      } else if (op === 'in') {
-        const list = Array.isArray(cond.value) ? cond.value.map(String).filter(Boolean) : [];
-        if (list.length === 0) {
-          toast.error(`请选择第 ${i + 1} 条条件分支的比较值`);
-          return;
-        }
-        nextConditions.push({ field: fieldKey, op, value: list });
-      } else {
-        const raw = cond.value;
-        if (raw === undefined || raw === null || String(raw).trim() === '') {
-          toast.error(`请填写第 ${i + 1} 条条件分支的比较值`);
-          return;
-        }
-        let value: any = raw;
-        if (fieldDef?.type === 'number') {
-          const num = Number(raw);
-          if (!Number.isFinite(num)) {
-            toast.error(`第 ${i + 1} 条条件分支的比较值必须为数字`);
-            return;
-          }
-          value = num;
-        }
-        nextConditions.push({ field: fieldKey, op, value });
-      }
-    }
+    const nextConditions = normalizeConditionList(stepModal.conditions);
+    if (!nextConditions) return;
 
     const name = stepModal.name.trim() || (stepModal.kind === 'approval' ? '审批步骤' : '抄送步骤');
-    const existingKey = stepModal.index !== null ? flowSteps[stepModal.index]?.key : undefined;
+    const targetBranch = stepModal.target === 'branch' && stepModal.branchIndex !== null
+      ? branchModal?.branches[stepModal.branchIndex]
+      : null;
+    const existingKey = stepModal.index !== null
+      ? (stepModal.target === 'branch' ? targetBranch?.steps[stepModal.index]?.key : flowSteps[stepModal.index]?.key)
+      : undefined;
+    const keyPrefix = stepModal.target === 'branch' ? 'branch_step' : 'step';
     const nextStep: FlowStepDef = {
-      key: existingKey || `step_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      key: existingKey || `${keyPrefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       kind: stepModal.kind,
       name,
       approver,
       approver_name: approverName,
       ...(nextConditions.length > 0 ? { conditions: nextConditions } : {}),
     };
-    setFlowSteps((prev) => {
-      if (stepModal.index === null) return [...prev, nextStep];
-      return prev.map((step, index) => (index === stepModal.index ? nextStep : step));
-    });
+
+    if (stepModal.target === 'branch' && stepModal.branchIndex !== null) {
+      const branchIndex = stepModal.branchIndex;
+      const editIndex = stepModal.index;
+      setBranchModal((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          branches: prev.branches.map((branch, index) => {
+            if (index !== branchIndex) return branch;
+            if (editIndex === null) return { ...branch, steps: [...branch.steps, nextStep] };
+            return {
+              ...branch,
+              steps: branch.steps.map((item, stepIndex) => (stepIndex === editIndex ? nextStep : item)),
+            };
+          }),
+        };
+      });
+    } else {
+      setFlowSteps((prev) => {
+        if (stepModal.index === null) return [...prev, nextStep];
+        return prev.map((step, index) => (index === stepModal.index ? nextStep : step));
+      });
+    }
     setStepModal(null);
     setConditionsExpanded(false);
   };
@@ -914,6 +1031,219 @@ export default function OAFlowDesigner() {
 
   const removeStep = (index: number) => {
     setFlowSteps((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  // ════════════════════════════════════════════════════════
+  // v20.23.0：分支节点编辑
+  // ════════════════════════════════════════════════════════
+  const openAddBranchNode = () => {
+    setBranchModal({
+      index: null,
+      name: '分支节点',
+      branches: [createEmptyBranchDraft()],
+    });
+  };
+
+  const openEditBranchNode = (index: number) => {
+    const node = flowSteps[index];
+    if (!node || node.kind !== 'branch') return;
+    setBranchModal({
+      index,
+      name: node.name || '',
+      branches: (node.branches || []).map((branch) => ({
+        key: branch.key || genBranchKey(),
+        name: branch.name || '',
+        isDefault: Boolean(branch.isDefault),
+        conditions: (branch.conditions || []).map((cond) => ({
+          field: cond.field || '',
+          op: cond.op || 'eq',
+          value: Array.isArray(cond.value) ? [...cond.value] : cond.value,
+        })),
+        steps: (branch.steps || []).map((step) => normalizeStepFromApi(step)),
+      })),
+    });
+  };
+
+  const removeBranchNode = (index: number) => {
+    setFlowSteps((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  const removeBranchFromNode = (nodeIndex: number, branchIndex: number) => {
+    setFlowSteps((prev) => prev.map((step, index) => {
+      if (index !== nodeIndex || step.kind !== 'branch') return step;
+      return {
+        ...step,
+        branches: (step.branches || []).filter((_, idx) => idx !== branchIndex),
+      };
+    }));
+  };
+
+  const toggleBranchNodeExpanded = (key: string) => {
+    setExpandedBranchNodes((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const updateBranchModal = (updater: (prev: BranchModalState) => BranchModalState) => {
+    setBranchModal((prev) => (prev ? updater(prev) : prev));
+  };
+
+  const addBranchDraft = () => {
+    updateBranchModal((prev) => ({ ...prev, branches: [...prev.branches, createEmptyBranchDraft()] }));
+  };
+
+  const removeBranchDraft = (branchIndex: number) => {
+    updateBranchModal((prev) => ({
+      ...prev,
+      branches: prev.branches.filter((_, index) => index !== branchIndex),
+    }));
+  };
+
+  const updateBranchDraft = (branchIndex: number, patch: Partial<FlowBranchDef>) => {
+    updateBranchModal((prev) => ({
+      ...prev,
+      branches: prev.branches.map((branch, index) => (
+        index === branchIndex ? { ...branch, ...patch } : branch
+      )),
+    }));
+  };
+
+  const addBranchCondition = (branchIndex: number) => {
+    updateBranchModal((prev) => ({
+      ...prev,
+      branches: prev.branches.map((branch, index) => (
+        index === branchIndex
+          ? { ...branch, conditions: [...branch.conditions, { field: '', op: '', value: '' }] }
+          : branch
+      )),
+    }));
+  };
+
+  const updateBranchCondition = (branchIndex: number, condIndex: number, patch: Partial<ApprovalCondition>) => {
+    updateBranchModal((prev) => ({
+      ...prev,
+      branches: prev.branches.map((branch, index) => (
+        index === branchIndex
+          ? {
+              ...branch,
+              conditions: branch.conditions.map((cond, idx) => (
+                idx === condIndex ? { ...cond, ...patch } : cond
+              )),
+            }
+          : branch
+      )),
+    }));
+  };
+
+  const removeBranchCondition = (branchIndex: number, condIndex: number) => {
+    updateBranchModal((prev) => ({
+      ...prev,
+      branches: prev.branches.map((branch, index) => (
+        index === branchIndex
+          ? { ...branch, conditions: branch.conditions.filter((_, idx) => idx !== condIndex) }
+          : branch
+      )),
+    }));
+  };
+
+  const handleBranchConditionFieldChange = (branchIndex: number, condIndex: number, fieldKey: string) => {
+    const branch = branchModal?.branches[branchIndex];
+    const prevCond = branch?.conditions[condIndex];
+    const fieldDef = formFields.find((field) => field.key === fieldKey);
+    const allowedOps = allowedOpsForFieldType(fieldDef?.type);
+    const prevOp = String(prevCond?.op || '');
+    const nextOp = (allowedOps as string[]).includes(prevOp) ? prevOp : (allowedOps[0] || '');
+    const nextValue = nextOp === 'in' ? [] : nextOp === 'exists' ? true : '';
+    updateBranchCondition(branchIndex, condIndex, { field: fieldKey, op: nextOp, value: nextValue });
+  };
+
+  const handleBranchConditionOpChange = (branchIndex: number, condIndex: number, op: string) => {
+    const nextValue = op === 'in' ? [] : op === 'exists' ? true : '';
+    updateBranchCondition(branchIndex, condIndex, { op: op as ConditionOp, value: nextValue });
+  };
+
+  const removeBranchStep = (branchIndex: number, stepIndex: number) => {
+    updateBranchModal((prev) => ({
+      ...prev,
+      branches: prev.branches.map((branch, index) => (
+        index === branchIndex
+          ? { ...branch, steps: branch.steps.filter((_, idx) => idx !== stepIndex) }
+          : branch
+      )),
+    }));
+  };
+
+  const saveBranchModal = () => {
+    if (!branchModal) return;
+    const nodeName = branchModal.name.trim();
+    if (!nodeName) {
+      toast.error('请填写分支节点名称');
+      return;
+    }
+    if (branchModal.branches.length < 2) {
+      toast.error('分支节点至少需要 2 个分支');
+      return;
+    }
+    const defaultCount = branchModal.branches.filter((branch) => branch.isDefault).length;
+    if (defaultCount > 1) {
+      toast.error('分支节点最多只能有一个默认分支');
+      return;
+    }
+    if (!branchModal.branches.some((branch) => !branch.isDefault)) {
+      toast.error('至少需要 1 个非默认分支');
+      return;
+    }
+
+    const normalizedBranches: FlowBranchDef[] = [];
+    const usedBranchKeys = new Set<string>();
+    for (let branchIndex = 0; branchIndex < branchModal.branches.length; branchIndex++) {
+      const branch = branchModal.branches[branchIndex];
+      const branchName = branch.name.trim();
+      if (!branchName) {
+        toast.error(`请填写第 ${branchIndex + 1} 个分支的名称`);
+        return;
+      }
+      if (!Array.isArray(branch.steps) || branch.steps.length === 0) {
+        toast.error(`分支「${branchName}」至少需要 1 个步骤`);
+        return;
+      }
+      if (!branch.steps.some((step) => step.kind === 'approval')) {
+        toast.error(`分支「${branchName}」至少需要 1 个审批步骤`);
+        return;
+      }
+      let branchKey = String(branch.key || '').trim();
+      if (!branchKey || usedBranchKeys.has(branchKey)) branchKey = genBranchKey();
+      usedBranchKeys.add(branchKey);
+
+      let conditions: ApprovalCondition[] = [];
+      if (!branch.isDefault) {
+        if (!Array.isArray(branch.conditions) || branch.conditions.length === 0) {
+          toast.error(`分支「${branchName}」至少需要配置 1 条条件`);
+          return;
+        }
+        const normalizedConditions = normalizeConditionList(branch.conditions, `分支「${branchName}」`);
+        if (!normalizedConditions) return;
+        conditions = normalizedConditions;
+      }
+      normalizedBranches.push({
+        key: branchKey,
+        name: branchName,
+        conditions,
+        isDefault: Boolean(branch.isDefault),
+        steps: branch.steps,
+      });
+    }
+
+    const existingNode = branchModal.index !== null ? flowSteps[branchModal.index] : null;
+    const nextNode: FlowStepDef = {
+      key: existingNode?.key || genBranchKey(),
+      kind: 'branch',
+      name: nodeName,
+      branches: normalizedBranches,
+    };
+    setFlowSteps((prev) => {
+      if (branchModal.index === null) return [...prev, nextNode];
+      return prev.map((step, index) => (index === branchModal.index ? nextNode : step));
+    });
+    setBranchModal(null);
   };
 
   // ════════════════════════════════════════════════════════
@@ -981,11 +1311,13 @@ export default function OAFlowDesigner() {
       }
     }
 
-    if (!flowSteps.some((step) => step.kind === 'approval')) {
+    // v20.23.0：分支内部步骤同样计入审批步骤数与审批人校验
+    const leafSteps = collectLeafSteps(flowSteps);
+    if (!leafSteps.some((step) => step.kind === 'approval')) {
       toast.error('审批流程至少需要 1 个审批步骤');
       return;
     }
-    if (flowSteps.some((step) => {
+    if (leafSteps.some((step) => {
       const type = getStepApproverType(step);
       if (step.kind === 'cc') return type !== 'user' || !normApproverId(step);
       if (type === 'user') return !normApproverId(step);
@@ -995,6 +1327,16 @@ export default function OAFlowDesigner() {
       toast.error('每个流程步骤都必须配置审批人');
       return;
     }
+
+    const serializeLeafStep = (step: FlowStepDef) => ({
+      key: step.key,
+      kind: step.kind,
+      name: step.name,
+      approver: buildStepApproverPayload(step),
+      ...(Array.isArray(step.conditions) && step.conditions.length > 0
+        ? { conditions: step.conditions }
+        : {}),
+    });
 
     const payload = {
       name,
@@ -1017,15 +1359,23 @@ export default function OAFlowDesigner() {
           })),
         } : {}),
       })),
-      steps: flowSteps.map((step) => ({
-        key: step.key,
-        kind: step.kind,
-        name: step.name,
-        approver: buildStepApproverPayload(step),
-        ...(Array.isArray(step.conditions) && step.conditions.length > 0
-          ? { conditions: step.conditions }
-          : {}),
-      })),
+      steps: flowSteps.map((step) => {
+        if (step.kind === 'branch') {
+          return {
+            key: step.key,
+            kind: 'branch',
+            name: step.name,
+            branches: (step.branches || []).map((branch) => ({
+              key: branch.key,
+              name: branch.name,
+              conditions: branch.isDefault ? [] : branch.conditions,
+              isDefault: Boolean(branch.isDefault),
+              steps: (branch.steps || []).map(serializeLeafStep),
+            })),
+          };
+        }
+        return serializeLeafStep(step);
+      }),
       conditions: [],
     };
 
@@ -1493,6 +1843,14 @@ export default function OAFlowDesigner() {
                 >
                   <Bell size={14} /> 添加抄送步骤
                 </button>
+                <button
+                  type="button"
+                  data-testid="oa-flow-add-branch"
+                  onClick={openAddBranchNode}
+                  className="px-3 py-2 rounded-lg bg-violet-600 text-white text-xs font-medium hover:bg-violet-500 inline-flex items-center gap-1.5"
+                >
+                  <Plus size={14} /> 添加分支节点
+                </button>
               </div>
             </div>
 
@@ -1502,7 +1860,183 @@ export default function OAFlowDesigner() {
               </div>
             ) : (
               <div className="space-y-2">
-                {flowSteps.map((step, index) => (
+                {flowSteps.map((step, index) => {
+                  if (step.kind === 'branch') {
+                    const nodeKey = String(step.key || index);
+                    const expanded = Boolean(expandedBranchNodes[nodeKey]);
+                    const branches = Array.isArray(step.branches) ? step.branches : [];
+                    const innerStepCount = branches.reduce(
+                      (sum, branch) => sum + (Array.isArray(branch.steps) ? branch.steps.length : 0),
+                      0,
+                    );
+                    return (
+                      <div
+                        key={`${nodeKey}-${index}`}
+                        data-testid={`oa-branch-node-${index}`}
+                        className="bg-white rounded-xl border border-violet-200 overflow-hidden"
+                      >
+                        <div className="px-4 py-3 flex items-center justify-between gap-3 bg-violet-50/40">
+                          <button
+                            type="button"
+                            data-testid={`oa-branch-toggle-${index}`}
+                            onClick={() => toggleBranchNodeExpanded(nodeKey)}
+                            className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                            aria-expanded={expanded}
+                          >
+                            <span className="size-7 shrink-0 rounded-full bg-violet-100 text-violet-700 text-xs font-bold flex items-center justify-center">
+                              {index + 1}
+                            </span>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-sm font-medium text-slate-800">📁 {step.name}</span>
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-medium border bg-violet-50 text-violet-700 border-violet-200">
+                                  分支节点
+                                </span>
+                                <span className="text-[11px] text-slate-500">
+                                  {branches.length} 个分支 · {innerStepCount} 个步骤
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-400 mt-1">
+                                按条件命中分支执行内部步骤；条件都不满足时走默认分支
+                              </p>
+                            </div>
+                            <span className="ml-auto text-slate-400 shrink-0">
+                              {expanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                            </span>
+                          </button>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button type="button" onClick={() => moveStep(index, -1)} disabled={index === 0} className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 disabled:opacity-30" title="上移">
+                              <ArrowUp size={14} />
+                            </button>
+                            <button type="button" onClick={() => moveStep(index, 1)} disabled={index === flowSteps.length - 1} className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 disabled:opacity-30" title="下移">
+                              <ArrowDown size={14} />
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`oa-branch-edit-node-${index}`}
+                              onClick={() => openEditBranchNode(index)}
+                              className="px-2 py-1 rounded-lg text-[11px] text-slate-600 border border-slate-200 hover:bg-slate-50"
+                            >
+                              编辑节点
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`oa-branch-delete-node-${index}`}
+                              onClick={() => removeBranchNode(index)}
+                              className="px-2 py-1 rounded-lg text-[11px] text-red-500 border border-red-200 hover:bg-red-50"
+                            >
+                              删除节点
+                            </button>
+                          </div>
+                        </div>
+
+                        {expanded && (
+                          <div className="p-3 space-y-3 border-t border-violet-100 bg-slate-50/50">
+                            {branches.map((branch, branchIndex) => (
+                              <div
+                                key={branch.key || branchIndex}
+                                data-testid={`oa-branch-card-${index}-${branchIndex}`}
+                                className="bg-white rounded-xl border border-slate-200 p-3 space-y-2"
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                      <span className="text-xs font-semibold text-slate-800">
+                                        分支 {branchIndex + 1}：{branch.name}
+                                      </span>
+                                      {branch.isDefault && (
+                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-medium border bg-amber-50 text-amber-700 border-amber-200">
+                                          默认分支
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p
+                                      data-testid={`oa-branch-conditions-${index}-${branchIndex}`}
+                                      className="text-[11px] text-violet-600 mt-1 flex items-start gap-1"
+                                    >
+                                      <ListChecks size={12} className="shrink-0 mt-0.5" />
+                                      <span>
+                                        {branch.isDefault
+                                          ? '默认分支（条件都不满足时执行）'
+                                          : `条件：${(branch.conditions || []).map((cond) => formatCondition(
+                                              cond,
+                                              formFields.find((field) => field.key === cond.field),
+                                            )).join(' 且 ')}`}
+                                      </span>
+                                    </p>
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      data-testid={`oa-branch-edit-branch-${index}-${branchIndex}`}
+                                      onClick={() => openEditBranchNode(index)}
+                                      className="px-2 py-1 rounded-lg text-[11px] text-slate-600 border border-slate-200 hover:bg-slate-50"
+                                    >
+                                      编辑分支
+                                    </button>
+                                    <button
+                                      type="button"
+                                      data-testid={`oa-branch-delete-branch-${index}-${branchIndex}`}
+                                      onClick={() => removeBranchFromNode(index, branchIndex)}
+                                      className="px-2 py-1 rounded-lg text-[11px] text-red-500 border border-red-200 hover:bg-red-50"
+                                    >
+                                      删除分支
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {(branch.steps || []).length === 0 ? (
+                                  <p className="text-[11px] text-slate-400">该分支暂未配置步骤</p>
+                                ) : (
+                                  <div className="space-y-1.5">
+                                    {(branch.steps || []).map((subStep, subIndex) => (
+                                      <div
+                                        key={`${subStep.key || subIndex}-${subIndex}`}
+                                        data-testid={`oa-branch-step-${index}-${branchIndex}-${subIndex}`}
+                                        className="rounded-lg border border-slate-200 px-3 py-2 flex items-center justify-between gap-2"
+                                      >
+                                        <div className="flex items-center gap-2 min-w-0">
+                                          <span className="text-[11px] text-slate-400 shrink-0">{subIndex + 1}.</span>
+                                          <div className="min-w-0">
+                                            <div className="flex items-center gap-1.5 flex-wrap">
+                                              <span className="text-xs font-medium text-slate-700">{subStep.name}</span>
+                                              <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-medium border ${
+                                                subStep.kind === 'cc'
+                                                  ? 'bg-sky-50 text-sky-700 border-sky-200'
+                                                  : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                              }`}>
+                                                {subStep.kind === 'cc' ? '抄送' : '审批'}
+                                              </span>
+                                            </div>
+                                            <p className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1">
+                                              <UserCheck size={12} />
+                                              {stepApproverSummary(subStep)}
+                                            </p>
+                                            {Array.isArray(subStep.conditions) && subStep.conditions.length > 0 && (
+                                              <p className="text-[11px] text-violet-600 mt-0.5 flex items-start gap-1">
+                                                <ListChecks size={12} className="shrink-0 mt-0.5" />
+                                                <span>
+                                                  条件：{subStep.conditions.map((cond) => formatCondition(
+                                                    cond,
+                                                    formFields.find((field) => field.key === cond.field),
+                                                  )).join(' 且 ')}
+                                                </span>
+                                              </p>
+                                            )}
+                                          </div>
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }
+                  return (
                   <div key={`${step.key || index}-${index}`} data-testid={`oa-step-row-${index}`} className="bg-white rounded-xl border border-slate-200 px-4 py-3 flex items-center justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
                       <span className="size-7 shrink-0 rounded-full bg-slate-100 text-slate-500 text-xs font-bold flex items-center justify-center">
@@ -1554,7 +2088,8 @@ export default function OAFlowDesigner() {
                       </button>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -1564,8 +2099,8 @@ export default function OAFlowDesigner() {
         {editorTab === 4 && (
           <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center">
             <ListChecks size={40} className="mx-auto text-slate-200" />
-            <p className="mt-3 text-sm text-slate-500">步骤条件分支已支持</p>
-            <p className="mt-1 text-xs text-slate-400">在「流程设计」中编辑步骤，可配置条件分支（AND 关系），满足条件的步骤才会进入审批链</p>
+            <p className="mt-3 text-sm text-slate-500">步骤级条件分支 + 分支节点已支持</p>
+            <p className="mt-1 text-xs text-slate-400">在「流程设计」中可添加分支节点（kind=branch）按条件分流，也可在步骤/分支上配置 AND 条件</p>
           </div>
         )}
       </div>
@@ -1870,9 +2405,345 @@ export default function OAFlowDesigner() {
         </div>
       )}
 
+      {/* v20.23.0：分支节点编辑弹窗 */}
+      {branchModal && (
+        <div
+          className="fixed inset-0 z-[70] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setBranchModal(null)}
+        >
+          <div
+            data-testid="oa-branch-modal"
+            className="bg-white rounded-2xl shadow-2xl max-w-3xl w-full p-6 max-h-[92vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-sm font-bold text-slate-800">
+                {branchModal.index === null ? '添加分支节点' : '编辑分支节点'}
+              </h3>
+              <button type="button" onClick={() => setBranchModal(null)} className="p-1 rounded-lg text-slate-400 hover:bg-slate-100">
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                  分支节点名称 <span className="text-red-400">*</span>
+                </label>
+                <input
+                  type="text"
+                  data-testid="oa-branch-node-name"
+                  className={inputClass}
+                  placeholder="例如：按部门分流"
+                  value={branchModal.name}
+                  onChange={(e) => updateBranchModal((prev) => ({ ...prev, name: e.target.value }))}
+                />
+              </div>
+
+              <div className="space-y-3">
+                {branchModal.branches.map((branch, branchIndex) => (
+                  <div
+                    key={branch.key || branchIndex}
+                    data-testid={`oa-branch-modal-branch-${branchIndex}`}
+                    className="rounded-xl border border-violet-200 bg-violet-50/20 p-3 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 flex-1 min-w-0">
+                        <span className="text-xs font-semibold text-slate-700 shrink-0">分支 {branchIndex + 1}</span>
+                        <input
+                          type="text"
+                          data-testid={`oa-branch-name-${branchIndex}`}
+                          className={`${inputClass} flex-1 py-1.5 text-xs`}
+                          placeholder="分支名称，如：行政部"
+                          value={branch.name}
+                          onChange={(e) => updateBranchDraft(branchIndex, { name: e.target.value })}
+                        />
+                      </div>
+                      <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer shrink-0">
+                        <input
+                          type="checkbox"
+                          data-testid={`oa-branch-default-${branchIndex}`}
+                          checked={branch.isDefault}
+                          onChange={(e) => updateBranchDraft(branchIndex, { isDefault: e.target.checked })}
+                          className="accent-violet-600"
+                        />
+                        默认分支
+                      </label>
+                      <button
+                        type="button"
+                        data-testid={`oa-branch-remove-${branchIndex}`}
+                        onClick={() => removeBranchDraft(branchIndex)}
+                        className="p-1.5 rounded-lg text-red-400 hover:bg-red-50 shrink-0"
+                        title="删除分支"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+
+                    {/* 分支条件配置 */}
+                    {branch.isDefault ? (
+                      <div className="rounded-lg border border-amber-200 bg-amber-50/60 px-3 py-2 text-[11px] text-amber-700">
+                        默认分支：其他分支条件都不满足时执行，忽略 conditions 配置。
+                      </div>
+                    ) : (
+                      <div className="rounded-lg border border-violet-100 bg-white p-2.5 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-medium text-violet-700">分支条件（AND 关系，至少 1 条）</span>
+                          <button
+                            type="button"
+                            data-testid={`oa-branch-cond-add-${branchIndex}`}
+                            onClick={() => addBranchCondition(branchIndex)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-violet-700 bg-white border border-violet-200 hover:bg-violet-50"
+                          >
+                            <Plus size={12} /> 添加条件
+                          </button>
+                        </div>
+                        {branch.conditions.length === 0 ? (
+                          <p className="text-[11px] text-slate-400">暂未配置条件，请至少添加 1 条</p>
+                        ) : branch.conditions.map((cond, condIndex) => {
+                          const fieldDef = formFields.find((field) => field.key === cond.field);
+                          const allowedOps = allowedOpsForFieldType(fieldDef?.type);
+                          const op = String(cond.op || '');
+                          const isIn = op === 'in';
+                          const isExists = op === 'exists';
+                          const selectedInValues: string[] = Array.isArray(cond.value) ? cond.value.map(String) : [];
+                          return (
+                            <div
+                              key={condIndex}
+                              data-testid={`oa-branch-cond-row-${branchIndex}-${condIndex}`}
+                              className="rounded-lg border border-violet-100 bg-violet-50/20 p-2 space-y-2"
+                            >
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                                <select
+                                  data-testid={`oa-branch-cond-field-${branchIndex}-${condIndex}`}
+                                  className={`${inputClass} py-1.5 text-xs`}
+                                  value={cond.field || ''}
+                                  onChange={(e) => handleBranchConditionFieldChange(branchIndex, condIndex, e.target.value)}
+                                >
+                                  <option value="">选择字段</option>
+                                  {formFields.map((field) => (
+                                    <option key={field.key} value={field.key}>
+                                      {field.title || field.key}（{field.key} · {FIELD_TYPE_LABEL[field.type] || field.type}）
+                                    </option>
+                                  ))}
+                                </select>
+                                <select
+                                  data-testid={`oa-branch-cond-op-${branchIndex}-${condIndex}`}
+                                  className={`${inputClass} py-1.5 text-xs`}
+                                  value={op}
+                                  disabled={!fieldDef || allowedOps.length === 0}
+                                  onChange={(e) => handleBranchConditionOpChange(branchIndex, condIndex, e.target.value)}
+                                >
+                                  {!fieldDef ? <option value="">先选择字段</option> : null}
+                                  {fieldDef && allowedOps.length === 0 ? <option value="">该字段类型不支持条件</option> : null}
+                                  {(fieldDef ? allowedOps : []).map((item) => (
+                                    <option key={item} value={item}>{CONDITION_OP_LABEL[item] || item}</option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div className="flex items-start gap-2">
+                                <div className="flex-1 min-w-0">
+                                  {isExists ? (
+                                    <select
+                                      data-testid={`oa-branch-cond-value-${branchIndex}-${condIndex}`}
+                                      className={`${inputClass} py-1.5 text-xs`}
+                                      value={cond.value === false ? 'false' : 'true'}
+                                      onChange={(e) => updateBranchCondition(branchIndex, condIndex, { value: e.target.value === 'true' })}
+                                    >
+                                      <option value="true">字段存在（有值）</option>
+                                      <option value="false">字段不存在（为空）</option>
+                                    </select>
+                                  ) : isIn ? (
+                                    <div
+                                      data-testid={`oa-branch-cond-value-${branchIndex}-${condIndex}`}
+                                      className="flex flex-wrap gap-2 py-1"
+                                    >
+                                      {(fieldDef?.options || []).map((option) => (
+                                        <label key={option} className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
+                                          <input
+                                            type="checkbox"
+                                            checked={selectedInValues.includes(option)}
+                                            onChange={(e) => {
+                                              const next = e.target.checked
+                                                ? [...selectedInValues, option]
+                                                : selectedInValues.filter((item) => item !== option);
+                                              updateBranchCondition(branchIndex, condIndex, { value: [...new Set(next)] });
+                                            }}
+                                            className="accent-violet-600"
+                                          />
+                                          {option}
+                                        </label>
+                                      ))}
+                                      {(!fieldDef?.options || fieldDef.options.length === 0) && (
+                                        <span className="text-[11px] text-slate-400">该字段未配置可选项</span>
+                                      )}
+                                    </div>
+                                  ) : fieldDef?.type === 'number' ? (
+                                    <input
+                                      type="number"
+                                      data-testid={`oa-branch-cond-value-${branchIndex}-${condIndex}`}
+                                      className={`${inputClass} py-1.5 text-xs`}
+                                      value={cond.value ?? ''}
+                                      placeholder="输入数值"
+                                      onChange={(e) => updateBranchCondition(branchIndex, condIndex, { value: e.target.value })}
+                                    />
+                                  ) : fieldDef?.type === 'date' ? (
+                                    <input
+                                      type="date"
+                                      data-testid={`oa-branch-cond-value-${branchIndex}-${condIndex}`}
+                                      className={`${inputClass} py-1.5 text-xs`}
+                                      value={cond.value ?? ''}
+                                      onChange={(e) => updateBranchCondition(branchIndex, condIndex, { value: e.target.value })}
+                                    />
+                                  ) : fieldDef?.type === 'select' ? (
+                                    <select
+                                      data-testid={`oa-branch-cond-value-${branchIndex}-${condIndex}`}
+                                      className={`${inputClass} py-1.5 text-xs`}
+                                      value={cond.value ?? ''}
+                                      onChange={(e) => updateBranchCondition(branchIndex, condIndex, { value: e.target.value })}
+                                    >
+                                      <option value="">请选择值</option>
+                                      {(fieldDef.options || []).map((option) => (
+                                        <option key={option} value={option}>{option}</option>
+                                      ))}
+                                    </select>
+                                  ) : (
+                                    <input
+                                      type="text"
+                                      data-testid={`oa-branch-cond-value-${branchIndex}-${condIndex}`}
+                                      className={`${inputClass} py-1.5 text-xs`}
+                                      value={cond.value ?? ''}
+                                      placeholder="输入比较值"
+                                      onChange={(e) => updateBranchCondition(branchIndex, condIndex, { value: e.target.value })}
+                                    />
+                                  )}
+                                </div>
+                                <button
+                                  type="button"
+                                  data-testid={`oa-branch-cond-delete-${branchIndex}-${condIndex}`}
+                                  onClick={() => removeBranchCondition(branchIndex, condIndex)}
+                                  title="删除条件"
+                                  className="p-1.5 rounded-lg text-red-400 hover:bg-red-50 shrink-0"
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* 分支内部步骤 */}
+                    <div className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-medium text-slate-600">
+                          内部步骤（{branch.steps.length}）
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            data-testid={`oa-branch-add-approval-${branchIndex}`}
+                            onClick={() => void openAddBranchStep(branchIndex, 'approval')}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100"
+                          >
+                            <Plus size={12} /> 添加审批步骤
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`oa-branch-add-cc-${branchIndex}`}
+                            onClick={() => void openAddBranchStep(branchIndex, 'cc')}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-sky-700 bg-sky-50 border border-sky-200 hover:bg-sky-100"
+                          >
+                            <Plus size={12} /> 添加抄送步骤
+                          </button>
+                        </div>
+                      </div>
+
+                      {branch.steps.length === 0 ? (
+                        <p className="text-[11px] text-slate-400">暂未配置内部步骤，至少添加 1 个审批步骤</p>
+                      ) : branch.steps.map((subStep, subIndex) => (
+                        <div
+                          key={`${subStep.key || subIndex}-${subIndex}`}
+                          data-testid={`oa-branch-modal-step-${branchIndex}-${subIndex}`}
+                          className="rounded-lg border border-slate-200 px-3 py-2 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-xs font-medium text-slate-700">{subStep.name}</span>
+                              <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-medium border ${
+                                subStep.kind === 'cc'
+                                  ? 'bg-sky-50 text-sky-700 border-sky-200'
+                                  : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              }`}>
+                                {subStep.kind === 'cc' ? '抄送' : '审批'}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-500 mt-0.5">{stepApproverSummary(subStep)}</p>
+                            {Array.isArray(subStep.conditions) && subStep.conditions.length > 0 && (
+                              <p className="text-[11px] text-violet-600 mt-0.5">
+                                条件：{subStep.conditions.map((cond) => formatCondition(
+                                  cond,
+                                  formFields.find((field) => field.key === cond.field),
+                                )).join(' 且 ')}
+                              </p>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              data-testid={`oa-branch-modal-step-edit-${branchIndex}-${subIndex}`}
+                              onClick={() => void openEditBranchStep(branchIndex, subIndex)}
+                              className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100"
+                              title="编辑步骤"
+                            >
+                              <Edit size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`oa-branch-modal-step-delete-${branchIndex}-${subIndex}`}
+                              onClick={() => removeBranchStep(branchIndex, subIndex)}
+                              className="p-1.5 rounded-lg text-red-400 hover:bg-red-50"
+                              title="删除步骤"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                data-testid="oa-branch-add-branch"
+                onClick={addBranchDraft}
+                className="w-full px-3 py-2 rounded-lg border border-dashed border-violet-300 text-xs font-medium text-violet-700 hover:bg-violet-50 inline-flex items-center justify-center gap-1.5"
+              >
+                <Plus size={14} /> 添加分支
+              </button>
+            </div>
+
+            <div className="flex justify-end gap-2 mt-5">
+              <button type="button" onClick={() => setBranchModal(null)} className="px-4 py-2 rounded-lg text-slate-600 text-sm hover:bg-slate-100">取消</button>
+              <button
+                type="button"
+                data-testid="oa-branch-save"
+                onClick={saveBranchModal}
+                className="px-5 py-2 rounded-lg bg-violet-600 text-white text-sm font-medium hover:bg-violet-500"
+              >
+                确定
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 步骤弹窗 */}
       {stepModal && (
-        <div className="fixed inset-0 z-[70] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setStepModal(null)}>
+        <div className="fixed inset-0 z-[80] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setStepModal(null)}>
           <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full p-6 max-h-[92vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-sm font-bold text-slate-800">

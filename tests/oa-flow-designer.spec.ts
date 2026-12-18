@@ -68,6 +68,15 @@ function auth(user: TestUser) {
   return { Authorization: `Bearer ${signJwt(user)}` };
 }
 
+async function expandSidebarGroup(page: any, groupKey: string) {
+  const toggle = page.getByTestId(`nav-group-toggle-${groupKey}`);
+  await toggle.waitFor({ state: 'visible', timeout: 15000 }).catch(() => {});
+  if ((await toggle.count()) === 0) return;
+  if ((await toggle.getAttribute('aria-expanded')) !== 'true') {
+    await toggle.click();
+  }
+}
+
 let engineReady = false;
 
 // v20.17.1：记录测试创建的模板 ID，afterAll 兜底真删除，避免遗留停用测试模板
@@ -613,5 +622,570 @@ test.describe('审批流模板设计器 Phase A', () => {
     expect(resp.status(), JSON.stringify(json)).toBe(400);
     expect(json.success).toBe(false);
     expect(json.error).toContain('不支持运算符');
+  });
+
+  // ============================================================
+  // v20.23.0：审批流分支节点（kind='branch'）
+  // ============================================================
+  const DEPT_OPTIONS = ['行政部', '人事部', '财务部', '采购部', '工程部', '市场部', '法务部', '其他'];
+
+  function branchFlowOverrides(overrides: Record<string, any> = {}) {
+    return {
+      form_schema: [
+        { key: 'reason', type: 'text', title: '申请事由', required: true },
+        { key: 'dept', type: 'select', title: '部门', required: true, options: DEPT_OPTIONS },
+      ],
+      ...overrides,
+    };
+  }
+
+  function leafApproval(key: string, name: string, userId = '4') {
+    return { key, kind: 'approval', name, approver: { type: 'user', id: userId } };
+  }
+
+  test('v20.23.0 分支节点创建：设计器创建 2 分支并保存模板', async ({ page, request }) => {
+    await page.context().addCookies([
+      { name: 'token', value: signJwt(ADMIN), domain: 'localhost', path: '/' },
+    ]);
+
+    let createdId = 0;
+    await page.route('**/api/dingtalk/me', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          user: {
+            id: ADMIN.id,
+            userId: ADMIN.userId,
+            user_id: ADMIN.userId,
+            name: ADMIN.name,
+            role: 'super_admin',
+          },
+        }),
+      })
+    );
+    await page.route(/\/api\/oa\/approval-flow-defs\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [],
+          pagination: { page: 1, limit: 20, total: 0, totalPages: 1 },
+        }),
+      })
+    );
+    await page.route(/\/api\/oa\/approvers/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [{ id: 4, name: '张新', department: '财务部', position: '经理' }],
+        }),
+      })
+    );
+    await page.route(/\/api\/oa\/approval-roles$/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: [] }),
+      })
+    );
+    await page.route(/\/api\/oa\/approval-flow-defs$/, async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      const response = await route.fetch();
+      const json = await response.json().catch(() => null);
+      if (json?.data?.id) {
+        createdId = Number(json.data.id);
+        createdFlowIds.add(createdId);
+      }
+      return route.fulfill({
+        status: response.status(),
+        contentType: 'application/json',
+        body: JSON.stringify(json),
+      });
+    });
+
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await expandSidebarGroup(page, 'system');
+    await page.click('text=⚙️ 审批流设计');
+    await page.getByTestId('oa-flow-new').click();
+    await page.getByTestId('oa-flow-name').fill(`[E2E] 分支节点UI-${Date.now()}`);
+    await page.getByTestId('oa-flow-category').selectOption('行政管理');
+
+    // 加 dept 下拉字段，供分支条件选择
+    await page.getByTestId('oa-flow-tab-2').click();
+    await page.getByTestId('oa-flow-add-field').click();
+    await page.getByRole('button', { name: '下拉单选' }).click();
+    await page.getByPlaceholder('例如：报销金额').fill('部门');
+    await page.getByPlaceholder('例如：amount').fill('dept');
+    await page.getByTestId('oa-field-option-0').fill('行政部');
+    await page.getByTestId('oa-field-add-option').click();
+    await page.getByTestId('oa-field-option-1').fill('人事部');
+    await page.getByTestId('oa-field-save').click();
+
+    // 流程设计：添加分支节点 → 2 个分支各自配条件 + 1 个审批步骤
+    await page.getByTestId('oa-flow-tab-3').click();
+    await page.getByTestId('oa-flow-add-branch').click();
+    await page.getByTestId('oa-branch-node-name').fill('按部门分流');
+    await page.getByTestId('oa-branch-name-0').fill('行政部');
+    await page.getByTestId('oa-branch-cond-add-0').click();
+    await page.getByTestId('oa-branch-cond-field-0-0').selectOption('dept');
+    await page.getByTestId('oa-branch-cond-value-0-0').selectOption('行政部');
+    await page.getByTestId('oa-branch-add-approval-0').click();
+    await page.getByRole('button', { name: /张新/ }).first().click();
+    await page.getByTestId('oa-step-save').click();
+    await expect(page.getByTestId('oa-branch-modal-step-0-0')).toContainText('审批步骤');
+
+    await page.getByTestId('oa-branch-add-branch').click();
+    await page.getByTestId('oa-branch-name-1').fill('人事部');
+    await page.getByTestId('oa-branch-cond-add-1').click();
+    await page.getByTestId('oa-branch-cond-field-1-0').selectOption('dept');
+    await page.getByTestId('oa-branch-cond-value-1-0').selectOption('人事部');
+    await page.getByTestId('oa-branch-add-approval-1').click();
+    await page.getByRole('button', { name: /张新/ }).first().click();
+    await page.getByTestId('oa-step-save').click();
+    await expect(page.getByTestId('oa-branch-modal-step-1-0')).toContainText('审批步骤');
+    await page.getByTestId('oa-branch-save').click();
+
+    await expect(page.getByTestId('oa-branch-node-0')).toContainText('按部门分流');
+    await expect(page.getByTestId('oa-branch-node-0')).toContainText('2 个分支');
+    await page.getByTestId('oa-flow-save').click();
+
+    await expect.poll(() => createdId, { timeout: 10000 }).toBeGreaterThan(0);
+    const detailResp = await request.get(`/api/oa/approval-flow-defs/${createdId}`, {
+      headers: auth(ADMIN),
+    });
+    const detailJson = await detailResp.json();
+    expect(detailResp.status(), JSON.stringify(detailJson)).toBe(200);
+    const branchStep = detailJson.data.steps.find((step: any) => step.kind === 'branch');
+    expect(branchStep).toBeTruthy();
+    expect(branchStep.name).toBe('按部门分流');
+    expect(branchStep.branches).toHaveLength(2);
+    expect(branchStep.branches[0]).toMatchObject({ name: '行政部', isDefault: false });
+    expect(branchStep.branches[0].conditions).toEqual([{ field: 'dept', op: 'eq', value: '行政部' }]);
+    expect(branchStep.branches[0].steps).toHaveLength(1);
+    expect(branchStep.branches[0].steps[0].approver).toMatchObject({ type: 'user', id: '4' });
+    expect(branchStep.branches[1].conditions).toEqual([{ field: 'dept', op: 'eq', value: '人事部' }]);
+    await hardDeleteFlow(request, createdId);
+  });
+
+  test('v20.23.0 if-else 分支执行：按部门只执行对应分支', async ({ request }) => {
+    const flow = await createFlow(request, branchFlowOverrides({
+      steps: [
+        {
+          key: 'branch_dept',
+          kind: 'branch',
+          name: '按部门分流',
+          branches: [
+            {
+              key: 'b_admin',
+              name: '行政部',
+              isDefault: false,
+              conditions: [{ field: 'dept', op: 'eq', value: '行政部' }],
+              steps: [leafApproval('admin_step_1', '行政经理审批', '4')],
+            },
+            {
+              key: 'b_hr',
+              name: '人事部',
+              isDefault: false,
+              conditions: [{ field: 'dept', op: 'eq', value: '人事部' }],
+              steps: [leafApproval('hr_step_1', '人事经理审批', '18')],
+            },
+          ],
+        },
+      ],
+    }));
+    try {
+      const adminResp = await request.post('/api/oa/approval-requests', {
+        headers: auth(APPLICANT),
+        data: {
+          flow_id: flow.id,
+          form_data: { reason: '行政部门申请', dept: '行政部' },
+        },
+      });
+      const adminJson = await adminResp.json();
+      expect(adminResp.status(), JSON.stringify(adminJson)).toBe(200);
+      expect(adminJson.data.request.payload.resolved_steps.map((s: any) => s.name)).toEqual(['行政经理审批']);
+      expect(adminJson.data.steps.map((s: any) => s.approver_id)).toEqual(['4']);
+      await request.post(`/api/oa/approval-requests/${adminJson.data.request.id}/cancel`, {
+        headers: auth(APPLICANT),
+      });
+
+      const hrResp = await request.post('/api/oa/approval-requests', {
+        headers: auth(APPLICANT),
+        data: {
+          flow_id: flow.id,
+          form_data: { reason: '人事部门申请', dept: '人事部' },
+        },
+      });
+      const hrJson = await hrResp.json();
+      expect(hrResp.status(), JSON.stringify(hrJson)).toBe(200);
+      expect(hrJson.data.request.payload.resolved_steps.map((s: any) => s.name)).toEqual(['人事经理审批']);
+      expect(hrJson.data.steps.map((s: any) => s.approver_id)).toEqual(['18']);
+      await request.post(`/api/oa/approval-requests/${hrJson.data.request.id}/cancel`, {
+        headers: auth(APPLICANT),
+      });
+    } finally {
+      await hardDeleteFlow(request, Number(flow.id));
+    }
+  });
+
+  test('v20.23.0 默认分支：条件都不满足时走 isDefault 分支', async ({ request }) => {
+    const flow = await createFlow(request, branchFlowOverrides({
+      steps: [
+        {
+          key: 'branch_dept',
+          kind: 'branch',
+          name: '按部门分流',
+          branches: [
+            {
+              key: 'b_admin',
+              name: '行政部',
+              isDefault: false,
+              conditions: [{ field: 'dept', op: 'eq', value: '行政部' }],
+              steps: [leafApproval('admin_step_1', '行政经理审批', '4')],
+            },
+            {
+              key: 'b_hr',
+              name: '人事部',
+              isDefault: false,
+              conditions: [{ field: 'dept', op: 'eq', value: '人事部' }],
+              steps: [leafApproval('hr_step_1', '人事经理审批', '18')],
+            },
+            {
+              key: 'b_default',
+              name: '其他部门',
+              isDefault: true,
+              conditions: [],
+              steps: [leafApproval('default_step_1', '默认审批', '4')],
+            },
+          ],
+        },
+      ],
+    }));
+    try {
+      const resp = await request.post('/api/oa/approval-requests', {
+        headers: auth(APPLICANT),
+        data: {
+          flow_id: flow.id,
+          form_data: { reason: '其他部门申请', dept: '其他' },
+        },
+      });
+      const json = await resp.json();
+      expect(resp.status(), JSON.stringify(json)).toBe(200);
+      expect(json.data.request.payload.resolved_steps.map((s: any) => s.name)).toEqual(['默认审批']);
+      expect(json.data.steps.map((s: any) => s.approver_id)).toEqual(['4']);
+      await request.post(`/api/oa/approval-requests/${json.data.request.id}/cancel`, {
+        headers: auth(APPLICANT),
+      });
+    } finally {
+      await hardDeleteFlow(request, Number(flow.id));
+    }
+  });
+
+  test('v20.23.0 无默认分支且条件不满足：跳过分支节点，无审批步骤返回 400', async ({ request }) => {
+    const flow = await createFlow(request, branchFlowOverrides({
+      steps: [
+        {
+          key: 'branch_dept',
+          kind: 'branch',
+          name: '仅行政部',
+          branches: [
+            {
+              key: 'b_admin',
+              name: '行政部',
+              isDefault: false,
+              conditions: [{ field: 'dept', op: 'eq', value: '行政部' }],
+              steps: [leafApproval('admin_step_1', '行政经理审批', '4')],
+            },
+          ],
+        },
+      ],
+    }));
+    try {
+      const resp = await request.post('/api/oa/approval-requests', {
+        headers: auth(APPLICANT),
+        data: {
+          flow_id: flow.id,
+          form_data: { reason: '财务部门申请', dept: '财务部' },
+        },
+      });
+      const json = await resp.json();
+      expect(resp.status(), JSON.stringify(json)).toBe(400);
+      expect(json.success).toBe(false);
+      expect(json.error).toContain('所有审批步骤条件不满足，无法发起');
+    } finally {
+      await hardDeleteFlow(request, Number(flow.id));
+    }
+  });
+
+  test('v20.23.0 分支内部步骤级条件：步骤 2 按条件执行', async ({ request }) => {
+    const flow = await createFlow(request, branchFlowOverrides({
+      form_schema: [
+        { key: 'reason', type: 'text', title: '申请事由', required: true },
+        { key: 'dept', type: 'select', title: '部门', required: true, options: DEPT_OPTIONS },
+        { key: 'amount', type: 'number', title: '金额', required: true },
+      ],
+      steps: [
+        {
+          key: 'branch_dept',
+          kind: 'branch',
+          name: '按部门分流',
+          branches: [
+            {
+              key: 'b_admin',
+              name: '行政部',
+              isDefault: false,
+              conditions: [{ field: 'dept', op: 'eq', value: '行政部' }],
+              steps: [
+                leafApproval('admin_step_1', '行政经理审批', '4'),
+                {
+                  key: 'admin_step_2',
+                  kind: 'approval',
+                  name: '财务总监审批',
+                  approver: { type: 'user', id: '18' },
+                  conditions: [{ field: 'amount', op: 'gt', value: 1000 }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }));
+    try {
+      const lowResp = await request.post('/api/oa/approval-requests', {
+        headers: auth(APPLICANT),
+        data: {
+          flow_id: flow.id,
+          form_data: { reason: '小额行政申请', dept: '行政部', amount: 500 },
+        },
+      });
+      const lowJson = await lowResp.json();
+      expect(lowResp.status(), JSON.stringify(lowJson)).toBe(200);
+      expect(lowJson.data.request.payload.resolved_steps.map((s: any) => s.name)).toEqual(['行政经理审批']);
+      await request.post(`/api/oa/approval-requests/${lowJson.data.request.id}/cancel`, {
+        headers: auth(APPLICANT),
+      });
+
+      const highResp = await request.post('/api/oa/approval-requests', {
+        headers: auth(APPLICANT),
+        data: {
+          flow_id: flow.id,
+          form_data: { reason: '大额行政申请', dept: '行政部', amount: 5000 },
+        },
+      });
+      const highJson = await highResp.json();
+      expect(highResp.status(), JSON.stringify(highJson)).toBe(200);
+      expect(highJson.data.request.payload.resolved_steps.map((s: any) => s.name)).toEqual([
+        '行政经理审批',
+        '财务总监审批',
+      ]);
+      expect(highJson.data.steps.map((s: any) => s.approver_id)).toEqual(['4', '18']);
+      await request.post(`/api/oa/approval-requests/${highJson.data.request.id}/cancel`, {
+        headers: auth(APPLICANT),
+      });
+    } finally {
+      await hardDeleteFlow(request, Number(flow.id));
+    }
+  });
+
+  test('v20.23.0 保存校验：分支内部不允许嵌套分支节点 → 400', async ({ request }) => {
+    const resp = await request.post('/api/oa/approval-flow-defs', {
+      headers: auth(ADMIN),
+      data: buildFlowBody(branchFlowOverrides({
+        steps: [
+          {
+            key: 'branch_outer',
+            kind: 'branch',
+            name: '外层分支',
+            branches: [
+              {
+                key: 'outer_b1',
+                name: '分支一',
+                isDefault: false,
+                conditions: [{ field: 'dept', op: 'eq', value: '行政部' }],
+                steps: [
+                  {
+                    key: 'branch_inner',
+                    kind: 'branch',
+                    name: '嵌套分支',
+                    branches: [
+                      {
+                        key: 'inner_b1',
+                        name: '内层分支',
+                        isDefault: true,
+                        conditions: [],
+                        steps: [leafApproval('inner_step_1', '内层审批', '4')],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      })),
+    });
+    const json = await resp.json();
+    expect(resp.status(), JSON.stringify(json)).toBe(400);
+    expect(json.success).toBe(false);
+    expect(json.error).toContain('分支内部不允许嵌套分支节点');
+  });
+
+  test('v20.23.0 保存校验：多个默认分支 → 400', async ({ request }) => {
+    const resp = await request.post('/api/oa/approval-flow-defs', {
+      headers: auth(ADMIN),
+      data: buildFlowBody(branchFlowOverrides({
+        steps: [
+          {
+            key: 'branch_defaults',
+            kind: 'branch',
+            name: '默认分支校验',
+            branches: [
+              {
+                key: 'b_default_1',
+                name: '默认一',
+                isDefault: true,
+                conditions: [],
+                steps: [leafApproval('default_step_1', '默认审批一', '4')],
+              },
+              {
+                key: 'b_default_2',
+                name: '默认二',
+                isDefault: true,
+                conditions: [],
+                steps: [leafApproval('default_step_2', '默认审批二', '18')],
+              },
+            ],
+          },
+        ],
+      })),
+    });
+    const json = await resp.json();
+    expect(resp.status(), JSON.stringify(json)).toBe(400);
+    expect(json.success).toBe(false);
+    expect(json.error).toContain('分支节点最多只能有一个默认分支');
+  });
+
+  test('v20.23.0 8 分支场景：不同部门只执行对应分支', async ({ request }) => {
+    const branches = DEPT_OPTIONS.map((dept, index) => ({
+      key: `b_${index + 1}`,
+      name: `${dept}分支`,
+      isDefault: false,
+      conditions: [{ field: 'dept', op: 'eq', value: dept }],
+      steps: [leafApproval(`step_${index + 1}`, `${dept}审批`, index % 2 === 0 ? '4' : '18')],
+    }));
+    const flow = await createFlow(request, branchFlowOverrides({
+      steps: [
+        {
+          key: 'branch_8',
+          kind: 'branch',
+          name: '按部门 8 路分流',
+          branches,
+        },
+      ],
+    }));
+    try {
+      for (let index = 0; index < DEPT_OPTIONS.length; index++) {
+        const dept = DEPT_OPTIONS[index];
+        const resp = await request.post('/api/oa/approval-requests', {
+          headers: auth(APPLICANT),
+          data: {
+            flow_id: flow.id,
+            form_data: { reason: `${dept}申请`, dept },
+          },
+        });
+        const json = await resp.json();
+        expect(resp.status(), JSON.stringify(json)).toBe(200);
+        expect(json.data.request.payload.resolved_steps.map((s: any) => s.name)).toEqual([`${dept}审批`]);
+        expect(json.data.steps.map((s: any) => s.approver_id)).toEqual([index % 2 === 0 ? '4' : '18']);
+        await request.post(`/api/oa/approval-requests/${json.data.request.id}/cancel`, {
+          headers: auth(APPLICANT),
+        });
+      }
+    } finally {
+      await hardDeleteFlow(request, Number(flow.id));
+    }
+  });
+
+  test('v20.23.0 退回重提分支切换：修改 dept 后 resolved_steps 切换分支', async ({ request }) => {
+    const flow = await createFlow(request, branchFlowOverrides({
+      steps: [
+        {
+          key: 'branch_dept',
+          kind: 'branch',
+          name: '按部门分流',
+          branches: [
+            {
+              key: 'b_admin',
+              name: '行政部',
+              isDefault: false,
+              conditions: [{ field: 'dept', op: 'eq', value: '行政部' }],
+              steps: [leafApproval('admin_step_1', '行政经理审批', '4')],
+            },
+            {
+              key: 'b_hr',
+              name: '人事部',
+              isDefault: false,
+              conditions: [{ field: 'dept', op: 'eq', value: '人事部' }],
+              steps: [leafApproval('hr_step_1', '人事经理审批', '18')],
+            },
+          ],
+        },
+      ],
+    }));
+    let requestId: number | null = null;
+    try {
+      const submitResp = await request.post('/api/oa/approval-requests', {
+        headers: auth(APPLICANT),
+        data: {
+          flow_id: flow.id,
+          form_data: { reason: '初始行政部门', dept: '行政部' },
+        },
+      });
+      const submitJson = await submitResp.json();
+      expect(submitResp.status(), JSON.stringify(submitJson)).toBe(200);
+      requestId = submitJson.data.request.id as number;
+      expect(submitJson.data.request.payload.resolved_steps.map((s: any) => s.name)).toEqual(['行政经理审批']);
+
+      const returnResp = await request.put(`/api/oa/approval-requests/${requestId}/return`, {
+        headers: auth(APPROVER_1),
+        data: { reason: '需要改为人事部申请' },
+      });
+      expect(returnResp.status()).toBe(200);
+
+      const resubmitResp = await request.put(`/api/oa/approval-requests/${requestId}/resubmit`, {
+        headers: auth(APPLICANT),
+        data: {
+          flow_id: flow.id,
+          form_data: { reason: '已改为人事部申请', dept: '人事部' },
+          attachmentIds: [],
+        },
+      });
+      const resubmitJson = await resubmitResp.json();
+      expect(resubmitResp.status(), JSON.stringify(resubmitJson)).toBe(200);
+      expect(resubmitJson.data.request.payload.resolved_steps.map((s: any) => s.name)).toEqual(['人事经理审批']);
+      expect(resubmitJson.data.steps.map((s: any) => s.approver_id)).toEqual(['18']);
+      expect(resubmitJson.data.request.current_approver_id).toBe('18');
+
+      await request.post(`/api/oa/approval-requests/${requestId}/cancel`, {
+        headers: auth(APPLICANT),
+      });
+    } finally {
+      if (requestId) {
+        try {
+          const detail = await request.get(`/api/oa/approval-requests/${requestId}`, { headers: auth(APPLICANT) });
+          const d = await detail.json();
+          if (d?.data?.request?.status === 'pending') {
+            await request.post(`/api/oa/approval-requests/${requestId}/cancel`, { headers: auth(APPLICANT) });
+          }
+        } catch { /* ignore cleanup */ }
+      }
+      await hardDeleteFlow(request, Number(flow.id));
+    }
   });
 });

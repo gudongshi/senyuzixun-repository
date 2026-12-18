@@ -912,6 +912,129 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     console.log('✅ 冒烟测试通过：设计器角色引用 + 发起人自选步骤保存格式正确');
   });
 
+  test('审批流设计器 → 分支节点卡片渲染 / 展开收起 / 分支条件摘要', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    await page.route(/\/api\/oa\/approval-flow-defs\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [
+            {
+              id: 906,
+              name: '按部门分流模板',
+              description: '分支节点冒烟',
+              category: '行政管理',
+              business_type: 'other',
+              is_active: true,
+              steps_count: 1,
+              approval_steps_count: 2,
+              cc_steps_count: 0,
+              form_schema_count: 1,
+              updated_at: '2026-12-18T02:00:00.000Z',
+            },
+          ],
+          pagination: { page: 1, limit: 20, total: 1, totalPages: 1 },
+        }),
+      })
+    );
+    await page.route(/\/api\/oa\/approval-flow-defs\/906$/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: {
+            id: 906,
+            name: '按部门分流模板',
+            description: '分支节点冒烟',
+            category: '行政管理',
+            business_type: 'other',
+            is_active: true,
+            form_schema: [
+              { key: 'dept', type: 'select', title: '部门', required: true, colSpan: 6, options: ['行政部', '人事部'] },
+            ],
+            steps: [
+              {
+                key: 'branch_1',
+                kind: 'branch',
+                name: '按部门分流',
+                branches: [
+                  {
+                    key: 'b_admin',
+                    name: '行政部',
+                    isDefault: false,
+                    conditions: [{ field: 'dept', op: 'eq', value: '行政部' }],
+                    steps: [
+                      {
+                        key: 's_admin',
+                        kind: 'approval',
+                        name: '行政经理审批',
+                        approver: { type: 'user', id: '4' },
+                        approver_name: '张新',
+                      },
+                    ],
+                  },
+                  {
+                    key: 'b_default',
+                    name: '其他部门',
+                    isDefault: true,
+                    conditions: [],
+                    steps: [
+                      {
+                        key: 's_default',
+                        kind: 'approval',
+                        name: '综合审批',
+                        approver: { type: 'user', id: '18' },
+                        approver_name: '赵莘',
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+            conditions: [],
+          },
+        }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await expandSidebarGroup(page, 'system');
+    await page.click('text=⚙️ 审批流设计');
+    await page.getByTestId('oa-flow-row-906').getByRole('button', { name: '编辑' }).click();
+    await page.getByTestId('oa-flow-tab-3').click();
+
+    // 分支节点卡片：名称 / 分支数 / 内部步骤总数
+    const branchNode = page.getByTestId('oa-branch-node-0');
+    await expect(branchNode).toContainText('📁 按部门分流');
+    await expect(branchNode).toContainText('2 个分支');
+    await expect(branchNode).toContainText('2 个步骤');
+
+    // 默认收起
+    await expect(page.getByTestId('oa-branch-card-0-0')).toHaveCount(0);
+
+    // 展开：显示分支子卡片与条件摘要
+    await page.getByTestId('oa-branch-toggle-0').click();
+    await expect(page.getByTestId('oa-branch-card-0-0')).toContainText('行政部');
+    await expect(page.getByTestId('oa-branch-conditions-0-0')).toContainText('条件：部门 = 行政部');
+    await expect(page.getByTestId('oa-branch-card-0-1')).toContainText('默认分支');
+    await expect(page.getByTestId('oa-branch-step-0-0-0')).toContainText('行政经理审批');
+
+    await page.screenshot({ path: 'test-results/smoke-oa-flow-branch-v2023.png', fullPage: true });
+
+    // 收起
+    await page.getByTestId('oa-branch-toggle-0').click();
+    await expect(page.getByTestId('oa-branch-card-0-0')).toHaveCount(0);
+
+    console.log('✅ 冒烟测试通过：分支节点卡片渲染、展开/收起、条件摘要正常');
+  });
+
   test('OA 审批发起 → 动态审批人选择器校验与 approverSelections 提交', async ({ page }) => {
     await page.context().addCookies([
       { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
@@ -2669,8 +2792,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByTestId('nav-group-system')).toContainText('审批流设计');
     await page.getByTestId('nav-group-toggle-system').click();
 
-    // v20.22.0 版本号
-    await expect(page.getByText('System v20.22.0')).toBeVisible();
+    // v20.23.0 版本号
+    await expect(page.getByText('System v20.23.0')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
