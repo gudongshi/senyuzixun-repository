@@ -29,9 +29,6 @@
   },
   "include": ["src"],
   "exclude": [
-    "src/components/ui/**",
-    "src/components/upload/**",
-    "src/components/member-selector/**",
-    "src/components/MemberSelector.tsx"
+    "src/components/ui/**"
   ]
 }
