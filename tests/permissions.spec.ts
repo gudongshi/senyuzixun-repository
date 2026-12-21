@@ -3,7 +3,7 @@
 // 覆盖：无权限 403 / 有 can_* 权限 200 / super_admin 200 / guest 拒绝
 // ============================================================
 
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -124,5 +124,90 @@ test.describe('v20.25.0 权限加固', () => {
     });
     expect(userResp.status()).not.toBe(403);
     expect(userResp.status()).not.toBe(401);
+  });
+});
+
+// ============================================================
+// v20.25.1 ProjectFormModal「快速新增客户」按钮权限可见性
+// ============================================================
+async function mockUserAndOpenProjectForm(
+  page: Page,
+  overrides: Record<string, any>
+) {
+  await page.context().addCookies([
+    { name: 'token', value: 'dev-mock-token', domain: 'localhost', path: '/' },
+  ]);
+
+  const me = {
+    id: 9002,
+    userId: 'e2e-ui-user',
+    user_id: 'e2e-ui-user',
+    name: '前端权限测试用户',
+    department: '测试部',
+    position: null,
+    role: 'user',
+    can_view_contract: false,
+    can_edit_contract: false,
+    can_view_kb: false,
+    can_edit_kb: false,
+    can_access_print: false,
+    can_access_invoice: false,
+    can_admin_contract: false,
+    can_admin_kb: false,
+    can_admin_basic_data: false,
+    loginTime: Date.now(),
+    ...overrides,
+  };
+
+  await page.route('**/api/dingtalk/me', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ success: true, user: me }),
+    })
+  );
+
+  await page.goto('http://localhost:5173/project-manager', {
+    waitUntil: 'domcontentloaded',
+  });
+
+  const newProjectBtn = page.getByRole('button', { name: '新建项目' }).first();
+  await newProjectBtn.waitFor({ state: 'visible', timeout: 15000 });
+  await newProjectBtn.click();
+
+  const modal = page
+    .locator('div.fixed.inset-0')
+    .filter({ has: page.getByRole('heading', { name: '新建项目' }) })
+    .first();
+  await expect(modal).toBeVisible({ timeout: 10000 });
+  return modal;
+}
+
+test.describe('v20.25.1 ProjectFormModal 快速新增客户权限', () => {
+  test('普通用户（can_admin_basic_data=false）打开新建项目 → 不显示「快速新增客户」按钮', async ({ page }) => {
+    const modal = await mockUserAndOpenProjectForm(page, {
+      role: 'user',
+      can_admin_basic_data: false,
+    });
+
+    await expect(modal.locator('button[title="新增客户"]')).toHaveCount(0);
+  });
+
+  test('有 can_admin_basic_data 的普通用户打开新建项目 → 显示「快速新增客户」按钮', async ({ page }) => {
+    const modal = await mockUserAndOpenProjectForm(page, {
+      role: 'user',
+      can_admin_basic_data: true,
+    });
+
+    await expect(modal.locator('button[title="新增客户"]')).toBeVisible();
+  });
+
+  test('super_admin 打开新建项目 → 显示「快速新增客户」按钮', async ({ page }) => {
+    const modal = await mockUserAndOpenProjectForm(page, {
+      role: 'super_admin',
+      can_admin_basic_data: false,
+    });
+
+    await expect(modal.locator('button[title="新增客户"]')).toBeVisible();
   });
 });

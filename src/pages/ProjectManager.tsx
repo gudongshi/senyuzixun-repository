@@ -8,6 +8,7 @@ import {
   ShieldCheck, Globe, Settings, Printer, GitBranch, Download
 } from 'lucide-react';
 import Sidebar from '../components/layout/Sidebar';
+import { useAuthUser } from '../components/AuthGate';
 import GlobalSearch, {
   type GlobalSearchContract,
   type GlobalSearchProject,
@@ -383,6 +384,12 @@ function ProjectFormModal({
   pendingContractId?: string | null;
   autoOpenBidding?: boolean;
 }) {
+  // v20.25.1: 快速新增客户走 POST /api/clients（can_admin_basic_data），无权限用户隐藏入口
+  const authUser = useAuthUser();
+  const canQuickAddClient =
+    authUser?.can_admin_basic_data === true ||
+    authUser?.role === 'super_admin' ||
+    authUser?.role === 'sys_admin';
   const [loading, setLoading] = useState(false);
   const [clients, setClients] = useState<{ id: number; client_name: string }[]>([]);
   const [clientsLoading, setClientsLoading] = useState(false);
@@ -1311,17 +1318,19 @@ function ProjectFormModal({
                       ))}
                     </select>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      console.log('📋 打开快速新增客户弹窗');
-                      setQuickClientOpen(true);
-                    }}
-                    className="px-3 py-2 rounded-lg border border-blue-300 text-slate-900 hover:bg-blue-50 transition-colors shrink-0"
-                    title="新增客户"
-                  >
-                    <Plus size={18} />
-                  </button>
+                  {canQuickAddClient && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        console.log('📋 打开快速新增客户弹窗');
+                        setQuickClientOpen(true);
+                      }}
+                      className="px-3 py-2 rounded-lg border border-blue-300 text-slate-900 hover:bg-blue-50 transition-colors shrink-0"
+                      title="新增客户"
+                    >
+                      <Plus size={18} />
+                    </button>
+                  )}
                 </div>
                 {clientsLoading && (
                   <p className="text-xs text-slate-500 mt-1">加载客户列表中...</p>
