@@ -153,14 +153,12 @@ function createWbsRouter({ supabase, supabaseAdmin, authMiddleware }) {
 
   const router = express.Router();
 
-  // 所有 WBS 接口统一鉴权
-  router.use(authMiddleware, requireNonGuest);
-
+  // v20.26.0: 鉴权下沉到 WBS 各路由（避免 router.use 在 /api 根路径拦截其他 API）
   /* ============================================================
    * GET /api/projects/:projectId/wbs
    * 返回扁平数组；视图存在时直接带 is_leaf
    * ============================================================ */
-  router.get('/projects/:projectId/wbs', async (req, res) => {
+  router.get('/projects/:projectId/wbs', authMiddleware, requireNonGuest, async (req, res) => {
     const projectId = parsePositiveId(req.params.projectId);
     if (!projectId) {
       return res.status(400).json({
@@ -225,7 +223,7 @@ function createWbsRouter({ supabase, supabaseAdmin, authMiddleware }) {
    * POST /api/projects/:projectId/wbs
    * 创建节点：校验父节点必须属于同一项目
    * ============================================================ */
-  router.post('/projects/:projectId/wbs', async (req, res) => {
+  router.post('/projects/:projectId/wbs', authMiddleware, requireNonGuest, async (req, res) => {
     const projectId = parsePositiveId(req.params.projectId);
     if (!projectId) {
       return res.status(400).json({
@@ -384,7 +382,7 @@ function createWbsRouter({ supabase, supabaseAdmin, authMiddleware }) {
    * PUT /api/wbs/:id
    * 更新节点；父节点 actual_progress 禁止直接修改
    * ============================================================ */
-  router.put('/wbs/:id', async (req, res) => {
+  router.put('/wbs/:id', authMiddleware, requireNonGuest, async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) {
       return res.status(400).json({
@@ -562,7 +560,7 @@ function createWbsRouter({ supabase, supabaseAdmin, authMiddleware }) {
    * DELETE /api/wbs/:id
    * 有子节点时要求显式确认，避免误删整个子树
    * ============================================================ */
-  router.delete('/wbs/:id', async (req, res) => {
+  router.delete('/wbs/:id', authMiddleware, requireNonGuest, async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) {
       return res.status(400).json({

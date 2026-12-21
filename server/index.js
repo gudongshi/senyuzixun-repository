@@ -2092,7 +2092,7 @@ app.use(
 );
 
 // 手动触发风险分析
-app.post('/api/risk-analysis', async (req, res) => {
+app.post('/api/risk-analysis', authMiddleware, requireNonGuest, async (req, res) => {
   const { taskId } = req.body;
   if (!taskId) {
     return res.status(400).json({ success: false, error: '缺少 taskId' });
@@ -2143,7 +2143,7 @@ app.post('/api/risk-analysis', async (req, res) => {
 });
 
 // 获取整体风险指数（含项目统计）
-app.get('/api/overall-risk', async (req, res) => {
+app.get('/api/overall-risk', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     console.log('📋 GET /api/overall-risk - 获取整体风险指数及项目统计');
 
@@ -2195,7 +2195,7 @@ app.get('/api/overall-risk', async (req, res) => {
 // ============================================================
 // v20.14.0：AI 今日核心态势简报
 // ============================================================
-app.get('/api/dashboard/daily-brief', async (req, res) => {
+app.get('/api/dashboard/daily-brief', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { data, error } = await supabase
       .from('system_config')
@@ -2233,7 +2233,7 @@ app.get('/api/dashboard/daily-brief', async (req, res) => {
   }
 });
 
-app.post('/api/dashboard/generate-brief-now', async (req, res) => {
+app.post('/api/dashboard/generate-brief-now', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const result = await nodeGenerateDailyBrief();
     if (!result.success) {
@@ -2304,7 +2304,7 @@ app.get('/api/task-progress', authMiddleware, requireNonGuest, async (req, res) 
 });
 
 // 获取所有任务和项目的风险预警（用于实时风险滚动条）
-app.get('/api/risk-alerts', async (req, res) => {
+app.get('/api/risk-alerts', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     console.log('📋 GET /api/risk-alerts - 获取风险预警（含任务+项目）');
 
@@ -2380,7 +2380,7 @@ app.get('/api/risk-alerts', async (req, res) => {
 // ============================================================
 // 统计接口：本月新增任务数
 // ============================================================
-app.get('/api/stats/monthly-new-tasks', async (req, res) => {
+app.get('/api/stats/monthly-new-tasks', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const now = new Date();
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
@@ -2402,7 +2402,7 @@ app.get('/api/stats/monthly-new-tasks', async (req, res) => {
 // ============================================================
 // 统计接口：按任务分类统计数量
 // ============================================================
-app.get('/api/stats/task-categories', async (req, res) => {
+app.get('/api/stats/task-categories', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { data, error } = await supabase
       .from('tasks')
@@ -2427,7 +2427,7 @@ app.get('/api/stats/task-categories', async (req, res) => {
 // ============================================================
 // 统计接口：按责任人统计任务数（TOP 5 + 效能分）
 // ============================================================
-app.get('/api/stats/user-ranking', async (req, res) => {
+app.get('/api/stats/user-ranking', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const organization = req.query.organization || '森宇';
     const tableName = organization === '风控中心' ? 'tasks_center' : 'tasks';
@@ -2477,7 +2477,7 @@ app.get('/api/stats/user-ranking', async (req, res) => {
 // ============================================================
 // AI 用户效能分析接口
 // ============================================================
-app.post('/api/ai/user-analysis', async (req, res) => {
+app.post('/api/ai/user-analysis', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { userName, organization } = req.body;
     if (!userName) {
@@ -2616,7 +2616,7 @@ app.post('/api/ai/user-analysis', async (req, res) => {
 // ============================================================
 // AI 整体风险分析接口
 // ============================================================
-app.post('/api/ai/overall-risk-analysis', async (req, res) => {
+app.post('/api/ai/overall-risk-analysis', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     console.log('🔍 开始整体风险分析...');
 
@@ -2733,7 +2733,7 @@ app.post('/api/ai/overall-risk-analysis', async (req, res) => {
 // ============================================================
 // AI 本月新增任务分析接口
 // ============================================================
-app.post('/api/ai/monthly-tasks-analysis', async (req, res) => {
+app.post('/api/ai/monthly-tasks-analysis', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     console.log('🔍 开始本月新增任务分析...');
 
@@ -6206,7 +6206,7 @@ app.put('/api/weekly-reports/financial/batch', authMiddleware, requireNonGuest, 
 // ============================================================
 // 统计接口：项目总览 KPI
 // ============================================================
-app.get('/api/stats/projects-overview', async (req, res) => {
+app.get('/api/stats/projects-overview', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     console.log('📋 GET /api/stats/projects-overview - 查询项目总览KPI');
 
@@ -6375,7 +6375,7 @@ app.get('/api/stats/projects-overview', async (req, res) => {
 // ============================================================
 // 统计接口：各项目进度（用于大屏条形图）
 // ============================================================
-app.get('/api/stats/projects-progress', async (req, res) => {
+app.get('/api/stats/projects-progress', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const limit = parseInt(req.query.limit) || 10;
     console.log(`📋 GET /api/stats/projects-progress - limit=${limit}`);
@@ -6406,7 +6406,7 @@ app.get('/api/stats/projects-progress', async (req, res) => {
 // ============================================================
 // 统计接口：各服务类别分布（用于大屏饼图）
 // ============================================================
-app.get('/api/stats/projects-category', async (req, res) => {
+app.get('/api/stats/projects-category', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     console.log('📋 GET /api/stats/projects-category - 查询服务类别分布');
 

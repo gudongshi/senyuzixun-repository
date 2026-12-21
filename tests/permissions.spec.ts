@@ -211,3 +211,64 @@ test.describe('v20.25.1 ProjectFormModal 快速新增客户权限', () => {
     await expect(modal.locator('button[title="新增客户"]')).toBeVisible();
   });
 });
+
+// ============================================================
+// v20.26.0 WBS 根路径鉴权拦截修复 + 无 auth 路由鉴权归属回归
+// ============================================================
+test.describe('v20.26.0 WBS 鉴权范围修复', () => {
+  test('无 token GET /api/health → 200', async ({ request }) => {
+    const resp = await request.get('/api/health');
+    expect(resp.status()).toBe(200);
+    const json = await resp.json();
+    expect(json.status).toBe('ok');
+  });
+
+  test('无 token GET /api/__no_such_route__ → 404（不是 401）', async ({ request }) => {
+    const resp = await request.get('/api/__no_such_route__');
+    expect(resp.status()).toBe(404);
+  });
+
+  test('无 token POST /api/meeting/callback → 不是 401', async ({ request }) => {
+    const resp = await request.post('/api/meeting/callback', {
+      data: {},
+    });
+    expect(resp.status()).not.toBe(401);
+    expect(resp.status()).not.toBe(403);
+  });
+
+  test('guest token 调 WBS 路由 → 403', async ({ request }) => {
+    const resp = await request.get('/api/projects/999999/wbs', {
+      headers: auth({ role: 'guest' }),
+    });
+    expect(resp.status()).toBe(403);
+  });
+
+  test('普通用户 token 调 WBS 路由 → 正常（非 401/403）', async ({ request }) => {
+    const resp = await request.get('/api/projects/999999/wbs', {
+      headers: auth({ role: 'user', name: '权限测试用户' }),
+    });
+    const json = await resp.json().catch(() => ({}));
+    expect(resp.status(), JSON.stringify(json)).toBe(200);
+    expect(json.success).toBe(true);
+    expect(Array.isArray(json.data)).toBe(true);
+  });
+
+  test('原被动鉴权的敏感接口：无 token → 401，guest → 403', async ({ request }) => {
+    for (const path of [
+      '/api/overall-risk',
+      '/api/risk-alerts',
+      '/api/stats/projects-overview',
+      '/api/stats/monthly-new-tasks',
+      '/api/dashboard/daily-brief',
+    ]) {
+      const noToken = await request.get(path);
+      expect(noToken.status(), `GET ${path} 无 token`).toBe(401);
+
+      const guest = await request.get(path, { headers: auth({ role: 'guest' }) });
+      expect(guest.status(), `GET ${path} guest`).toBe(403);
+    }
+
+    const noTokenPost = await request.post('/api/ai/user-analysis', { data: {} });
+    expect(noTokenPost.status()).toBe(401);
+  });
+});
