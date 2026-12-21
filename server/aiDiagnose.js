@@ -22,6 +22,7 @@
  */
 
 const express = require('express');
+const { requireNonGuest } = require('./permissions');
 
 const WBS_TABLE = 'project_wbs_nodes';
 const NEW_REPORT_TABLE = 'weekly_reports';
@@ -301,7 +302,7 @@ function createAiDiagnoseRouter({
   const router = express.Router();
   const db = supabaseAdmin || supabase;
 
-  router.post('/ai/diagnose-project', authMiddleware, async (req, res) => {
+  router.post('/ai/diagnose-project', authMiddleware, requireNonGuest, async (req, res) => {
     const projectId = parsePositiveId(req.body?.projectId ?? req.query?.projectId);
 
     if (!projectId) {

@@ -22,6 +22,7 @@ const { getDocument } = require('pdfjs-dist/legacy/build/pdf.mjs');
 const { createClient } = require('@supabase/supabase-js');
 const ws = require('ws');
 const cron = require('node-cron');
+const { requirePermission, requireNonGuest, requireSuperAdmin } = require('./permissions');
 
 // ============================================================
 // AI 表格配置（钉钉 AI 表格同步）
@@ -1371,7 +1372,7 @@ app.post('/api/dingtalk/logout', (req, res) => {
 // ============================================================
 // 钉钉企业公告
 // ============================================================
-app.get('/api/dingtalk/announcements', authMiddleware, async (req, res) => {
+app.get('/api/dingtalk/announcements', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     console.log(`📋 获取企业公告: userId=${req.user.userId}, name=${req.user.name}`);
 
@@ -2262,7 +2263,7 @@ app.get('/api/health', (req, res) => {
 // ============================================================
 // 手动触发：全量同步项目数据到钉钉 AI 表格（测试接口）
 // ============================================================
-app.get('/api/sync/ai-table', authMiddleware, async (req, res) => {
+app.get('/api/sync/ai-table', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     // 异步执行同步，避免请求超时
     console.log('🔧 手动触发 AI 表格全量同步...');
@@ -2276,7 +2277,7 @@ app.get('/api/sync/ai-table', authMiddleware, async (req, res) => {
 // ============================================================
 // 任务进度历史查询
 // ============================================================
-app.get('/api/task-progress', authMiddleware, async (req, res) => {
+app.get('/api/task-progress', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { taskId } = req.query;
     if (!taskId) {
@@ -3315,7 +3316,7 @@ async function triggerProjectAIAnalysis(projectId) {
 // ============================================================
 // GET /api/projects - 获取项目列表
 // ============================================================
-app.get('/api/projects', authMiddleware, async (req, res) => {
+app.get('/api/projects', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const page = parseInt(req.query.page) || 1;
     const limit = parseInt(req.query.limit) || 20;
@@ -3413,7 +3414,7 @@ app.get('/api/projects', authMiddleware, async (req, res) => {
 // ============================================================
 // GET /api/projects/high-risk - 获取高风险项目列表
 // ============================================================
-app.get('/api/projects/high-risk', authMiddleware, async (req, res) => {
+app.get('/api/projects/high-risk', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     console.log('📋 GET /api/projects/high-risk - 查询高风险项目');
     const { data, error } = await supabase
@@ -3445,7 +3446,7 @@ app.get('/api/projects/high-risk', authMiddleware, async (req, res) => {
 // ============================================================
 // GET /api/projects/:id - 获取项目详情
 // ============================================================
-app.get('/api/projects/:id', authMiddleware, async (req, res) => {
+app.get('/api/projects/:id', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { id } = req.params;
     console.log(`📋 GET /api/projects/${id}`);
@@ -3577,7 +3578,7 @@ function mapBiddingDbToResponse(record) {
 }
 
 // GET /api/projects/:id/bidding-info - 读取项目投标信息
-app.get('/api/projects/:id/bidding-info', authMiddleware, async (req, res) => {
+app.get('/api/projects/:id/bidding-info', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { id } = req.params;
     console.log(`📋 GET /api/projects/${id}/bidding-info`);
@@ -3600,7 +3601,7 @@ app.get('/api/projects/:id/bidding-info', authMiddleware, async (req, res) => {
 });
 
 // POST /api/projects/:id/bidding-info - 保存项目投标信息（有则更新，无则新增）
-app.post('/api/projects/:id/bidding-info', authMiddleware, async (req, res) => {
+app.post('/api/projects/:id/bidding-info', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { id } = req.params;
     console.log(`📋 POST /api/projects/${id}/bidding-info`);
@@ -3705,7 +3706,7 @@ app.post('/api/projects/:id/bidding-info', authMiddleware, async (req, res) => {
 // ============================================================
 // GET /api/tasks - 获取任务列表（支持多条件筛选 + 分页）
 // ============================================================
-app.get('/api/tasks', authMiddleware, async (req, res) => {
+app.get('/api/tasks', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const {
       search, status, riskLevel, responsible, category, project,
@@ -3799,7 +3800,7 @@ app.get('/api/tasks', authMiddleware, async (req, res) => {
 // ============================================================
 // GET /api/tasks/options - 动态提取下拉选项
 // ============================================================
-app.get('/api/tasks/options', authMiddleware, async (req, res) => {
+app.get('/api/tasks/options', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const organization = req.query.organization || '森宇';
     const tableName = organization === '风控中心' ? 'tasks_center' : 'tasks';
@@ -3843,7 +3844,7 @@ app.get('/api/tasks/options', authMiddleware, async (req, res) => {
 // ============================================================
 // GET /api/tasks/:id - 获取单个任务详情
 // ============================================================
-app.get('/api/tasks/:id', authMiddleware, async (req, res) => {
+app.get('/api/tasks/:id', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { id } = req.params;
     console.log(`📋 GET /api/tasks/${id}`);
@@ -3898,7 +3899,7 @@ app.get('/api/tasks/:id', authMiddleware, async (req, res) => {
 // ============================================================
 // POST /api/projects - 创建项目
 // ============================================================
-app.post('/api/projects', authMiddleware, async (req, res) => {
+app.post('/api/projects', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     console.log('📋 POST /api/projects - 请求体:', JSON.stringify(req.body, null, 2));
 
@@ -3959,7 +3960,7 @@ app.post('/api/projects', authMiddleware, async (req, res) => {
 // ============================================================
 // PUT /api/projects/:id - 更新项目
 // ============================================================
-app.put('/api/projects/:id', authMiddleware, async (req, res) => {
+app.put('/api/projects/:id', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { id } = req.params;
     console.log(`📋 PUT /api/projects/${id} - 请求体:`, JSON.stringify(req.body, null, 2));
@@ -4022,7 +4023,7 @@ app.put('/api/projects/:id', authMiddleware, async (req, res) => {
 // ============================================================
 // DELETE /api/projects/:id - 删除项目（软删除）
 // ============================================================
-app.delete('/api/projects/:id', authMiddleware, async (req, res) => {
+app.delete('/api/projects/:id', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { id } = req.params;
     console.log(`📋 DELETE /api/projects/${id}`);
@@ -4071,7 +4072,8 @@ app.delete('/api/projects/:id', authMiddleware, async (req, res) => {
 // ============================================================
 // GET /api/clients - 客户列表（完整版：分页 + 搜索）
 // ============================================================
-app.get('/api/clients', authMiddleware, async (req, res) => {
+// 读取客户列表供新建项目弹窗（ProjectFormModal）拉取客户下拉，普通员工也需可读；写操作仍限制 can_admin_basic_data
+app.get('/api/clients', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const page = parseInt(req.query.page) || 1;
     const limit = parseInt(req.query.limit) || 15;
@@ -4117,7 +4119,7 @@ app.get('/api/clients', authMiddleware, async (req, res) => {
 // ============================================================
 // POST /api/clients - 新增客户
 // ============================================================
-app.post('/api/clients', authMiddleware, async (req, res) => {
+app.post('/api/clients', authMiddleware, requirePermission('can_admin_basic_data'), async (req, res) => {
   try {
     console.log('📋 POST /api/clients - 请求体:', JSON.stringify(req.body, null, 2));
 
@@ -4157,7 +4159,7 @@ app.post('/api/clients', authMiddleware, async (req, res) => {
 // ============================================================
 // PUT /api/clients/:id - 更新客户
 // ============================================================
-app.put('/api/clients/:id', authMiddleware, async (req, res) => {
+app.put('/api/clients/:id', authMiddleware, requirePermission('can_admin_basic_data'), async (req, res) => {
   try {
     const { id } = req.params;
     console.log(`📋 PUT /api/clients/${id} - 请求体:`, JSON.stringify(req.body, null, 2));
@@ -4211,7 +4213,7 @@ app.put('/api/clients/:id', authMiddleware, async (req, res) => {
 // ============================================================
 // DELETE /api/clients/:id - 删除客户
 // ============================================================
-app.delete('/api/clients/:id', authMiddleware, async (req, res) => {
+app.delete('/api/clients/:id', authMiddleware, requirePermission('can_admin_basic_data'), async (req, res) => {
   try {
     const { id } = req.params;
     console.log(`📋 DELETE /api/clients/${id}`);
@@ -4755,7 +4757,7 @@ async function applyApprovedReportToProject(report, project) {
 // ============================================================
 // 接口 1：POST /api/weekly-reports - 提交周报/月报
 // ============================================================
-app.post('/api/weekly-reports', authMiddleware, async (req, res) => {
+app.post('/api/weekly-reports', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     console.log('📋 POST /api/weekly-reports - 请求体:', JSON.stringify(req.body, null, 2));
 
@@ -4899,7 +4901,7 @@ app.post('/api/weekly-reports', authMiddleware, async (req, res) => {
 // ============================================================
 // 接口 2：GET /api/weekly-reports - 获取某项目所有周报
 // ============================================================
-app.get('/api/weekly-reports', authMiddleware, async (req, res) => {
+app.get('/api/weekly-reports', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { projectId } = req.query;
     const page = parseInt(req.query.page) || 1;
@@ -4940,7 +4942,7 @@ app.get('/api/weekly-reports', authMiddleware, async (req, res) => {
 // v20.12.1 接口 2.0：GET /api/weekly-reports/approvers - 可审批人员列表
 // 必须定义在 /:id 之前
 // ============================================================
-app.get('/api/weekly-reports/approvers', authMiddleware, async (req, res) => {
+app.get('/api/weekly-reports/approvers', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const projectId = parseInt(req.query.projectId, 10);
     let project = null;
@@ -5006,7 +5008,7 @@ app.get('/api/weekly-reports/approvers', authMiddleware, async (req, res) => {
 // v20.12.1 接口 2.1：GET /api/weekly-reports/pending - 指派给我的待审批
 // 必须定义在 /:id 之前，避免 "pending" 被当作 id
 // ============================================================
-app.get('/api/weekly-reports/pending', authMiddleware, async (req, res) => {
+app.get('/api/weekly-reports/pending', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const page = Math.max(parseInt(req.query.page) || 1, 1);
     const limit = Math.min(Math.max(parseInt(req.query.limit) || 20, 1), 100);
@@ -5093,7 +5095,7 @@ app.get('/api/weekly-reports/pending', authMiddleware, async (req, res) => {
 // v20.12.2 接口 2.15：GET /api/weekly-reports/mine - 我提交的周报
 // 必须定义在 /:id 之前，避免 "mine" 被当作 id
 // ============================================================
-app.get('/api/weekly-reports/mine', authMiddleware, async (req, res) => {
+app.get('/api/weekly-reports/mine', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const page = Math.max(parseInt(req.query.page) || 1, 1);
     const limit = Math.min(Math.max(parseInt(req.query.limit) || 50, 1), 100);
@@ -5182,7 +5184,7 @@ app.get('/api/weekly-reports/mine', authMiddleware, async (req, res) => {
 // v20.13.0：GET /api/global-search - 项目 / 合同 / 周报聚合搜索
 // 每类最多返回 5 条
 // ============================================================
-app.get('/api/global-search', authMiddleware, async (req, res) => {
+app.get('/api/global-search', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const rawKeyword = String(req.query.q || '').trim();
     if (!rawKeyword) {
@@ -5317,7 +5319,7 @@ app.get('/api/global-search', authMiddleware, async (req, res) => {
 // ============================================================
 // v20.12.0 接口 2.2：POST /api/weekly-reports/:id/approve - 审批通过/驳回
 // ============================================================
-app.post('/api/weekly-reports/:id/approve', authMiddleware, async (req, res) => {
+app.post('/api/weekly-reports/:id/approve', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { id } = req.params;
     const action = req.body?.action;
@@ -5682,7 +5684,7 @@ app.post('/api/weekly-reports/:id/approve', authMiddleware, async (req, res) => 
 // ============================================================
 // 接口 3：GET /api/weekly-reports/:id - 获取单条周报详情
 // ============================================================
-app.get('/api/weekly-reports/:id', authMiddleware, async (req, res) => {
+app.get('/api/weekly-reports/:id', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { id } = req.params;
     console.log(`📋 GET /api/weekly-reports/${id}`);
@@ -5713,7 +5715,7 @@ app.get('/api/weekly-reports/:id', authMiddleware, async (req, res) => {
 // v20.12.3 接口 3.5：PUT /api/weekly-reports/:id/resubmit
 // 已退回的周报修改后重新提交：数据回写 + 审批链整体重置为 pending
 // ============================================================
-app.put('/api/weekly-reports/:id/resubmit', authMiddleware, async (req, res) => {
+app.put('/api/weekly-reports/:id/resubmit', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { id } = req.params;
     console.log(
@@ -5925,7 +5927,7 @@ app.put('/api/weekly-reports/:id/resubmit', authMiddleware, async (req, res) => 
 // ============================================================
 // 接口 4：PUT /api/weekly-reports/:id - 更新周报（非财务字段）
 // ============================================================
-app.put('/api/weekly-reports/:id', authMiddleware, async (req, res) => {
+app.put('/api/weekly-reports/:id', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { id } = req.params;
     console.log(`📋 PUT /api/weekly-reports/${id} - 请求体:`, JSON.stringify(req.body, null, 2));
@@ -5999,7 +6001,7 @@ app.put('/api/weekly-reports/:id', authMiddleware, async (req, res) => {
 // ============================================================
 // 接口 5：DELETE /api/weekly-reports/:id - 删除周报
 // ============================================================
-app.delete('/api/weekly-reports/:id', authMiddleware, async (req, res) => {
+app.delete('/api/weekly-reports/:id', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { id } = req.params;
     console.log(`📋 DELETE /api/weekly-reports/${id}`);
@@ -6049,7 +6051,7 @@ app.delete('/api/weekly-reports/:id', authMiddleware, async (req, res) => {
 // ============================================================
 // 接口 6：GET /api/weekly-reports/financial/pending - 财务待填列表
 // ============================================================
-app.get('/api/weekly-reports/financial/pending', authMiddleware, async (req, res) => {
+app.get('/api/weekly-reports/financial/pending', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     // v18.0 RBAC: 财务数据需要编辑权限
     if (!canEditContract(req)) {
@@ -6117,7 +6119,7 @@ app.get('/api/weekly-reports/financial/pending', authMiddleware, async (req, res
 // ============================================================
 // 接口 7：PUT /api/weekly-reports/financial/batch - 财务批量更新
 // ============================================================
-app.put('/api/weekly-reports/financial/batch', authMiddleware, async (req, res) => {
+app.put('/api/weekly-reports/financial/batch', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     // v18.0 RBAC: 财务数据需要编辑权限
     if (!canEditContract(req)) {
@@ -6435,7 +6437,7 @@ app.get('/api/stats/projects-category', async (req, res) => {
 // ============================================================
 // 统计接口：人员负荷率
 // ============================================================
-app.get('/api/stats/workload', authMiddleware, async (req, res) => {
+app.get('/api/stats/workload', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     console.log('📋 GET /api/stats/workload - 计算人员负荷率');
 
@@ -6535,7 +6537,7 @@ app.get('/api/stats/workload', authMiddleware, async (req, res) => {
 // ============================================================
 // 统计接口：经营总看板
 // ============================================================
-app.get('/api/stats/overview', authMiddleware, async (req, res) => {
+app.get('/api/stats/overview', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const currentYear = new Date().getFullYear();
     const year = parseInt(req.query.year) || currentYear;
@@ -6759,7 +6761,7 @@ app.get('/api/stats/overview', authMiddleware, async (req, res) => {
 // ============================================================
 // 周报接口：提交周报
 // ============================================================
-app.post('/api/projects/:id/weekly-report', authMiddleware, async (req, res) => {
+app.post('/api/projects/:id/weekly-report', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { id } = req.params;
     const { reportDate, currentProgress, weeklySummary } = req.body;
@@ -6880,7 +6882,7 @@ app.post('/api/projects/:id/weekly-report', authMiddleware, async (req, res) => 
 // ============================================================
 // 周报接口：获取项目周报历史
 // ============================================================
-app.get('/api/projects/:id/weekly-reports', authMiddleware, async (req, res) => {
+app.get('/api/projects/:id/weekly-reports', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { id } = req.params;
     console.log(`📋 GET /api/projects/${id}/weekly-reports (优先新表 + 旧表补历史)`);
@@ -6945,7 +6947,7 @@ app.get('/api/projects/:id/weekly-reports', authMiddleware, async (req, res) => 
 // ============================================================
 // 周报接口：获取最新一条周报
 // ============================================================
-app.get('/api/projects/:id/weekly-report/latest', authMiddleware, async (req, res) => {
+app.get('/api/projects/:id/weekly-report/latest', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { id } = req.params;
     console.log(`📋 GET /api/projects/${id}/weekly-report/latest`);
@@ -6974,7 +6976,7 @@ app.get('/api/projects/:id/weekly-report/latest', authMiddleware, async (req, re
 // ============================================================
 // AI 接口：手动触发单个项目 AI 分析
 // ============================================================
-app.post('/api/ai/project-analysis/:id', authMiddleware, async (req, res) => {
+app.post('/api/ai/project-analysis/:id', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { id } = req.params;
     console.log(`📋 POST /api/ai/project-analysis/${id}`);
@@ -6996,7 +6998,7 @@ app.post('/api/ai/project-analysis/:id', authMiddleware, async (req, res) => {
 // ============================================================
 // AI 接口：整体项目经营分析
 // ============================================================
-app.post('/api/ai/projects-overview', authMiddleware, async (req, res) => {
+app.post('/api/ai/projects-overview', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     console.log('📋 POST /api/ai/projects-overview - 开始整体项目经营分析');
 
@@ -7148,7 +7150,7 @@ app.post('/api/ai/projects-overview', authMiddleware, async (req, res) => {
 // ============================================================
 // AI 接口：人员负荷率分析
 // ============================================================
-app.post('/api/ai/workload-analysis', authMiddleware, async (req, res) => {
+app.post('/api/ai/workload-analysis', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { loadRate, projectCount, taskCount, businessPersonnel } = req.body;
     console.log(`📋 POST /api/ai/workload-analysis - 人员负荷率AI分析, loadRate=${loadRate}%, projectCount=${projectCount}, taskCount=${taskCount}, businessPersonnel=${businessPersonnel}`);
@@ -7240,7 +7242,7 @@ app.post('/api/ai/workload-analysis', authMiddleware, async (req, res) => {
 // ============================================================
 // AI 接口：高风险项目综合诊断
 // ============================================================
-app.post('/api/ai/high-risk-analysis', authMiddleware, async (req, res) => {
+app.post('/api/ai/high-risk-analysis', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { projects } = req.body;
     console.log(`📋 POST /api/ai/high-risk-analysis - 高风险项目综合诊断, 项目数=${(projects || []).length}`);
@@ -7307,7 +7309,7 @@ ${projectDetails}
 // ============================================================
 
 // GET /api/dingtalk/contacts - 获取钉钉组织通讯录成员列表
-app.get('/api/dingtalk/contacts', authMiddleware, async (req, res) => {
+app.get('/api/dingtalk/contacts', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     console.log('📋 GET /api/dingtalk/contacts - 获取钉钉通讯录成员列表');
 
@@ -7407,7 +7409,7 @@ app.get('/api/dingtalk/contacts', authMiddleware, async (req, res) => {
 // ============================================================
 
 // 1. 创建视频会议
-app.post('/api/meeting/create', authMiddleware, async (req, res) => {
+app.post('/api/meeting/create', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { projectId, meetingTitle, startTime, duration, inviteeUnionIds } = req.body;
     console.log(`📋 POST /api/meeting/create - 创建视频会议: projectId=${projectId}, meetingTitle="${meetingTitle}"`);
@@ -7513,7 +7515,7 @@ app.post('/api/meeting/create', authMiddleware, async (req, res) => {
 });
 
 // 2. 查询会议状态
-app.get('/api/meeting/status/:id', authMiddleware, async (req, res) => {
+app.get('/api/meeting/status/:id', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const meetingId = req.params.id;
     console.log(`📋 GET /api/meeting/status/${meetingId} - 查询会议状态`);
@@ -7612,7 +7614,7 @@ app.get('/api/meeting/status/:id', authMiddleware, async (req, res) => {
 });
 
 // 3. 关闭视频会议
-app.post('/api/meeting/close/:id', authMiddleware, async (req, res) => {
+app.post('/api/meeting/close/:id', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const meetingId = req.params.id;
     console.log(`📋 POST /api/meeting/close/${meetingId} - 关闭视频会议`);
@@ -7734,7 +7736,7 @@ app.post('/api/meeting/callback', async (req, res) => {
 // ============================================================
 // GET /api/stats/employee-count - 获取当前集团在职人数及本月新进人数
 // ============================================================
-app.get('/api/stats/employee-count', authMiddleware, async (req, res) => {
+app.get('/api/stats/employee-count', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     console.log('📋 GET /api/stats/employee-count - 获取集团在职人数及本月新进人数');
 
@@ -7852,7 +7854,7 @@ app.get('/api/stats/employee-count', authMiddleware, async (req, res) => {
 // ============================================================
 // POST /api/stats/employee-count - 保存手动调整的在职人数及本月新进人数
 // ============================================================
-app.post('/api/stats/employee-count', authMiddleware, async (req, res) => {
+app.post('/api/stats/employee-count', authMiddleware, requirePermission('can_admin_basic_data'), async (req, res) => {
   try {
     // 权限：超级管理员，或被授予「基础数据管理」权限的人员（大屏端只读）
     if (req.user?.role !== 'super_admin' && req.user?.can_admin_basic_data !== true) {
@@ -7936,7 +7938,7 @@ app.post('/api/stats/employee-count', authMiddleware, async (req, res) => {
 // ============================================================
 // GET /api/dingtalk/organization - 获取钉钉组织架构树（含部门、成员）
 // ============================================================
-app.get('/api/dingtalk/organization', authMiddleware, async (req, res) => {
+app.get('/api/dingtalk/organization', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     console.log('📋 GET /api/dingtalk/organization - 获取钉钉组织架构');
 
@@ -8089,7 +8091,7 @@ async function sendDingTalkMessage(message) {
 // ============================================================
 // AI 智能问答助手（后续接入 RAGFlow 知识库）
 // ============================================================
-app.post('/api/ai/knowledge-chat', authMiddleware, async (req, res) => {
+app.post('/api/ai/knowledge-chat', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { question, mode } = req.body;
     if (!question || !question.trim()) {
@@ -8265,7 +8267,7 @@ ${historyStr || '（无）'}
 // ============================================================
 // 人员资质查询（模糊搜索 + 精确筛选）
 // ============================================================
-app.get('/api/staff/qualifications', authMiddleware, async (req, res) => {
+app.get('/api/staff/qualifications', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { keyword, title, major } = req.query;
 
@@ -8328,7 +8330,7 @@ app.get('/api/staff/qualifications', authMiddleware, async (req, res) => {
 // ============================================================
 // POST /api/staff/ai-search — AI 自然语言搜索人员资质
 // ============================================================
-app.post('/api/staff/ai-search', authMiddleware, async (req, res) => {
+app.post('/api/staff/ai-search', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { question } = req.body;
     if (!question || !question.trim()) {
@@ -8394,7 +8396,7 @@ app.post('/api/staff/ai-search', authMiddleware, async (req, res) => {
 // ============================================================
 
 // GET /api/site/news — 获取新闻列表（分页）
-app.get('/api/site/news', authMiddleware, async (req, res) => {
+app.get('/api/site/news', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const page = parseInt(req.query.page) || 1;
     const limit = parseInt(req.query.limit) || 20;
@@ -8420,7 +8422,7 @@ app.get('/api/site/news', authMiddleware, async (req, res) => {
 });
 
 // POST /api/site/news — 新增新闻
-app.post('/api/site/news', authMiddleware, async (req, res) => {
+app.post('/api/site/news', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { title, cover_image, content } = req.body;
     if (!title || !title.trim()) {
@@ -8451,7 +8453,7 @@ app.post('/api/site/news', authMiddleware, async (req, res) => {
 });
 
 // PUT /api/site/news/:id — 更新新闻
-app.put('/api/site/news/:id', authMiddleware, async (req, res) => {
+app.put('/api/site/news/:id', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { id } = req.params;
     const { title, cover_image, content } = req.body;
@@ -8485,7 +8487,7 @@ app.put('/api/site/news/:id', authMiddleware, async (req, res) => {
 });
 
 // DELETE /api/site/news/:id — 删除新闻
-app.delete('/api/site/news/:id', authMiddleware, async (req, res) => {
+app.delete('/api/site/news/:id', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { id } = req.params;
 
@@ -8512,7 +8514,7 @@ app.delete('/api/site/news/:id', authMiddleware, async (req, res) => {
 // ============================================================
 
 // GET /api/site/cases — 获取案例列表（分页）
-app.get('/api/site/cases', authMiddleware, async (req, res) => {
+app.get('/api/site/cases', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const page = parseInt(req.query.page) || 1;
     const limit = parseInt(req.query.limit) || 20;
@@ -8538,7 +8540,7 @@ app.get('/api/site/cases', authMiddleware, async (req, res) => {
 });
 
 // POST /api/site/cases — 新增案例
-app.post('/api/site/cases', authMiddleware, async (req, res) => {
+app.post('/api/site/cases', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { title, cover_image, content, tags } = req.body;
     if (!title || !title.trim()) {
@@ -8570,7 +8572,7 @@ app.post('/api/site/cases', authMiddleware, async (req, res) => {
 });
 
 // PUT /api/site/cases/:id — 更新案例
-app.put('/api/site/cases/:id', authMiddleware, async (req, res) => {
+app.put('/api/site/cases/:id', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { id } = req.params;
     const { title, cover_image, content, tags } = req.body;
@@ -8605,7 +8607,7 @@ app.put('/api/site/cases/:id', authMiddleware, async (req, res) => {
 });
 
 // DELETE /api/site/cases/:id — 删除案例
-app.delete('/api/site/cases/:id', authMiddleware, async (req, res) => {
+app.delete('/api/site/cases/:id', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { id } = req.params;
 
@@ -8633,7 +8635,7 @@ app.delete('/api/site/cases/:id', authMiddleware, async (req, res) => {
    ═══════════════════════════════════════════════════════════ */
 
 // GET /api/site/texts — 获取文本（?page_key=about_intro 查单条，不传则查全部）
-app.get('/api/site/texts', authMiddleware, async (req, res) => {
+app.get('/api/site/texts', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { page_key } = req.query;
     let query = supabase.from('site_texts').select('*');
@@ -8661,7 +8663,7 @@ app.get('/api/site/texts', authMiddleware, async (req, res) => {
 
 // PUT /api/site/texts/:page_key — 创建或更新文本（Upsert）
 //   支持字段: content (必填), big_title, sub_title, cover_image (选填)
-app.put('/api/site/texts/:page_key', authMiddleware, async (req, res) => {
+app.put('/api/site/texts/:page_key', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { page_key } = req.params;
     const { content, big_title, sub_title, cover_image } = req.body;
@@ -8706,7 +8708,7 @@ app.put('/api/site/texts/:page_key', authMiddleware, async (req, res) => {
    ═══════════════════════════════════════════════════════════ */
 
 // GET /api/site/cards — 获取卡片列表（?page_key=services 筛选）
-app.get('/api/site/cards', authMiddleware, async (req, res) => {
+app.get('/api/site/cards', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { page_key } = req.query;
     let query = supabase.from('site_cards').select('*').order('sort_order', { ascending: true });
@@ -8731,7 +8733,7 @@ app.get('/api/site/cards', authMiddleware, async (req, res) => {
 });
 
 // POST /api/site/cards — 新增卡片
-app.post('/api/site/cards', authMiddleware, async (req, res) => {
+app.post('/api/site/cards', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { page_key, title, subtitle, icon, items } = req.body;
     if (!page_key || !page_key.trim()) {
@@ -8779,7 +8781,7 @@ app.post('/api/site/cards', authMiddleware, async (req, res) => {
 });
 
 // PUT /api/site/cards/:id — 更新卡片
-app.put('/api/site/cards/:id', authMiddleware, async (req, res) => {
+app.put('/api/site/cards/:id', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { id } = req.params;
     const { title, subtitle, icon, items, sort_order } = req.body;
@@ -8819,7 +8821,7 @@ app.put('/api/site/cards/:id', authMiddleware, async (req, res) => {
 });
 
 // DELETE /api/site/cards/:id — 删除卡片
-app.delete('/api/site/cards/:id', authMiddleware, async (req, res) => {
+app.delete('/api/site/cards/:id', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { id } = req.params;
 
@@ -8843,7 +8845,7 @@ app.delete('/api/site/cards/:id', authMiddleware, async (req, res) => {
 });
 
 // PUT /api/site/cards/reorder — 批量排序 [{id, sort_order}, ...]
-app.put('/api/site/cards/reorder', authMiddleware, async (req, res) => {
+app.put('/api/site/cards/reorder', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { orders } = req.body;
     if (!orders || !Array.isArray(orders) || orders.length === 0) {
@@ -8879,7 +8881,7 @@ app.put('/api/site/cards/reorder', authMiddleware, async (req, res) => {
    ═══════════════════════════════════════════════════════════ */
 
 // GET /api/site/team — 获取团队列表（admin 视角不区分 is_active）
-app.get('/api/site/team', authMiddleware, async (req, res) => {
+app.get('/api/site/team', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { data, error } = await supabase
       .from('site_team')
@@ -8900,7 +8902,7 @@ app.get('/api/site/team', authMiddleware, async (req, res) => {
 });
 
 // POST /api/site/team — 新增团队成员
-app.post('/api/site/team', authMiddleware, async (req, res) => {
+app.post('/api/site/team', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { name, avatar, titles, bio } = req.body;
     if (!name || !name.trim()) {
@@ -8943,7 +8945,7 @@ app.post('/api/site/team', authMiddleware, async (req, res) => {
 });
 
 // PUT /api/site/team/:id — 更新团队成员
-app.put('/api/site/team/:id', authMiddleware, async (req, res) => {
+app.put('/api/site/team/:id', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { id } = req.params;
     const { name, avatar, titles, bio, is_active, sort_order } = req.body;
@@ -8984,7 +8986,7 @@ app.put('/api/site/team/:id', authMiddleware, async (req, res) => {
 });
 
 // DELETE /api/site/team/:id — 删除团队成员（软删除：设置 is_active=false）
-app.delete('/api/site/team/:id', authMiddleware, async (req, res) => {
+app.delete('/api/site/team/:id', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { id } = req.params;
 
@@ -9008,7 +9010,7 @@ app.delete('/api/site/team/:id', authMiddleware, async (req, res) => {
 });
 
 // PUT /api/site/team/reorder — 批量排序 [{id, sort_order}, ...]
-app.put('/api/site/team/reorder', authMiddleware, async (req, res) => {
+app.put('/api/site/team/reorder', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { orders } = req.body;
     if (!orders || !Array.isArray(orders) || orders.length === 0) {
@@ -9041,7 +9043,7 @@ app.put('/api/site/team/reorder', authMiddleware, async (req, res) => {
    ═══════════════════════════════════════════════════════════ */
 
 // GET /api/site/credentials — 获取资质列表（?category=体系认证 筛选）
-app.get('/api/site/credentials', authMiddleware, async (req, res) => {
+app.get('/api/site/credentials', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { category } = req.query;
     let query = supabase.from('site_credentials').select('*').order('sort_order', { ascending: true });
@@ -9066,7 +9068,7 @@ app.get('/api/site/credentials', authMiddleware, async (req, res) => {
 });
 
 // POST /api/site/credentials — 新增资质
-app.post('/api/site/credentials', authMiddleware, async (req, res) => {
+app.post('/api/site/credentials', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { title, image_url, category } = req.body;
     if (!title || !title.trim()) {
@@ -9111,7 +9113,7 @@ app.post('/api/site/credentials', authMiddleware, async (req, res) => {
 });
 
 // PUT /api/site/credentials/:id — 更新资质
-app.put('/api/site/credentials/:id', authMiddleware, async (req, res) => {
+app.put('/api/site/credentials/:id', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { id } = req.params;
     const { title, image_url, category } = req.body;
@@ -9146,7 +9148,7 @@ app.put('/api/site/credentials/:id', authMiddleware, async (req, res) => {
 });
 
 // DELETE /api/site/credentials/:id — 删除资质
-app.delete('/api/site/credentials/:id', authMiddleware, async (req, res) => {
+app.delete('/api/site/credentials/:id', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { id } = req.params;
 
@@ -9174,7 +9176,7 @@ app.delete('/api/site/credentials/:id', authMiddleware, async (req, res) => {
    ═══════════════════════════════════════════════════════════ */
 
 // GET /api/site/contact — 获取联系信息
-app.get('/api/site/contact', authMiddleware, async (req, res) => {
+app.get('/api/site/contact', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { data, error } = await supabase
       .from('site_contact')
@@ -9196,7 +9198,7 @@ app.get('/api/site/contact', authMiddleware, async (req, res) => {
 });
 
 // PUT /api/site/contact — 更新联系信息（Upsert 单例）
-app.put('/api/site/contact', authMiddleware, async (req, res) => {
+app.put('/api/site/contact', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { phone, address, website, email, qrcode, map_coords } = req.body;
 
@@ -9472,7 +9474,7 @@ const kbUpload = multer({
 });
 
 // GET /api/kb/documents — 文档列表
-app.get('/api/kb/documents', authMiddleware, async (req, res) => {
+app.get('/api/kb/documents', authMiddleware, requirePermission('can_view_kb'), async (req, res) => {
   try {
     const client = supabaseAdmin || supabase;
     const { data, error } = await client
@@ -9494,7 +9496,7 @@ app.get('/api/kb/documents', authMiddleware, async (req, res) => {
 });
 
 // POST /api/kb/documents — 上传文档（v16.5: 支持 FormData + JSON OSS 元数据）
-app.post('/api/kb/documents', authMiddleware, kbUpload.single('file'), enforceUploadSizeLimit, async (req, res) => {
+app.post('/api/kb/documents', authMiddleware, requirePermission('can_edit_kb'), kbUpload.single('file'), enforceUploadSizeLimit, async (req, res) => {
   try {
     // v16.5: 检测 OSS 直传模式 — JSON 元数据不含 file 字段
     const isOssMode = !req.file && req.body && req.body.oss_key;
@@ -9670,7 +9672,7 @@ app.post('/api/kb/documents', authMiddleware, kbUpload.single('file'), enforceUp
 });
 
 // PUT /api/kb/documents/:id/approve — 确认入库（高管审批通过）
-app.put('/api/kb/documents/:id/approve', authMiddleware, async (req, res) => {
+app.put('/api/kb/documents/:id/approve', authMiddleware, requirePermission('can_admin_kb'), async (req, res) => {
   try {
     const { id } = req.params;
     const client = supabaseAdmin || supabase;
@@ -9724,7 +9726,7 @@ app.put('/api/kb/documents/:id/approve', authMiddleware, async (req, res) => {
 });
 
 // PUT /api/kb/documents/:id/reject — 打回（高管审批拒绝）
-app.put('/api/kb/documents/:id/reject', authMiddleware, async (req, res) => {
+app.put('/api/kb/documents/:id/reject', authMiddleware, requirePermission('can_admin_kb'), async (req, res) => {
   try {
     const { id } = req.params;
     const { reason } = req.body;
@@ -9764,7 +9766,7 @@ app.put('/api/kb/documents/:id/reject', authMiddleware, async (req, res) => {
 });
 
 // DELETE /api/kb/documents/:id — 删除文档
-app.delete('/api/kb/documents/:id', authMiddleware, async (req, res) => {
+app.delete('/api/kb/documents/:id', authMiddleware, requirePermission('can_edit_kb'), async (req, res) => {
   try {
     const { id } = req.params;
     const client = supabaseAdmin || supabase;
@@ -10107,7 +10109,7 @@ async function vectorizeDocument(docId) {
 }
 
 // POST /api/kb/:id/vectorize — v17.1: 文档向量化入库（复用 vectorizeDocument）
-app.post('/api/kb/:id/vectorize', authMiddleware, async (req, res) => {
+app.post('/api/kb/:id/vectorize', authMiddleware, requirePermission('can_edit_kb'), async (req, res) => {
   try {
     const result = await vectorizeDocument(req.params.id);
     res.json({ success: true, data: result });
@@ -10118,7 +10120,7 @@ app.post('/api/kb/:id/vectorize', authMiddleware, async (req, res) => {
 });
 
 // POST /api/kb/ask — v17.1: 知识库智能问答（RAG + 密级权限过滤）
-app.post('/api/kb/ask', authMiddleware, async (req, res) => {
+app.post('/api/kb/ask', authMiddleware, requirePermission('can_view_kb'), async (req, res) => {
   try {
     const client = supabaseAdmin || supabase;
     if (!supabaseAdmin) return res.status(500).json({ success: false, error: 'Service Role 未配置' });
@@ -10238,7 +10240,7 @@ app.post('/api/kb/ask', authMiddleware, async (req, res) => {
 });
 
 // GET /api/kb/documents/:id/preview — v16.6：OSS + Supabase 双模式签名
-app.get('/api/kb/documents/:id/preview', authMiddleware, async (req, res) => {
+app.get('/api/kb/documents/:id/preview', authMiddleware, requirePermission('can_view_kb'), async (req, res) => {
   try {
     const { id } = req.params;
     const client = supabaseAdmin || supabase;
@@ -10775,7 +10777,7 @@ app.get('/api/office-preview/:source/:id', authMiddleware, async (req, res) => {
 const RPCClient = require('@alicloud/pop-core');
 
 // GET /api/oa/oss-token — 下发 STS 临时凭证（v16.1：@alicloud/pop-core）
-app.get('/api/oa/oss-token', authMiddleware, async (req, res) => {
+app.get('/api/oa/oss-token', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     if (!process.env.OSS_ROLE_ARN) {
       return res.status(500).json({ success: false, error: '未配置OSS' });
@@ -10846,7 +10848,7 @@ app.get('/api/oa/oss-token', authMiddleware, async (req, res) => {
 });
 
 // POST /api/oa/attachments — 前端直传成功后存入 Supabase（v15.5：纯元数据，不走文件流）
-app.post('/api/oa/attachments', authMiddleware, async (req, res) => {
+app.post('/api/oa/attachments', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const client = supabaseAdmin || supabase;
     if (!supabaseAdmin) {
@@ -10957,7 +10959,7 @@ async function canDownloadOaAttachment(attachment, req) {
 }
 
 // GET /api/oa/attachments/:id/download — 生成 OSS 签名下载链接（1小时有效）
-app.get('/api/oa/attachments/:id/download', authMiddleware, async (req, res) => {
+app.get('/api/oa/attachments/:id/download', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     if (!ossClient) {
       return res.status(500).json({ success: false, error: '未配置OSS' });
@@ -10988,7 +10990,7 @@ app.get('/api/oa/attachments/:id/download', authMiddleware, async (req, res) => 
 });
 
 // POST /api/oa/approvals — 发起审批（v15.5：附件关联加固）
-app.post('/api/oa/approvals', authMiddleware, async (req, res) => {
+app.post('/api/oa/approvals', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const client = supabaseAdmin || supabase;
     if (!supabaseAdmin) {
@@ -11046,7 +11048,7 @@ app.post('/api/oa/approvals', authMiddleware, async (req, res) => {
 });
 
 // GET /api/oa/approvals — 获取审批列表
-app.get('/api/oa/approvals', authMiddleware, async (req, res) => {
+app.get('/api/oa/approvals', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const client = supabaseAdmin || supabase;
     const { tab } = req.query;
@@ -11076,7 +11078,7 @@ app.get('/api/oa/approvals', authMiddleware, async (req, res) => {
 });
 
 // PUT /api/oa/approvals/:id/approve — 通过审批
-app.put('/api/oa/approvals/:id/approve', authMiddleware, async (req, res) => {
+app.put('/api/oa/approvals/:id/approve', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const client = supabaseAdmin || supabase;
     if (!supabaseAdmin) return res.status(500).json({ success: false, error: 'Service Role 未配置' });
@@ -11109,7 +11111,7 @@ app.put('/api/oa/approvals/:id/approve', authMiddleware, async (req, res) => {
 });
 
 // PUT /api/oa/approvals/:id/reject — 驳回审批
-app.put('/api/oa/approvals/:id/reject', authMiddleware, async (req, res) => {
+app.put('/api/oa/approvals/:id/reject', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const client = supabaseAdmin || supabase;
     if (!supabaseAdmin) return res.status(500).json({ success: false, error: 'Service Role 未配置' });
@@ -11142,7 +11144,7 @@ app.put('/api/oa/approvals/:id/reject', authMiddleware, async (req, res) => {
 });
 
 // DELETE /api/oa/approvals/:id — v16.14: 删除审批（仅申请人可删）
-app.delete('/api/oa/approvals/:id', authMiddleware, async (req, res) => {
+app.delete('/api/oa/approvals/:id', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const client = supabaseAdmin || supabase;
     if (!supabaseAdmin) return res.status(500).json({ success: false, error: 'Service Role 未配置' });
@@ -11195,7 +11197,7 @@ app.delete('/api/oa/approvals/:id', authMiddleware, async (req, res) => {
 // ============================================================
 
 // GET /api/print/departments — 获取部门模板列表
-app.get('/api/print/departments', authMiddleware, async (req, res) => {
+app.get('/api/print/departments', authMiddleware, requirePermission('can_access_print'), async (req, res) => {
   try {
     const client = supabaseAdmin || supabase;
     console.log('📋 [print_departments] 查询部门模板, 使用客户端:', supabaseAdmin ? 'supabaseAdmin (绕过RLS)' : 'supabase (anon)');
@@ -11216,7 +11218,7 @@ app.get('/api/print/departments', authMiddleware, async (req, res) => {
 });
 
 // POST /api/print/departments — 新增部门模板（带去重）
-app.post('/api/print/departments', authMiddleware, async (req, res) => {
+app.post('/api/print/departments', authMiddleware, requirePermission('can_admin_print'), async (req, res) => {
   try {
     const { dept_name, machine_location, machine_number, sort_order } = req.body;
     if (!supabaseAdmin) return res.status(500).json({ success: false, error: '服务端 Service Role 未配置，请联系管理员' });
@@ -11249,7 +11251,7 @@ app.post('/api/print/departments', authMiddleware, async (req, res) => {
 });
 
 // POST /api/print/departments/batch — 批量保存部门模板（去重）
-app.post('/api/print/departments/batch', authMiddleware, async (req, res) => {
+app.post('/api/print/departments/batch', authMiddleware, requirePermission('can_admin_print'), async (req, res) => {
   try {
     if (!supabaseAdmin) return res.status(500).json({ success: false, error: '服务端 Service Role 未配置，请联系管理员' });
     const { departments } = req.body;
@@ -11310,7 +11312,7 @@ app.post('/api/print/departments/batch', authMiddleware, async (req, res) => {
 });
 
 // DELETE /api/print/departments/:id — 删除部门模板
-app.delete('/api/print/departments/:id', authMiddleware, async (req, res) => {
+app.delete('/api/print/departments/:id', authMiddleware, requirePermission('can_admin_print'), async (req, res) => {
   try {
     if (!supabaseAdmin) return res.status(500).json({ success: false, error: '服务端 Service Role 未配置，请联系管理员' });
     const { error } = await supabaseAdmin
@@ -11326,7 +11328,7 @@ app.delete('/api/print/departments/:id', authMiddleware, async (req, res) => {
 
 // POST /api/print/records — 保存一期核算记录（母表 + 子表）
 // status: 'draft' → 一个月仅一份草稿（覆盖旧草稿）；'saved' → 正式账单
-app.post('/api/print/records', authMiddleware, async (req, res) => {
+app.post('/api/print/records', authMiddleware, requirePermission('can_access_print'), async (req, res) => {
   try {
     if (!supabaseAdmin) return res.status(500).json({ success: false, error: '服务端 Service Role 未配置，请联系管理员' });
 
@@ -11388,7 +11390,7 @@ app.post('/api/print/records', authMiddleware, async (req, res) => {
 });
 
 // DELETE /api/print/records/month/:month — 彻底删除整月账单（母表 + 子表）
-app.delete('/api/print/records/month/:month', authMiddleware, async (req, res) => {
+app.delete('/api/print/records/month/:month', authMiddleware, requirePermission('can_admin_print'), async (req, res) => {
   try {
     if (!supabaseAdmin) return res.status(500).json({ success: false, error: '服务端 Service Role 未配置，请联系管理员' });
     const month = req.params.month;
@@ -11431,7 +11433,7 @@ app.delete('/api/print/records/month/:month', authMiddleware, async (req, res) =
 });
 
 // GET /api/print/records/check?month=YYYY-MM — v13.9：查询某月账单（saved 优先，draft 兜底）
-app.get('/api/print/records/check', authMiddleware, async (req, res) => {
+app.get('/api/print/records/check', authMiddleware, requirePermission('can_access_print'), async (req, res) => {
   try {
     const month = req.query.month;
     if (!month) return res.status(400).json({ success: false, error: 'month 参数必填' });
@@ -11480,7 +11482,7 @@ app.get('/api/print/records/check', authMiddleware, async (req, res) => {
 });
 
 // GET /api/print/records/latest — v14.0：返回最近一条记录（saved / draft / draft_invoice）
-app.get('/api/print/records/latest', authMiddleware, async (req, res) => {
+app.get('/api/print/records/latest', authMiddleware, requirePermission('can_access_print'), async (req, res) => {
   try {
     const client = supabaseAdmin || supabase;
     const { data, error } = await client
@@ -11520,7 +11522,7 @@ const ocrUpload = multer({
 });
 
 // POST /api/print/ocr — AI 视觉识别上传
-app.post('/api/print/ocr', authMiddleware, ocrUpload.single('file'), async (req, res) => {
+app.post('/api/print/ocr', authMiddleware, requirePermission('can_access_print'), ocrUpload.single('file'), async (req, res) => {
   try {
     if (!req.file) {
       return res.status(400).json({ success: false, error: '请上传账单照片或 PDF 文件' });
@@ -11762,7 +11764,7 @@ const invoiceUpload = multer({
 });
 
 // POST /api/print/ocr-invoice — AI 发票金额识别（v11.0 后端解析）
-app.post('/api/print/ocr-invoice', authMiddleware, invoiceUpload.single('file'), enforceUploadSizeLimit, async (req, res) => {
+app.post('/api/print/ocr-invoice', authMiddleware, requirePermission('can_access_print'), invoiceUpload.single('file'), enforceUploadSizeLimit, async (req, res) => {
   try {
     if (!req.file) {
       return res.status(400).json({ success: false, error: '请上传发票照片或 PDF 文件' });
@@ -11947,7 +11949,7 @@ async function ocrExtract(reqFile, prompt) {
 // POST /api/ocr/extract — 通用 OCR 端点（v16.9）
 // FormData: file + prompt  或  JSON: { text, prompt }
 // ══════════════════════════════════════════════════════════════
-app.post('/api/ocr/extract', authMiddleware, (req, res, next) => {
+app.post('/api/ocr/extract', authMiddleware, requirePermission('can_access_invoice'), (req, res, next) => {
   if (req.is('multipart/form-data')) {
     console.log('📥 [OCR通用] FormData 模式');
     if (!invoiceUpload) return res.status(500).json({ success: false, error: 'multer 未初始化' });
@@ -12026,7 +12028,7 @@ const INVOICE_PROMPT = `你是一个专业的财务发票识别助手。请提�
 3. 金额保留两位小数
 4. 如无发票信息，输出"未检测到有效发票"`;
 
-app.post('/api/finance/invoice-ocr', authMiddleware, invoiceUpload.single('file'), enforceUploadSizeLimit, async (req, res) => {
+app.post('/api/finance/invoice-ocr', authMiddleware, requirePermission('can_access_invoice'), invoiceUpload.single('file'), enforceUploadSizeLimit, async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ success: false, error: '请上传发票文件' });
     console.log(`🧾 [Invoice-OCR] 委托通用核心: ${req.file.originalname} (${(req.file.size / 1024).toFixed(1)}KB)`);
@@ -12837,7 +12839,7 @@ function interleaveDashboardFeed(risk, notice, news) {
 }
 
 // GET /api/dashboard/realtime-feed — 底部跑马灯实时聚合
-app.get('/api/dashboard/realtime-feed', authMiddleware, async (req, res) => {
+app.get('/api/dashboard/realtime-feed', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const [realRisk, realNotice, realNews] = await Promise.all([
       loadDashboardRiskFeed(),
@@ -12880,7 +12882,7 @@ function getContractHealth(status) {
 }
 
 // GET /api/dashboard/contracts-panorama — 2026 年金额 TOP20 合同全景
-app.get('/api/dashboard/contracts-panorama', authMiddleware, async (req, res) => {
+app.get('/api/dashboard/contracts-panorama', authMiddleware, requirePermission('can_view_contract'), async (req, res) => {
   try {
     if (!canViewContract(req)) {
       return res.status(403).json({ success: false, error: '无权限查看合同台账' });
@@ -12990,7 +12992,7 @@ app.get('/api/dashboard/contracts-panorama', authMiddleware, async (req, res) =>
 
 // GET /api/contracts/years — 获取所有去重合同年份
 // 用 SQL DISTINCT 在 DB 层去重，不拉全表数据到 Node.js
-app.get('/api/contracts/years', authMiddleware, async (req, res) => {
+app.get('/api/contracts/years', authMiddleware, requirePermission('can_view_contract'), async (req, res) => {
   try {
     if (!canViewContract(req)) return res.status(403).json({ success: false, error: '无权限查看合同台账' });
     const { data, error } = await supabase
@@ -13010,7 +13012,7 @@ app.get('/api/contracts/years', authMiddleware, async (req, res) => {
 });
 
 // GET /api/contracts/search?keyword=&limit=20 — 远程搜索（Combobox 用）
-app.get('/api/contracts/search', authMiddleware, async (req, res) => {
+app.get('/api/contracts/search', authMiddleware, requirePermission('can_view_contract'), async (req, res) => {
   try {
     if (!canViewContract(req)) return res.status(403).json({ success: false, error: '无权限查看合同台账' });
     const keyword = (req.query.keyword || '').trim();
@@ -13038,7 +13040,7 @@ app.get('/api/contracts/search', authMiddleware, async (req, res) => {
 });
 
 // GET /api/contracts — 分页列表
-app.get('/api/contracts', authMiddleware, async (req, res) => {
+app.get('/api/contracts', authMiddleware, requirePermission('can_view_contract'), async (req, res) => {
   try {
     if (!canViewContract(req)) return res.status(403).json({ success: false, error: '无权限查看合同台账' });
     const page = Math.max(parseInt(req.query.page) || 1, 1);
@@ -13073,7 +13075,7 @@ app.get('/api/contracts', authMiddleware, async (req, res) => {
 });
 
 // GET /api/contracts/:id — 合同详情（含补充协议）
-app.get('/api/contracts/:id', authMiddleware, async (req, res) => {
+app.get('/api/contracts/:id', authMiddleware, requirePermission('can_view_contract'), async (req, res) => {
   try {
     if (!canViewContract(req)) return res.status(403).json({ success: false, error: '无权限查看合同台账' });
     const id = parseInt(req.params.id);
@@ -13118,7 +13120,7 @@ app.get('/api/contracts/:id', authMiddleware, async (req, res) => {
 });
 
 // GET /api/contracts/:id/receivables — 应收款子表全量
-app.get('/api/contracts/:id/receivables', authMiddleware, async (req, res) => {
+app.get('/api/contracts/:id/receivables', authMiddleware, requirePermission('can_view_contract'), async (req, res) => {
   try {
     if (!canViewContract(req)) return res.status(403).json({ success: false, error: '无权限查看合同台账' });
     const id = parseInt(req.params.id);
@@ -13142,7 +13144,7 @@ app.get('/api/contracts/:id/receivables', authMiddleware, async (req, res) => {
 });
 
 // GET /api/contracts/:id/payables — 应付款子表全量
-app.get('/api/contracts/:id/payables', authMiddleware, async (req, res) => {
+app.get('/api/contracts/:id/payables', authMiddleware, requirePermission('can_view_contract'), async (req, res) => {
   try {
     if (!canViewContract(req)) return res.status(403).json({ success: false, error: '无权限查看合同台账' });
     const id = parseInt(req.params.id);
@@ -13170,7 +13172,7 @@ app.get('/api/contracts/:id/payables', authMiddleware, async (req, res) => {
 // ══════════════════════════════════════════════════════════════
 
 // POST /api/contracts — 创建合同
-app.post('/api/contracts', authMiddleware, async (req, res) => {
+app.post('/api/contracts', authMiddleware, requirePermission('can_edit_contract'), async (req, res) => {
   try {
     if (!canEditContract(req)) return res.status(403).json({ success: false, error: '无权限编辑合同台账' });
     const { contract_name, contract_code } = req.body;
@@ -13204,7 +13206,7 @@ app.post('/api/contracts', authMiddleware, async (req, res) => {
 });
 
 // PUT /api/contracts/:id — 更新合同
-app.put('/api/contracts/:id', authMiddleware, async (req, res) => {
+app.put('/api/contracts/:id', authMiddleware, requirePermission('can_edit_contract'), async (req, res) => {
   try {
     if (!canEditContract(req)) return res.status(403).json({ success: false, error: '无权限编辑合同台账' });
     const id = parseInt(req.params.id);
@@ -13236,7 +13238,7 @@ app.put('/api/contracts/:id', authMiddleware, async (req, res) => {
 });
 
 // DELETE /api/contracts/:id — 删除合同（CASCADE 清理子表）
-app.delete('/api/contracts/:id', authMiddleware, async (req, res) => {
+app.delete('/api/contracts/:id', authMiddleware, requirePermission('can_edit_contract'), async (req, res) => {
   try {
     if (!canEditContract(req)) return res.status(403).json({ success: false, error: '无权限编辑合同台账' });
     const id = parseInt(req.params.id);
@@ -13252,7 +13254,7 @@ app.delete('/api/contracts/:id', authMiddleware, async (req, res) => {
 });
 
 // POST /api/contracts/:id/receivables — 新增应收记录
-app.post('/api/contracts/:id/receivables', authMiddleware, async (req, res) => {
+app.post('/api/contracts/:id/receivables', authMiddleware, requirePermission('can_edit_contract'), async (req, res) => {
   try {
     if (!canEditContract(req)) return res.status(403).json({ success: false, error: '无权限编辑合同台账' });
     const contract_id = parseInt(req.params.id);
@@ -13270,7 +13272,7 @@ app.post('/api/contracts/:id/receivables', authMiddleware, async (req, res) => {
 });
 
 // POST /api/contracts/:id/payables — 新增应付记录
-app.post('/api/contracts/:id/payables', authMiddleware, async (req, res) => {
+app.post('/api/contracts/:id/payables', authMiddleware, requirePermission('can_edit_contract'), async (req, res) => {
   try {
     if (!canEditContract(req)) return res.status(403).json({ success: false, error: '无权限编辑合同台账' });
     const contract_id = parseInt(req.params.id);
@@ -13288,7 +13290,7 @@ app.post('/api/contracts/:id/payables', authMiddleware, async (req, res) => {
 });
 
 // POST /api/contracts/:id/supplements — 新增补充协议
-app.post('/api/contracts/:id/supplements', authMiddleware, async (req, res) => {
+app.post('/api/contracts/:id/supplements', authMiddleware, requirePermission('can_edit_contract'), async (req, res) => {
   try {
     if (!canEditContract(req)) return res.status(403).json({ success: false, error: '无权限编辑合同台账' });
     const contract_id = parseInt(req.params.id);
@@ -13306,7 +13308,7 @@ app.post('/api/contracts/:id/supplements', authMiddleware, async (req, res) => {
 });
 
 // PUT /api/contracts/:id/receivables/:subId — 修改应收记录
-app.put('/api/contracts/:id/receivables/:subId', authMiddleware, async (req, res) => {
+app.put('/api/contracts/:id/receivables/:subId', authMiddleware, requirePermission('can_edit_contract'), async (req, res) => {
   try {
     if (!canEditContract(req)) return res.status(403).json({ success: false, error: '无权限编辑合同台账' });
     const subId = parseInt(req.params.subId);
@@ -13321,7 +13323,7 @@ app.put('/api/contracts/:id/receivables/:subId', authMiddleware, async (req, res
 });
 
 // DELETE /api/contracts/:id/receivables/:subId — 删除应收记录
-app.delete('/api/contracts/:id/receivables/:subId', authMiddleware, async (req, res) => {
+app.delete('/api/contracts/:id/receivables/:subId', authMiddleware, requirePermission('can_edit_contract'), async (req, res) => {
   try {
     if (!canEditContract(req)) return res.status(403).json({ success: false, error: '无权限编辑合同台账' });
     const subId = parseInt(req.params.subId);
@@ -13333,7 +13335,7 @@ app.delete('/api/contracts/:id/receivables/:subId', authMiddleware, async (req, 
 });
 
 // PUT /api/contracts/:id/payables/:subId — 修改应付记录
-app.put('/api/contracts/:id/payables/:subId', authMiddleware, async (req, res) => {
+app.put('/api/contracts/:id/payables/:subId', authMiddleware, requirePermission('can_edit_contract'), async (req, res) => {
   try {
     if (!canEditContract(req)) return res.status(403).json({ success: false, error: '无权限编辑合同台账' });
     const subId = parseInt(req.params.subId);
@@ -13348,7 +13350,7 @@ app.put('/api/contracts/:id/payables/:subId', authMiddleware, async (req, res) =
 });
 
 // DELETE /api/contracts/:id/payables/:subId — 删除应付记录
-app.delete('/api/contracts/:id/payables/:subId', authMiddleware, async (req, res) => {
+app.delete('/api/contracts/:id/payables/:subId', authMiddleware, requirePermission('can_edit_contract'), async (req, res) => {
   try {
     if (!canEditContract(req)) return res.status(403).json({ success: false, error: '无权限编辑合同台账' });
     const subId = parseInt(req.params.subId);
@@ -13360,7 +13362,7 @@ app.delete('/api/contracts/:id/payables/:subId', authMiddleware, async (req, res
 });
 
 // PUT /api/contracts/:id/supplements/:subId — 修改补充协议
-app.put('/api/contracts/:id/supplements/:subId', authMiddleware, async (req, res) => {
+app.put('/api/contracts/:id/supplements/:subId', authMiddleware, requirePermission('can_edit_contract'), async (req, res) => {
   try {
     if (!canEditContract(req)) return res.status(403).json({ success: false, error: '无权限编辑合同台账' });
     const subId = parseInt(req.params.subId);
@@ -13375,7 +13377,7 @@ app.put('/api/contracts/:id/supplements/:subId', authMiddleware, async (req, res
 });
 
 // DELETE /api/contracts/:id/supplements/:subId — 删除补充协议
-app.delete('/api/contracts/:id/supplements/:subId', authMiddleware, async (req, res) => {
+app.delete('/api/contracts/:id/supplements/:subId', authMiddleware, requirePermission('can_edit_contract'), async (req, res) => {
   try {
     if (!canEditContract(req)) return res.status(403).json({ success: false, error: '无权限编辑合同台账' });
     const subId = parseInt(req.params.subId);
@@ -13387,7 +13389,7 @@ app.delete('/api/contracts/:id/supplements/:subId', authMiddleware, async (req, 
 });
 
 // GET /api/contracts/:id/file-fees — 文件费记录
-app.get('/api/contracts/:id/file-fees', authMiddleware, async (req, res) => {
+app.get('/api/contracts/:id/file-fees', authMiddleware, requirePermission('can_view_contract'), async (req, res) => {
   try {
     if (!canViewContract(req)) return res.status(403).json({ success: false, error: '无权限查看合同台账' });
     const id = parseInt(req.params.id);
@@ -13462,7 +13464,7 @@ app.get('/api/sys-users', authMiddleware, async (req, res) => {
 });
 
 // PUT /api/sys-users/:id — 修改用户权限（含审计日志）
-app.put('/api/sys-users/:id', authMiddleware, async (req, res) => {
+app.put('/api/sys-users/:id', authMiddleware, requireSuperAdmin, async (req, res) => {
   try {
     if (!canManageUsers(req)) {
       return res.status(403).json({ success: false, error: '仅超级管理员或模块管理员可访问' });

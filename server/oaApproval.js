@@ -26,6 +26,7 @@
  */
 
 const express = require('express');
+const { requireNonGuest } = require('./permissions');
 
 const TYPE_TO_BUSINESS = {
   报销: 'reimbursement',
@@ -1631,7 +1632,7 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
   /* ------------------------------------------------------------------ */
   /* 0. 审批角色管理（v20.20.0）                                         */
   /* ------------------------------------------------------------------ */
-  router.get('/oa/approval-roles', authMiddleware, requireAdminClient, async (req, res) => {
+  router.get('/oa/approval-roles', authMiddleware, requireNonGuest, requireAdminClient, async (req, res) => {
     try {
       const { data: roles, error } = await supabaseAdmin
         .from('approval_roles')
@@ -1673,7 +1674,7 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
   });
 
   // v20.20.1：仅要求登录（普通员工发起审批时需要拉取角色成员）
-  router.get('/oa/approval-roles/:id/members', authMiddleware, async (req, res) => {
+  router.get('/oa/approval-roles/:id/members', authMiddleware, requireNonGuest, async (req, res) => {
     try {
       const roleId = parsePositiveId(req.params.id);
       if (!roleId) return res.status(400).json({ success: false, error: '无效的角色 ID' });
@@ -1735,7 +1736,7 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
     }
   });
 
-  router.get('/oa/approval-roles/:id', authMiddleware, requireAdminClient, async (req, res) => {
+  router.get('/oa/approval-roles/:id', authMiddleware, requireNonGuest, requireAdminClient, async (req, res) => {
     try {
       const roleId = parsePositiveId(req.params.id);
       if (!roleId) return res.status(400).json({ success: false, error: '无效的角色 ID' });
@@ -1993,7 +1994,7 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
   /* ------------------------------------------------------------------ */
   /* 1. 审批流模板（发起审批时选择）                                     */
   /* ------------------------------------------------------------------ */
-  router.get('/oa/approval-flows', authMiddleware, requireAdminClient, async (req, res) => {
+  router.get('/oa/approval-flows', authMiddleware, requireNonGuest, requireAdminClient, async (req, res) => {
     try {
       const businessType = String(req.query.business_type || '').trim();
       if (businessType && !FLOW_BUSINESS_TYPE_REGEX.test(businessType)) {
@@ -2052,7 +2053,7 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
   /* ------------------------------------------------------------------ */
   /* 1.1 审批流模板管理（Phase A：仅 super_admin 可写）                   */
   /* ------------------------------------------------------------------ */
-  router.get('/oa/approval-flow-defs', authMiddleware, requireAdminClient, async (req, res) => {
+  router.get('/oa/approval-flow-defs', authMiddleware, requireNonGuest, requireAdminClient, async (req, res) => {
     try {
       const page = Math.max(1, parseInt(req.query.page, 10) || 1);
       const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 20));
@@ -2095,7 +2096,7 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
     }
   });
 
-  router.get('/oa/approval-flow-defs/:id', authMiddleware, requireAdminClient, async (req, res) => {
+  router.get('/oa/approval-flow-defs/:id', authMiddleware, requireNonGuest, requireAdminClient, async (req, res) => {
     try {
       const flowId = parsePositiveId(req.params.id);
       if (!flowId) return res.status(400).json({ success: false, error: '无效的模板 ID' });
@@ -2325,7 +2326,7 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
   /* ------------------------------------------------------------------ */
   /* 1.2 审批人搜索（仅 active 用户，limit 20）                           */
   /* ------------------------------------------------------------------ */
-  router.get('/oa/approvers', authMiddleware, requireAdminClient, async (req, res) => {
+  router.get('/oa/approvers', authMiddleware, requireNonGuest, requireAdminClient, async (req, res) => {
     try {
       const keyword = String(req.query.keyword || '').trim();
       let query = supabaseAdmin
@@ -2355,7 +2356,7 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
   /* 1.3 表单字段辅助接口（v20.18.0：user / department 类型选择器）      */
   /* ------------------------------------------------------------------ */
   // v20.20.1：仅要求登录（普通员工发起 self_select / user 字段审批时需要拉取用户列表）
-  router.get('/oa/users', authMiddleware, async (req, res) => {
+  router.get('/oa/users', authMiddleware, requireNonGuest, async (req, res) => {
     try {
       const keyword = String(req.query.keyword || '').trim();
       const limitRaw = parseInt(req.query.limit, 10);
@@ -2383,7 +2384,7 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
     }
   });
 
-  router.get('/oa/departments', authMiddleware, requireAdminClient, async (req, res) => {
+  router.get('/oa/departments', authMiddleware, requireNonGuest, requireAdminClient, async (req, res) => {
     try {
       const { data, error } = await supabaseAdmin
         .from('sys_users')
@@ -2408,7 +2409,7 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
   /* ------------------------------------------------------------------ */
   /* 2. 发起审批                                                         */
   /* ------------------------------------------------------------------ */
-  router.post('/oa/approval-requests', authMiddleware, requireAdminClient, async (req, res) => {
+  router.post('/oa/approval-requests', authMiddleware, requireNonGuest, requireAdminClient, async (req, res) => {
     try {
       const actor = getActor(req);
       if (!actor.id) {
@@ -2567,7 +2568,7 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
   /* ------------------------------------------------------------------ */
   /* 3. 列表（含 legacy 旧表数据合并）                                   */
   /* ------------------------------------------------------------------ */
-  router.get('/oa/approval-requests', authMiddleware, requireAdminClient, async (req, res) => {
+  router.get('/oa/approval-requests', authMiddleware, requireNonGuest, requireAdminClient, async (req, res) => {
     try {
       const actor = getActor(req);
       const tab = String(req.query.tab || 'mine').trim();
@@ -2698,7 +2699,7 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
   /* ------------------------------------------------------------------ */
   /* 4. 审批详情                                                         */
   /* ------------------------------------------------------------------ */
-  router.get('/oa/approval-requests/:id', authMiddleware, requireAdminClient, async (req, res) => {
+  router.get('/oa/approval-requests/:id', authMiddleware, requireNonGuest, requireAdminClient, async (req, res) => {
     try {
       const requestId = parsePositiveId(req.params.id);
       if (!requestId) return res.status(400).json({ success: false, error: '无效的审批 ID' });
@@ -2771,7 +2772,7 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
   /* ------------------------------------------------------------------ */
   /* 5. 通过 / 驳回 / 退回修改                                           */
   /* ------------------------------------------------------------------ */
-  router.put('/oa/approval-requests/:id/approve', authMiddleware, requireAdminClient, async (req, res) => {
+  router.put('/oa/approval-requests/:id/approve', authMiddleware, requireNonGuest, requireAdminClient, async (req, res) => {
     try {
       const requestId = parsePositiveId(req.params.id);
       if (!requestId) return res.status(400).json({ success: false, error: '无效的审批 ID' });
@@ -2813,7 +2814,7 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
     }
   });
 
-  router.put('/oa/approval-requests/:id/reject', authMiddleware, requireAdminClient, async (req, res) => {
+  router.put('/oa/approval-requests/:id/reject', authMiddleware, requireNonGuest, requireAdminClient, async (req, res) => {
     try {
       const requestId = parsePositiveId(req.params.id);
       if (!requestId) return res.status(400).json({ success: false, error: '无效的审批 ID' });
@@ -2833,7 +2834,7 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
     }
   });
 
-  router.put('/oa/approval-requests/:id/return', authMiddleware, requireAdminClient, async (req, res) => {
+  router.put('/oa/approval-requests/:id/return', authMiddleware, requireNonGuest, requireAdminClient, async (req, res) => {
     try {
       const requestId = parsePositiveId(req.params.id);
       if (!requestId) return res.status(400).json({ success: false, error: '无效的审批 ID' });
@@ -2856,7 +2857,7 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
   /* ------------------------------------------------------------------ */
   /* 6. 发起人重新提交（仅 returned 状态）                               */
   /* ------------------------------------------------------------------ */
-  router.put('/oa/approval-requests/:id/resubmit', authMiddleware, requireAdminClient, async (req, res) => {
+  router.put('/oa/approval-requests/:id/resubmit', authMiddleware, requireNonGuest, requireAdminClient, async (req, res) => {
     try {
       const requestId = parsePositiveId(req.params.id);
       if (!requestId) return res.status(400).json({ success: false, error: '无效的审批 ID' });
@@ -2982,7 +2983,7 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
   /* ------------------------------------------------------------------ */
   /* 7. 发起人撤回（仅 pending）                                         */
   /* ------------------------------------------------------------------ */
-  router.post('/oa/approval-requests/:id/cancel', authMiddleware, requireAdminClient, async (req, res) => {
+  router.post('/oa/approval-requests/:id/cancel', authMiddleware, requireNonGuest, requireAdminClient, async (req, res) => {
     try {
       const requestId = parsePositiveId(req.params.id);
       if (!requestId) return res.status(400).json({ success: false, error: '无效的审批 ID' });
@@ -3002,7 +3003,7 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
   /* ------------------------------------------------------------------ */
   /* 8. 抄送已读                                                         */
   /* ------------------------------------------------------------------ */
-  router.post('/oa/approval-requests/:id/cc/:ccId/read', authMiddleware, requireAdminClient, async (req, res) => {
+  router.post('/oa/approval-requests/:id/cc/:ccId/read', authMiddleware, requireNonGuest, requireAdminClient, async (req, res) => {
     try {
       const requestId = parsePositiveId(req.params.id);
       const ccId = parsePositiveId(req.params.ccId);

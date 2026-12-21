@@ -12,6 +12,7 @@
  */
 
 const express = require('express');
+const { requireNonGuest } = require('./permissions');
 
 const WBS_TABLE = 'project_wbs_nodes';
 const WBS_VIEW = 'project_wbs_nodes_view';
@@ -153,7 +154,7 @@ function createWbsRouter({ supabase, supabaseAdmin, authMiddleware }) {
   const router = express.Router();
 
   // 所有 WBS 接口统一鉴权
-  router.use(authMiddleware);
+  router.use(authMiddleware, requireNonGuest);
 
   /* ============================================================
    * GET /api/projects/:projectId/wbs
