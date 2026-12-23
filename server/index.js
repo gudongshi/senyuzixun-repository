@@ -107,6 +107,8 @@ wss.on('connection', (socket) => {
 // ============================================================
 const DASHSCOPE_API_KEY = process.env.DASHSCOPE_API_KEY;
 const DASHSCOPE_URL = 'https://dashscope.aliyuncs.com/api/v1/services/aigc/text-generation/generation';
+// v20.27.0：qwen-turbo 已下线（Model not exist），callAI 默认改用 qwen-plus，可用环境变量覆盖
+const DASHSCOPE_AI_MODEL = process.env.DASHSCOPE_AI_MODEL || 'qwen-plus';
 
 // ============================================================
 // 429 限流自动重试辅助函数
@@ -168,7 +170,8 @@ async function callRiskAnalysis(taskData) {
     const response = await retryRequest(() => axios.post(
       DASHSCOPE_URL,
       {
-        model: 'qwen-turbo',
+        // v20.27.1：qwen-turbo 已下线（Model not exist），统一使用 DASHSCOPE_AI_MODEL（默认 qwen-plus）
+        model: DASHSCOPE_AI_MODEL,
         input: { messages: [{ role: 'user', content: prompt }] },
         parameters: { result_format: 'message' }
       },
@@ -212,7 +215,7 @@ async function callAI(prompt) {
   const response = await retryRequest(() => axios.post(
     DASHSCOPE_URL,
     {
-      model: 'qwen-turbo',
+      model: DASHSCOPE_AI_MODEL,
       input: { messages: [{ role: 'user', content: prompt }] },
       parameters: { result_format: 'message' }
     },
@@ -2961,6 +2964,8 @@ function mapWeeklyReportDbToResponse(dbRecord) {
 // ============================================================
 const PROJECT_ANALYSIS_TYPE = 'monthly';
 const ANALYSIS_IN_FLIGHT = new Map();
+// 同一项目 AI 风险分析 in-flight 去重（避免定时任务/手动触发并发重复调用 AI）
+const PROJECT_AI_ANALYSIS_IN_FLIGHT = new Map();
 
 function analysisNumber(value) {
   const n = Number(value);
@@ -3165,6 +3170,14 @@ async function recalculateAllProjectAnalysis() {
 async function triggerProjectAIAnalysis(projectId) {
   console.log(`🤖 开始项目 AI 分析: projectId=${projectId}`);
 
+  // v20.27.0：按 projectId 做 in-flight 去重（路由传入字符串、定时任务传入数字，统一转字符串作为 key）
+  const analysisKey = String(projectId);
+  if (PROJECT_AI_ANALYSIS_IN_FLIGHT.has(analysisKey)) {
+    console.warn(`[project-analysis] projectId=${projectId} 已有分析进行中，跳过`);
+    return { skipped: true, reason: 'in-flight' };
+  }
+  PROJECT_AI_ANALYSIS_IN_FLIGHT.set(analysisKey, Date.now());
+
   try {
     // 1. 查询项目完整信息
     const { data: project, error: projectError } = await supabase
@@ -3175,7 +3188,16 @@ async function triggerProjectAIAnalysis(projectId) {
 
     if (projectError) {
       console.error(`❌ AI 分析失败 - 项目不存在: projectId=${projectId}`, projectError.message);
-      return { success: false, error: '项目不存在' };
+      const notFound = projectError.code === 'PGRST116';
+      return {
+        success: false,
+        code: notFound ? 'PROJECT_NOT_FOUND' : 'INTERNAL_ERROR',
+        error: notFound ? '项目不存在' : `查询项目失败: ${projectError.message}`,
+      };
+    }
+
+    if (!project) {
+      return { success: false, code: 'PROJECT_NOT_FOUND', error: '项目不存在' };
     }
 
     const projectName = project[FIELD_MAP_TO_DB.projectName] || '未知项目';
@@ -3287,29 +3309,64 @@ async function triggerProjectAIAnalysis(projectId) {
       console.log(`✅ AI 分析完成: ${projectName}, 风险等级=${aiResult.riskLevel}, 评分=${aiResult.riskScore}`);
     } catch (aiErr) {
       console.error(`❌ AI 调用失败 (${projectName}):`, aiErr.message);
-      throw new Error(`AI 分析失败 (${projectName}): ${aiErr.message}`);
+      return {
+        success: false,
+        code: 'AI_ANALYSIS_FAILED',
+        error: `AI 分析失败 (${projectName}): ${aiErr.message}`,
+      };
     }
 
     // 6. 仅在 AI 分析成功后才存储结果（失败时保留上一次 ai_analyzed_at）
+    // v20.27.1：写回前重读最新快照再合并，避免 AI 调用期间 diagnose-project 写入的
+    // executiveDiagnosis 被本函数开头的旧快照覆盖丢失。
     const analyzedAt = new Date().toISOString();
+    const { data: freshProject, error: freshError } = await supabase
+      .from('projects')
+      .select('ai_analysis_result')
+      .eq('id', projectId)
+      .single();
+    if (freshError) {
+      console.warn(`⚠️ 写回前重读项目快照失败，回退使用初始快照: ${freshError.message}`);
+    }
+    const latestSnapshot = parseProjectAiResult(freshProject?.ai_analysis_result)
+      || parseProjectAiResult(project.ai_analysis_result)
+      || {};
+    const newResult = {
+      ...latestSnapshot,
+      riskScore: aiResult.riskScore,
+      riskLevel: aiResult.riskLevel,
+      riskAlerts: aiResult.riskAlerts,
+      suggestions: aiResult.suggestions,
+      analysisSummary: aiResult.analysisSummary,
+      analyzedAt,
+      ...(latestSnapshot.executiveDiagnosis
+        ? { executiveDiagnosis: latestSnapshot.executiveDiagnosis }
+        : {}),
+    };
     const { error: updateError } = await supabase
       .from('projects')
       .update({
-        ai_analysis_result: aiResult,
+        ai_analysis_result: newResult,
         ai_analyzed_at: analyzedAt
       })
       .eq('id', projectId);
 
     if (updateError) {
       console.error(`❌ 存储 AI 分析结果失败 (${projectName}):`, updateError.message);
-      throw new Error(`存储 AI 分析结果失败 (${projectName}): ${updateError.message}`);
+      return {
+        success: false,
+        code: 'INTERNAL_ERROR',
+        error: `存储 AI 分析结果失败 (${projectName}): ${updateError.message}`,
+      };
     }
 
     console.log(`✅ AI 分析结果已存储: ${projectName}, ai_analyzed_at=${analyzedAt}`);
-    return { success: true, data: { ...aiResult, analyzedAt } };
+    return { success: true, data: newResult };
   } catch (err) {
     console.error(`❌ AI 项目分析异常 (projectId=${projectId}):`, err.message);
-    return { success: false, error: err.message };
+    return { success: false, code: 'INTERNAL_ERROR', error: err.message };
+  } finally {
+    PROJECT_AI_ANALYSIS_IN_FLIGHT.delete(analysisKey);
   }
 }
 
@@ -6983,8 +7040,27 @@ app.post('/api/ai/project-analysis/:id', authMiddleware, requireNonGuest, async 
 
     const result = await triggerProjectAIAnalysis(id);
 
+    if (result.skipped) {
+      return res.status(409).json({
+        success: false,
+        skipped: true,
+        reason: result.reason || 'in-flight',
+        error: '该项目 AI 分析正在进行中，请稍后重试',
+      });
+    }
+
     if (!result.success) {
-      return res.status(404).json({ success: false, error: result.error });
+      // v20.27.0：按失败类型分类返回错误码（项目不存在 404 / AI 调用失败 502 / 其他 500）
+      const status = result.code === 'PROJECT_NOT_FOUND'
+        ? 404
+        : result.code === 'AI_ANALYSIS_FAILED'
+          ? 502
+          : 500;
+      return res.status(status).json({
+        success: false,
+        ...(result.code ? { code: result.code } : {}),
+        error: result.error,
+      });
     }
 
     console.log(`✅ 项目 AI 分析完成: projectId=${id}, riskLevel=${result.data.riskLevel}`);
@@ -6992,6 +7068,57 @@ app.post('/api/ai/project-analysis/:id', authMiddleware, requireNonGuest, async 
   } catch (err) {
     console.error('❌ 手动触发项目 AI 分析异常:', err);
     res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// ============================================================
+// v20.27.0：手动触发项目巡检 / 查询最近一次巡检结果
+// ============================================================
+app.post('/api/inspection/run', authMiddleware, requireNonGuest, (req, res) => {
+  try {
+    const rawScope = req.body?.scope;
+    const scope = rawScope === undefined || rawScope === null || rawScope === ''
+      ? 'projects'
+      : rawScope;
+
+    if (scope !== 'projects' && scope !== 'full') {
+      return res.status(400).json({
+        success: false,
+        error: "scope 仅支持 'projects' 或 'full'",
+      });
+    }
+
+    if (isDailyWorkflowRunning || isInspectionRunning) {
+      return res.status(409).json({
+        success: false,
+        error: '已有巡检或每日工作流正在运行，请稍后重试',
+      });
+    }
+
+    const runAt = new Date().toISOString();
+    const runner = scope === 'full'
+      ? runDailyRiskWorkflow({ source: 'manual' })
+      : runProjectsOnlyInspection({ source: 'manual' });
+
+    Promise.resolve(runner).catch((err) => {
+      console.error('❌ [Inspection] 手动触发后台执行异常:', err);
+    });
+
+    console.log(`⏰ 手动触发巡检：scope=${scope}, runAt=${runAt}`);
+    return res.json({ success: true, runAt, scope });
+  } catch (err) {
+    console.error('❌ [Inspection] 手动触发异常:', err);
+    return res.status(500).json({ success: false, error: err.message || '触发巡检失败' });
+  }
+});
+
+app.get('/api/inspection/last', authMiddleware, requireNonGuest, async (req, res) => {
+  try {
+    const value = await readInspectionLastRun();
+    res.json({ success: true, data: value || null });
+  } catch (err) {
+    console.error('❌ 获取最近巡检结果失败:', err);
+    res.status(500).json({ success: false, error: err.message || '获取巡检结果失败' });
   }
 });
 
@@ -12063,6 +12190,7 @@ cron.schedule('0 0 1 * *', async () => {
 // v20.11.3：每日风险分析工作流（节点化 + 防重叠锁 + 北京时间）
 // ============================================================
 let isDailyWorkflowRunning = false;
+let isInspectionRunning = false;
 
 /**
  * 节点 1：全量任务风险分析
@@ -12132,24 +12260,28 @@ async function nodeAnalyzeAllTasks() {
 }
 
 /**
- * 节点 2：全量项目 AI 风险分析
- * 逐个项目调用 AI，单条失败计入 failCount，不阻断后续项目。
+ * 节点 2：进行中项目 AI 风险分析
+ * v20.27.0：查询收窄为「项目状态 = 进行中」（仍排除已删除），
+ * 返回本次分析汇总 + highRiskProjects 完整快照（供节点 5 记录巡检结果）。
  */
 async function nodeAnalyzeAllProjects() {
-  console.log('[Workflow Node] 2/5 开始：全量项目 AI 风险分析');
+  console.log('[Workflow Node] 2/5 开始：进行中项目 AI 风险分析');
+  let totalProjects = 0;
   let successCount = 0;
   let failCount = 0;
+  const highRiskProjects = [];
 
   try {
     const { data: projects, error } = await supabase
       .from('projects')
-      .select('id')
-      .neq('项目状态', '已删除');
+      .select('id, 项目名称, 项目负责人, 当前进度')
+      .neq('项目状态', '已删除')
+      .eq('项目状态', '进行中');
     if (error) throw error;
 
     const projectList = projects || [];
-    const totalProjects = projectList.length;
-    console.log(`📋 项目系统分析：共 ${totalProjects} 个项目需要分析`);
+    totalProjects = projectList.length;
+    console.log(`📋 项目系统分析：共 ${totalProjects} 个进行中项目需要分析`);
 
     for (let i = 0; i < projectList.length; i++) {
       const project = projectList[i];
@@ -12157,9 +12289,27 @@ async function nodeAnalyzeAllProjects() {
 
       try {
         const result = await triggerProjectAIAnalysis(project.id);
-        if (result.success && result.data) {
+        if (result?.skipped) {
+          failCount++;
+          console.warn(`⏭️ 项目分析 (${index}/${totalProjects}): projectId=${project.id} → ${result.reason || 'in-flight'}，跳过`);
+        } else if (result.success && result.data) {
           successCount++;
-          console.log(`🤖 项目分析 (${index}/${totalProjects}): projectId=${project.id} → 风险等级: ${result.data.riskLevel}`);
+          const ai = result.data;
+          console.log(`🤖 项目分析 (${index}/${totalProjects}): projectId=${project.id} → 风险等级: ${ai.riskLevel}`);
+
+          if (ai.riskLevel === '高风险' || ai.riskLevel === '极高风险') {
+            const riskAlerts = Array.isArray(ai.riskAlerts) ? ai.riskAlerts : [];
+            highRiskProjects.push({
+              id: project.id,
+              name: project['项目名称'] || `项目 #${project.id}`,
+              projectLeader: project['项目负责人'] || '',
+              progress: Number(project['当前进度']) || 0,
+              riskLevel: ai.riskLevel,
+              riskScore: ai.riskScore ?? 0,
+              riskAlertsFirst: riskAlerts[0] || '',
+              analysisSummary: ai.analysisSummary || '',
+            });
+          }
         } else {
           failCount++;
           console.warn(`⚠️ 项目分析 (${index}/${totalProjects}): projectId=${project.id} → 失败: ${result.error || '未知错误'}`);
@@ -12177,8 +12327,13 @@ async function nodeAnalyzeAllProjects() {
     console.error('❌ [Workflow Node] 项目系统分析阶段失败:', err);
   }
 
-  console.log(`✅ [Workflow Node] 2/5 完成：成功 ${successCount}，失败 ${failCount}`);
-  return { successCount, failCount };
+  console.log(`✅ [Workflow Node] 2/5 完成：共 ${totalProjects} 个，成功 ${successCount}，失败 ${failCount}，高风险 ${highRiskProjects.length}`);
+  return {
+    total: totalProjects,
+    succeeded: successCount,
+    failed: failCount,
+    highRiskProjects,
+  };
 }
 
 /**
@@ -12390,38 +12545,147 @@ async function nodeGenerateDailyBrief() {
   }
 }
 
+/** 北京日期 YYYY-MM-DD（用于巡检记录 date / 同日去重） */
+function getBeijingDateString(date = new Date()) {
+  try {
+    const parts = new Intl.DateTimeFormat('zh-CN', {
+      timeZone: 'Asia/Shanghai',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(date);
+    const pick = (type) => parts.find((part) => part.type === type)?.value || '';
+    return `${pick('year')}-${pick('month')}-${pick('day')}`;
+  } catch {
+    return getLocalDateString(date);
+  }
+}
+
+async function readInspectionLastRun() {
+  try {
+    const { data, error } = await supabase
+      .from('system_config')
+      .select('value')
+      .eq('key', 'inspection_last_run')
+      .maybeSingle();
+    if (error) {
+      console.warn('⚠️ 读取 inspection_last_run 失败:', error.message);
+      return null;
+    }
+    let value = data?.value;
+    if (typeof value === 'string') {
+      try {
+        value = JSON.parse(value);
+      } catch {
+        value = null;
+      }
+    }
+    return value && typeof value === 'object' ? value : null;
+  } catch (err) {
+    console.warn('⚠️ 读取 inspection_last_run 异常:', err?.message || err);
+    return null;
+  }
+}
+
 /**
- * 节点 5：钉钉通知（占位节点）
+ * 节点 5：记录巡检结果到 system_config.inspection_last_run
+ * v20.27.0：不再调用钉钉 webhook（自研系统替代钉钉），同日去重避免手动触发覆盖 cron 记录。
  */
-async function nodeNotifyDingTalk(summary) {
-  console.log('[Workflow Node] 准备发送钉钉通知...');
-  const taskFailCount = summary?.tasks?.failCount || 0;
-  const projectFailCount = summary?.projects?.failCount || 0;
-  console.log(
-    `[Workflow Node] 通知摘要：任务失败 ${taskFailCount} 个，项目失败 ${projectFailCount} 个`,
-  );
-  // TODO(v20.11.x)：接入 sendDingTalkMessage()，将 summary 汇总为 Markdown 推送
-  return { success: true };
+async function nodeRecordInspectionResult(summary, options = {}) {
+  console.log('[Workflow Node] 5/5 开始：记录巡检结果');
+  const source = options.source || summary?.source || 'cron';
+  const inspectionKey = 'inspection_last_run';
+  const today = getBeijingDateString();
+  const runAt = new Date().toISOString();
+  const projectsSummary = summary?.projects || {};
+  const highRiskProjects = Array.isArray(projectsSummary.highRiskProjects)
+    ? projectsSummary.highRiskProjects
+    : [];
+  const startedAtMs = summary?.startedAt ? Date.parse(summary.startedAt) : NaN;
+  const durationMs = Number.isFinite(startedAtMs)
+    ? Math.max(0, Date.now() - startedAtMs)
+    : 0;
+
+  try {
+    const existing = await readInspectionLastRun();
+    if (existing && existing.date === today) {
+      // cron 记录优先：同一天已有 manual 记录时允许 cron 覆盖；其余同日运行直接跳过写入
+      const allowCronOverwriteManual = existing.source === 'manual' && source === 'cron';
+      if (!allowCronOverwriteManual) {
+        const existingCount = Number(existing.highRiskCount);
+        const fallbackCount = Array.isArray(existing.highRiskProjects)
+          ? existing.highRiskProjects.length
+          : 0;
+        console.log(`📋 巡检结果同日已存在（date=${today}, source=${existing.source}），跳过重复写入`);
+        return {
+          success: true,
+          skipped: true,
+          highRiskCount: Number.isFinite(existingCount) ? existingCount : fallbackCount,
+          inspectionKey,
+        };
+      }
+    }
+
+    const value = {
+      date: today,
+      runAt,
+      totalProjects: Number(projectsSummary.total) || 0,
+      succeeded: Number(projectsSummary.succeeded) || 0,
+      failed: Number(projectsSummary.failed) || 0,
+      highRiskCount: highRiskProjects.length,
+      highRiskProjects,
+      durationMs,
+      source,
+    };
+
+    const { error } = await supabase.from('system_config').upsert(
+      {
+        key: inspectionKey,
+        value,
+        updated_at: runAt,
+      },
+      { onConflict: 'key' },
+    );
+    if (error) throw error;
+
+    console.log(`✅ [Workflow Node] 5/5 完成：巡检结果已记录（date=${today}, source=${source}, 高风险=${highRiskProjects.length}, durationMs=${durationMs}）`);
+    return {
+      success: true,
+      skipped: false,
+      highRiskCount: highRiskProjects.length,
+      inspectionKey,
+    };
+  } catch (err) {
+    console.error('❌ [Workflow Node] 记录巡检结果失败:', err);
+    return {
+      success: false,
+      error: err.message,
+      highRiskCount: highRiskProjects.length,
+      inspectionKey,
+    };
+  }
 }
 
 /**
  * 每日风险分析总调度：按顺序串行执行 5 个节点
  */
-async function runDailyRiskWorkflow() {
-  if (isDailyWorkflowRunning) {
-    console.warn('⚠️ [Workflow] 上一次每日风险分析仍在运行，本次跳过');
-    return;
+async function runDailyRiskWorkflow(options = {}) {
+  const source = options.source || 'cron';
+  if (isDailyWorkflowRunning || isInspectionRunning) {
+    console.warn('⚠️ [Workflow] 上一次每日风险分析/巡检仍在运行，本次跳过');
+    return { success: false, skipped: true, reason: 'running' };
   }
 
   isDailyWorkflowRunning = true;
   const startedAt = new Date().toISOString();
   const summary = {
     startedAt,
+    source,
     tasks: null,
     projects: null,
     overall: null,
     brief: null,
-    notification: null,
+    inspection: null,
     success: false,
   };
 
@@ -12431,7 +12695,7 @@ async function runDailyRiskWorkflow() {
     summary.overall = await nodeUpdateOverallIndexes();
     // v20.14.0：整体指数刷新后生成今日核心态势简报
     summary.brief = await nodeGenerateDailyBrief();
-    summary.notification = await nodeNotifyDingTalk(summary);
+    summary.inspection = await nodeRecordInspectionResult(summary, { source });
     summary.success = true;
   } catch (err) {
     summary.error = err.message;
@@ -12441,6 +12705,46 @@ async function runDailyRiskWorkflow() {
     isDailyWorkflowRunning = false;
     console.log('✅ [Workflow] 每日风险分析工作流结束:', JSON.stringify(summary));
   }
+  return summary;
+}
+
+/**
+ * 仅项目巡检：节点 2（进行中项目 AI 分析）+ 节点 5（记录巡检结果）
+ * 用于 POST /api/inspection/run 默认 scope='projects'
+ */
+async function runProjectsOnlyInspection(options = {}) {
+  const source = options.source || 'manual';
+  if (isDailyWorkflowRunning || isInspectionRunning) {
+    console.warn('⚠️ [Inspection] 已有每日工作流/项目巡检在运行，本次跳过');
+    return { success: false, skipped: true, reason: 'running' };
+  }
+
+  isInspectionRunning = true;
+  const startedAt = new Date().toISOString();
+  const summary = {
+    startedAt,
+    source,
+    tasks: null,
+    projects: null,
+    overall: null,
+    brief: null,
+    inspection: null,
+    success: false,
+  };
+
+  try {
+    summary.projects = await nodeAnalyzeAllProjects();
+    summary.inspection = await nodeRecordInspectionResult(summary, { source });
+    summary.success = true;
+  } catch (err) {
+    summary.error = err.message;
+    console.error('❌ [Inspection] 项目巡检异常:', err);
+  } finally {
+    summary.finishedAt = new Date().toISOString();
+    isInspectionRunning = false;
+    console.log('✅ [Inspection] 项目巡检结束:', JSON.stringify(summary));
+  }
+  return summary;
 }
 
 // ============================================================
@@ -12450,7 +12754,7 @@ cron.schedule(
   '30 8 * * *',
   async () => {
     console.log('⏰ 定时任务启动：全量风险分析');
-    await runDailyRiskWorkflow();
+    await runDailyRiskWorkflow({ source: 'cron' });
   },
   { scheduled: true, timezone: 'Asia/Shanghai', noOverlap: true },
 );

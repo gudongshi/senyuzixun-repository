@@ -61,7 +61,8 @@ test.describe('森宇集团 — 合同台账 E2E 测试', () => {
     // 检查是否有分页（下一页按钮）
     const nextBtn = page.locator('button').filter({ has: page.locator('svg') }).filter({ hasText: '' }).last();
     // 尝试通过分页区域的"下一页"图标按钮来翻页
-    const paginationNextBtn = page.locator('button').filter({ has: page.locator('svg.lucide-chevron-right') });
+    // 排除侧边栏折叠分组按钮（它们也带 ChevronRight 图标，且都有 data-testid）
+    const paginationNextBtn = page.locator('button:has(svg.lucide-chevron-right):not([data-testid])');
     const nextBtnCount = await paginationNextBtn.count();
 
     if (nextBtnCount > 0 && await paginationNextBtn.first().isEnabled({ timeout: 2000 }).catch(() => false)) {
