@@ -1881,7 +1881,20 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByRole('button', { name: '项目总览' })).toBeVisible();
     await expect(page.getByRole('button', { name: '任务总览' })).toBeVisible();
 
-    // 项目模式：左（项目总表 + 合同全景）｜中（地图）｜右（资金盘 + 健康度）
+    // 项目模式：左（全局 KPI 卡 + 项目总表 + 合同全景）｜中（地图）｜右（资金盘 + 健康度）
+    // v20.28.0：4 张全局 KPI 卡前置到左栏上方，复用已拉取的 kpis 数据
+    const kpiOngoing = page.getByTestId('kpi-card-ongoing');
+    const kpiNewTasks = page.getByTestId('kpi-card-new-tasks');
+    const kpiRisk = page.getByTestId('kpi-card-risk');
+    const kpiLoad = page.getByTestId('kpi-card-load');
+    await expect(kpiOngoing).toBeVisible();
+    await expect(kpiNewTasks).toBeVisible();
+    await expect(kpiRisk).toBeVisible();
+    await expect(kpiLoad).toBeVisible();
+    await expect(kpiOngoing).toContainText('进行中项目数');
+    await expect(kpiNewTasks).toContainText('本月新增任务');
+    await expect(kpiRisk).toContainText('整体风险指数');
+    await expect(kpiLoad).toContainText('人员负荷率');
     await expect(page.getByText('CEO 驾驶舱')).toBeVisible();
     await expect(page.getByText('整体资金盘 · 预估利润')).toBeVisible();
     await expect(page.getByText('全盘项目健康度 · 加权进度')).toBeVisible();
@@ -1911,6 +1924,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     // v20.8.2 回归：lg 三栏必须撑满 main，左右栏底部面板不得被 overflow-hidden 裁切
     const mainRect = await page.locator('main').first().boundingBox();
     const mapPanelBox = await page.getByTestId('dashboard-center-map').boundingBox();
+    const kpiGridBox = await page.getByTestId('dashboard-kpi-grid').boundingBox();
     const leftTopBox = await page.getByTestId('dashboard-project-table').boundingBox();
     const leftBottomBox = await page.getByTestId('dashboard-contract-panorama').boundingBox();
     const rightTopBox = await page.getByTestId('dashboard-project-funds').boundingBox();
@@ -1918,6 +1932,7 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
 
     expect(mainRect).not.toBeNull();
     for (const box of [
+      kpiGridBox,
       mapPanelBox,
       leftTopBox,
       leftBottomBox,
@@ -1941,6 +1956,16 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
       expect(mapPanelBox.width / totalWidth).toBeGreaterThan(0.58);
       expect(mapPanelBox.width / totalWidth).toBeLessThan(0.62);
       expect(mapPanelBox.height).toBeGreaterThan(mainRect.height * 0.88);
+    }
+
+    // v20.28.0：KPI 卡位于左栏最上方（KPI → 项目总表 → 合同全景），且紧凑高度在 100-150px
+    if (kpiGridBox && leftTopBox && leftBottomBox) {
+      expect(kpiGridBox.y).toBeLessThan(leftTopBox.y);
+      expect(leftTopBox.y).toBeLessThan(leftBottomBox.y);
+      expect(kpiGridBox.x + kpiGridBox.width).toBeLessThanOrEqual(leftTopBox.x + leftTopBox.width + 1);
+      expect(kpiGridBox.height).toBeGreaterThanOrEqual(90);
+      expect(kpiGridBox.height).toBeLessThanOrEqual(150);
+      expect(leftTopBox.height).toBeGreaterThan(leftBottomBox.height);
     }
 
     await page.waitForTimeout(800);
@@ -1991,6 +2016,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
       .last();
     await expect(scrollingTaskPanel.locator('.auto-scroll-rows')).toHaveCount(1);
     await expect(page.getByRole('heading', { name: '项目总表' })).toHaveCount(0);
+    // v20.28.0：任务模式左栏仍为核心态势 + 任务总表，不渲染全局 KPI 卡
+    await expect(page.getByTestId('dashboard-kpi-grid')).toHaveCount(0);
     await expect(page.getByText('整体资金盘 · 预估利润')).toHaveCount(0);
     await page.waitForTimeout(600);
     await page.screenshot({ path: 'test-results/smoke-dashboard-task-mode.png' });
@@ -2857,8 +2884,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByTestId('nav-group-system')).toContainText('审批流设计');
     await page.getByTestId('nav-group-toggle-system').click();
 
-    // v20.27.1 版本号
-    await expect(page.getByText('System v20.27.1')).toBeVisible();
+    // v20.28.0 版本号
+    await expect(page.getByText('System v20.28.0')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();

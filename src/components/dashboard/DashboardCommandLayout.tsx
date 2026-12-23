@@ -2,6 +2,7 @@ import AiDailyBrief from './AiDailyBrief';
 import BottomTicker from './BottomTicker';
 import CenterMapChart from './CenterMapChart';
 import CenterTaskChart from './CenterTaskChart';
+import KpiCardsGrid from './KpiCardsGrid';
 import {
   ContractPanoramaPanel,
   ProjectFundsPanel,
@@ -54,7 +55,7 @@ interface DashboardCommandLayoutProps {
  * 大屏核心聚合布局（20% / 60% / 20%）
  *
  * project 模式：
- *   左：项目总表 + 合同全景滚动表
+ *   左：全局 KPI 卡（v20.28.0） + 项目总表 + 合同全景滚动表（压缩）
  *   中：天津地图（向右偏转 + 阴影）
  *   右：CEO 驾驶舱/整体资金盘 + 全盘项目健康度
  *
@@ -89,7 +90,10 @@ export default function DashboardCommandLayout({
   const leftPanel =
     mode === 'project' ? (
       <div className="flex h-full min-h-0 flex-col gap-2.5">
-        <div className="min-h-0 flex-1">
+        {/* v20.28.0：复用已拉取的 kpis，前置 4 张全局 KPI 卡（2×2 / 窄屏 4×1） */}
+        <KpiCardsGrid kpis={kpis} />
+        {/* 剩余高度按 3:2 分配：项目总表占主要高度，合同全景缩小 */}
+        <div className="min-h-0 flex-[3]">
           <ProjectTablePanel
             projects={projects}
             projectsLoading={projectsLoading}
@@ -100,7 +104,7 @@ export default function DashboardCommandLayout({
             onProjectPageChange={onProjectPageChange}
           />
         </div>
-        <div className="min-h-0 flex-1">
+        <div className="min-h-0 flex-[2]">
           <ContractPanoramaPanel />
         </div>
       </div>
@@ -166,11 +170,12 @@ export default function DashboardCommandLayout({
           ⚠️ lg 下必须显式 h-full + grid-rows-1，避免栅格项被内容撑高后被 overflow-hidden 裁切。
         */}
         <div className="grid min-h-0 w-full min-w-0 grid-cols-1 gap-2.5 lg:h-full lg:grid-cols-10 lg:grid-rows-1 lg:gap-3">
-          <aside className="order-2 h-[540px] w-full min-w-0 max-w-full lg:order-1 lg:col-span-2 lg:h-full lg:min-h-0">
+          {/* v20.28.0：窄屏左栏置顶（KPI 卡在最上方，4 列 1 行）；lg 维持 20/60/20 */}
+          <aside className="order-1 h-[620px] w-full min-w-0 max-w-full lg:order-1 lg:col-span-2 lg:h-full lg:min-h-0">
             {leftPanel}
           </aside>
 
-          <section className="order-1 h-[480px] w-full min-w-0 max-w-full lg:order-2 lg:col-span-6 lg:h-full lg:min-h-0">
+          <section className="order-2 h-[480px] w-full min-w-0 max-w-full lg:order-2 lg:col-span-6 lg:h-full lg:min-h-0">
             {mode === 'project' ? (
               <CenterMapChart />
             ) : (

@@ -657,46 +657,6 @@ function ProjectDetailDrawerSimple({
 }
 
 // ============================================================
-// 大屏 KPI 视觉：荧光配色 + 微型趋势线
-// ============================================================
-const KPI_TRENDS: Record<string, number[]> = {
-  ongoing:  [12, 14, 13, 16, 15, 18, 17, 20, 22, 21, 24, 24],
-  newTasks: [80, 96, 90, 110, 124, 118, 136, 148, 152, 150, 154, 156],
-  risk:     [42, 39, 36, 34, 31, 29, 28, 26, 25, 24, 24, 23],
-  load:     [62, 66, 64, 70, 72, 71, 75, 74, 76, 77, 77, 78],
-};
-
-const KPI_STYLES: Record<string, { color: string; glow: string }> = {
-  ongoing:  { color: '#22d3ee', glow: 'glow-cyan' },
-  newTasks: { color: '#34d399', glow: 'glow-emerald' },
-  risk:     { color: '#fbbf24', glow: 'glow-amber' },
-  load:     { color: '#a78bfa', glow: 'glow-violet' },
-};
-
-function KpiSparkline({ points, color }: { points: number[]; color: string }) {
-  const max = Math.max(...points);
-  const min = Math.min(...points);
-  const span = max - min || 1;
-  const coords = points.map(
-    (p, i) => `${(i / (points.length - 1)) * 100},${26 - ((p - min) / span) * 20}`
-  );
-  return (
-    <svg viewBox="0 0 100 30" preserveAspectRatio="none" className="relative w-full h-5 mt-1" aria-hidden="true">
-      <polygon points={`0,30 ${coords.join(' ')} 100,30`} fill={color} opacity="0.12" />
-      <polyline
-        points={coords.join(' ')}
-        fill="none"
-        stroke={color}
-        strokeWidth="1.5"
-        vectorEffect="non-scaling-stroke"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-// ============================================================
 // 主页面组件 Dashboard
 // ============================================================
 interface DashboardProps {
@@ -2924,7 +2884,7 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
           </div>
         </>
       )}
-    <div className="text-[10px] text-slate-600 text-center py-2">森宇集团 · 项目指挥大屏 · System v20.27.1</div>
+    <div className="text-[10px] text-slate-600 text-center py-2">森宇集团 · 项目指挥大屏 · System v20.28.0</div>
     </div>
   );
 }
