@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import {
   Plus, Edit, Trash2, Copy, ArrowUp, ArrowDown, Loader2, X, Search,
@@ -133,6 +133,8 @@ interface StepModalState {
   target: 'top' | 'branch';
   branchIndex: number | null;
   index: number | null;
+  /** v20.29.0：新建顶层步骤时的插入位置；null = 追加到末尾；仅在 index === null（新建）时生效 */
+  insertIndex?: number | null;
   kind: 'approval' | 'cc';
   name: string;
   approverType: ApproverType;
@@ -149,6 +151,8 @@ interface StepModalState {
 
 interface BranchModalState {
   index: number | null;
+  /** v20.29.0：新建时的插入位置；null = 追加到末尾；仅在 index === null（新建）时生效 */
+  insertIndex?: number | null;
   name: string;
   branches: FlowBranchDef[];
 }
@@ -469,6 +473,8 @@ export default function OAFlowDesigner() {
   const [conditionsExpanded, setConditionsExpanded] = useState(false);
   // v20.23.0：分支节点弹窗 + 卡片展开状态
   const [branchModal, setBranchModal] = useState<BranchModalState | null>(null);
+  /** v20.29.0：节点间「+」插入菜单当前展开位置（0 = 发起人之后） */
+  const [insertMenuIndex, setInsertMenuIndex] = useState<number | null>(null);
   const [expandedBranchNodes, setExpandedBranchNodes] = useState<Record<string, boolean>>({});
   // v20.20.0：审批角色选项
   const [approvalRoles, setApprovalRoles] = useState<ApprovalRoleOption[]>([]);
@@ -835,6 +841,7 @@ export default function OAFlowDesigner() {
     index: number | null,
     target: 'top' | 'branch',
     branchIndex: number | null,
+    insertIndex: number | null = null,
   ) => {
     const [results, roles] = await Promise.all([fetchApprovers(''), fetchApprovalRoles()]);
     const id = step ? normApproverId(step) : '';
@@ -854,6 +861,7 @@ export default function OAFlowDesigner() {
       target,
       branchIndex,
       index,
+      insertIndex: index === null && target === 'top' ? insertIndex : null,
       kind,
       name: step?.name || '',
       approverType,
@@ -870,8 +878,8 @@ export default function OAFlowDesigner() {
     setConditionsExpanded(existingConditions.length > 0);
   };
 
-  const openAddStep = async (kind: 'approval' | 'cc') => {
-    await openStepModalFor(null, kind, null, 'top', null);
+  const openAddStep = async (kind: 'approval' | 'cc', insertIndex?: number) => {
+    await openStepModalFor(null, kind, null, 'top', null, insertIndex ?? null);
   };
 
   const openEditStep = async (index: number) => {
@@ -1064,8 +1072,15 @@ export default function OAFlowDesigner() {
       });
     } else {
       setFlowSteps((prev) => {
-        if (stepModal.index === null) return [...prev, nextStep];
-        return prev.map((step, index) => (index === stepModal.index ? nextStep : step));
+        if (stepModal.index !== null) {
+          return prev.map((step, index) => (index === stepModal.index ? nextStep : step));
+        }
+        // v20.29.0：新建时若指定 insertIndex 则插入到该位置，否则追加到末尾
+        if (stepModal.insertIndex !== null && stepModal.insertIndex !== undefined) {
+          const pos = Math.min(Math.max(stepModal.insertIndex, 0), prev.length);
+          return [...prev.slice(0, pos), nextStep, ...prev.slice(pos)];
+        }
+        return [...prev, nextStep];
       });
     }
     setStepModal(null);
@@ -1089,9 +1104,11 @@ export default function OAFlowDesigner() {
   // ════════════════════════════════════════════════════════
   // v20.23.0：分支节点编辑
   // ════════════════════════════════════════════════════════
-  const openAddBranchNode = () => {
+  const openAddBranchNode = (insertIndex: number | null = null) => {
+    setInsertMenuIndex(null);
     setBranchModal({
       index: null,
+      insertIndex,
       name: '分支节点',
       branches: [createEmptyBranchDraft()],
     });
@@ -1102,6 +1119,7 @@ export default function OAFlowDesigner() {
     if (!node || node.kind !== 'branch') return;
     setBranchModal({
       index,
+      insertIndex: null,
       name: node.name || '',
       branches: (node.branches || []).map((branch) => ({
         key: branch.key || genBranchKey(),
@@ -1293,8 +1311,15 @@ export default function OAFlowDesigner() {
       branches: normalizedBranches,
     };
     setFlowSteps((prev) => {
-      if (branchModal.index === null) return [...prev, nextNode];
-      return prev.map((step, index) => (index === branchModal.index ? nextNode : step));
+      if (branchModal.index !== null) {
+        return prev.map((step, index) => (index === branchModal.index ? nextNode : step));
+      }
+      // v20.29.0：新建分支节点时支持指定插入位置
+      if (branchModal.insertIndex !== null && branchModal.insertIndex !== undefined) {
+        const pos = Math.min(Math.max(branchModal.insertIndex, 0), prev.length);
+        return [...prev.slice(0, pos), nextNode, ...prev.slice(pos)];
+      }
+      return [...prev, nextNode];
     });
     setBranchModal(null);
   };
@@ -1659,6 +1684,71 @@ export default function OAFlowDesigner() {
   }
 
   // ============================================================
+  // v20.29.0：流程卡片链 · 节点间「+」插入槽（连接线 + 圆形按钮 + 插入菜单）
+  // ============================================================
+  const renderInsertSlot = (insertIndex: number) => {
+    const menuOpen = insertMenuIndex === insertIndex;
+    const pick = (action: () => void | Promise<void>) => {
+      setInsertMenuIndex(null);
+      void action();
+    };
+    return (
+      <div className="relative flex flex-col items-center" data-flow-insert-slot={insertIndex}>
+        <div className="h-3 border-l-2 border-slate-300" />
+        <button
+          type="button"
+          data-testid={`oa-flow-insert-btn-${insertIndex}`}
+          aria-label={`在位置 ${insertIndex + 1} 插入步骤`}
+          aria-expanded={menuOpen}
+          onClick={() => setInsertMenuIndex((prev) => (prev === insertIndex ? null : insertIndex))}
+          className="relative z-10 flex size-6 items-center justify-center rounded-full border-2 border-slate-300 bg-white text-slate-500 shadow-sm transition-colors hover:border-emerald-500 hover:text-emerald-600"
+        >
+          <Plus size={14} />
+        </button>
+        <div className="h-3 border-l-2 border-slate-300" />
+        {menuOpen && (
+          <>
+            <div
+              data-testid="oa-flow-insert-menu-backdrop"
+              className="fixed inset-0 z-[15]"
+              onClick={() => setInsertMenuIndex(null)}
+            />
+            <div
+              data-testid="oa-flow-insert-menu"
+              className="absolute left-1/2 top-full z-20 mt-1 flex w-40 -translate-x-1/2 flex-col gap-0.5 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl"
+            >
+              <button
+                type="button"
+                data-testid="oa-flow-insert-menu-approval"
+                onClick={() => pick(() => openAddStep('approval', insertIndex))}
+                className="rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-emerald-50 hover:text-emerald-700"
+              >
+                ➕ 审批步骤
+              </button>
+              <button
+                type="button"
+                data-testid="oa-flow-insert-menu-cc"
+                onClick={() => pick(() => openAddStep('cc', insertIndex))}
+                className="rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-sky-50 hover:text-sky-700"
+              >
+                📤 抄送步骤
+              </button>
+              <button
+                type="button"
+                data-testid="oa-flow-insert-menu-branch"
+                onClick={() => pick(() => openAddBranchNode(insertIndex))}
+                className="rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-violet-50 hover:text-violet-700"
+              >
+                📁 条件分支
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    );
+  };
+
+  // ============================================================
   // 渲染：编辑页
   // ============================================================
   return (
@@ -1885,7 +1975,7 @@ export default function OAFlowDesigner() {
             <div className="flex items-center justify-between flex-wrap gap-2">
               <div>
                 <h3 className="text-sm font-semibold text-slate-800">审批流程设计</h3>
-                <p className="text-[11px] text-slate-400 mt-0.5">串行审批：至少 1 个审批步骤；抄送步骤仅在最终通过时发送通知</p>
+                <p className="text-[11px] text-slate-400 mt-0.5">串行审批：至少 1 个审批步骤；抄送步骤仅在最终通过时发送通知；点击节点间 + 可在任意位置插入</p>
               </div>
               <div className="flex items-center gap-2">
                 <button
@@ -1907,7 +1997,7 @@ export default function OAFlowDesigner() {
                 <button
                   type="button"
                   data-testid="oa-flow-add-branch"
-                  onClick={openAddBranchNode}
+                  onClick={() => openAddBranchNode()}
                   className="px-3 py-2 rounded-lg bg-violet-600 text-white text-xs font-medium hover:bg-violet-500 inline-flex items-center gap-1.5"
                 >
                   <Plus size={14} /> 添加分支节点
@@ -1915,13 +2005,30 @@ export default function OAFlowDesigner() {
               </div>
             </div>
 
-            {flowSteps.length === 0 ? (
-              <div className="bg-white rounded-2xl border border-dashed border-slate-300 py-14 text-center text-slate-400 text-sm">
-                暂未配置流程步骤，请至少添加 1 个审批步骤
+            {/* v20.29.0：垂直卡片链（发起人锚点 → 节点/插入槽 → 结束锚点），顶部 3 个追加按钮保留兼容 */}
+            <div className="mx-auto flex w-full max-w-3xl flex-col items-stretch">
+              <div
+                data-testid="oa-flow-start-anchor"
+                className="flex items-center gap-3 rounded-xl border border-emerald-200 bg-emerald-50/50 px-4 py-3"
+              >
+                <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-sm">
+                  👤
+                </span>
+                <div className="min-w-0">
+                  <div className="text-sm font-medium text-slate-800">发起人</div>
+                  <div className="text-[11px] text-slate-400">提交审批后进入流程</div>
+                </div>
               </div>
-            ) : (
-              <div className="space-y-2">
-                {flowSteps.map((step, index) => {
+
+              {flowSteps.length === 0 ? (
+                <>
+                  {renderInsertSlot(0)}
+                  <div className="bg-white rounded-2xl border border-dashed border-slate-300 py-10 text-center text-slate-400 text-sm">
+                    暂未配置流程步骤，请至少添加 1 个审批步骤
+                  </div>
+                </>
+              ) : (
+                flowSteps.map((step, index) => {
                   if (step.kind === 'branch') {
                     const nodeKey = String(step.key || index);
                     const expanded = Boolean(expandedBranchNodes[nodeKey]);
@@ -1931,11 +2038,12 @@ export default function OAFlowDesigner() {
                       0,
                     );
                     return (
-                      <div
-                        key={`${nodeKey}-${index}`}
-                        data-testid={`oa-branch-node-${index}`}
-                        className="bg-white rounded-xl border border-violet-200 overflow-hidden"
-                      >
+                      <Fragment key={`branch-${nodeKey}-${index}`}>
+                        {renderInsertSlot(index)}
+                        <div
+                          data-testid={`oa-branch-node-${index}`}
+                          className="bg-white rounded-xl border border-violet-200 overflow-hidden"
+                        >
                         <div className="px-4 py-3 flex items-center justify-between gap-3 bg-violet-50/40">
                           <button
                             type="button"
@@ -2095,10 +2203,13 @@ export default function OAFlowDesigner() {
                           </div>
                         )}
                       </div>
+                      </Fragment>
                     );
                   }
                   return (
-                  <div key={`${step.key || index}-${index}`} data-testid={`oa-step-row-${index}`} className="bg-white rounded-xl border border-slate-200 px-4 py-3 flex items-center justify-between gap-3">
+                    <Fragment key={`step-${step.key || index}-${index}`}>
+                      {renderInsertSlot(index)}
+                      <div data-testid={`oa-step-row-${index}`} className="bg-white rounded-xl border border-slate-200 px-4 py-3 flex items-center justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
                       <span className="size-7 shrink-0 rounded-full bg-slate-100 text-slate-500 text-xs font-bold flex items-center justify-center">
                         {index + 1}
@@ -2149,10 +2260,27 @@ export default function OAFlowDesigner() {
                       </button>
                     </div>
                   </div>
+                    </Fragment>
                   );
-                })}
+                })
+              )}
+
+              {flowSteps.length > 0 && renderInsertSlot(flowSteps.length)}
+
+              {/* v20.29.0：结束只读锚点 */}
+              <div
+                data-testid="oa-flow-end-anchor"
+                className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3"
+              >
+                <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-slate-100 text-sm">
+                  🏁
+                </span>
+                <div className="min-w-0">
+                  <div className="text-sm font-medium text-slate-800">结束</div>
+                  <div className="text-[11px] text-slate-400">流程结束</div>
+                </div>
               </div>
-            )}
+            </div>
           </div>
         )}
 

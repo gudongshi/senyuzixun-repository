@@ -1035,6 +1035,265 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     console.log('✅ 冒烟测试通过：分支节点卡片渲染、展开/收起、条件摘要正常');
   });
 
+  test('审批流设计器 Phase C1 → 垂直卡片链锚点 + 节点间「+」插入菜单', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+    await page.route(/\/api\/oa\/approval-flow-defs\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [],
+          pagination: { page: 1, limit: 20, total: 0, totalPages: 1 },
+        }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await expandSidebarGroup(page, 'system');
+    await page.click('text=⚙️ 审批流设计');
+    await page.getByTestId('oa-flow-new').click();
+    await page.getByTestId('oa-flow-tab-3').click();
+
+    // 发起人 / 结束 只读锚点
+    const startAnchor = page.getByTestId('oa-flow-start-anchor');
+    const endAnchor = page.getByTestId('oa-flow-end-anchor');
+    await expect(startAnchor).toBeVisible();
+    await expect(startAnchor).toContainText('发起人');
+    await expect(startAnchor).toContainText('提交审批后进入流程');
+    await expect(endAnchor).toBeVisible();
+    await expect(endAnchor).toContainText('结束');
+    await expect(endAnchor).toContainText('流程结束');
+    await expect(startAnchor.getByRole('button')).toHaveCount(0);
+    await expect(endAnchor.getByRole('button')).toHaveCount(0);
+
+    // 空流程时发起人后仍有「+」插入按钮，位于发起人与结束锚点之间
+    const insertBtn0 = page.getByTestId('oa-flow-insert-btn-0');
+    await expect(insertBtn0).toBeVisible();
+    const startBox = await startAnchor.boundingBox();
+    const btn0Box = await insertBtn0.boundingBox();
+    const endBox = await endAnchor.boundingBox();
+    expect(startBox).not.toBeNull();
+    expect(btn0Box).not.toBeNull();
+    expect(endBox).not.toBeNull();
+    if (startBox && btn0Box && endBox) {
+      expect(btn0Box.y).toBeGreaterThan(startBox.y);
+      expect(btn0Box.y).toBeLessThan(endBox.y);
+    }
+
+    // 点击「+」弹出三项插入菜单
+    await insertBtn0.click();
+    const menu = page.getByTestId('oa-flow-insert-menu');
+    await expect(menu).toBeVisible();
+    await expect(page.getByTestId('oa-flow-insert-menu-approval')).toContainText('审批步骤');
+    await expect(page.getByTestId('oa-flow-insert-menu-cc')).toContainText('抄送步骤');
+    await expect(page.getByTestId('oa-flow-insert-menu-branch')).toContainText('条件分支');
+
+    // 点击空白遮罩收起菜单
+    await page.getByTestId('oa-flow-insert-menu-backdrop').click();
+    await expect(page.getByTestId('oa-flow-insert-menu')).toHaveCount(0);
+
+    console.log('✅ 冒烟测试通过：设计器垂直卡片链锚点与 + 插入菜单正常');
+  });
+
+  test('审批流设计器 Phase C1 → 发起人后「+」插入审批步骤为第 1 步（非追加）', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    let postedBody: any = null;
+    await page.route(/\/api\/oa\/approval-flow-defs\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [],
+          pagination: { page: 1, limit: 20, total: 0, totalPages: 1 },
+        }),
+      })
+    );
+    await page.route(/\/api\/oa\/approval-flow-defs$/, async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      postedBody = route.request().postDataJSON();
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: { id: 709, name: postedBody?.name } }),
+      });
+    });
+    await page.route(/\/api\/oa\/approval-roles$/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: [] }),
+      })
+    );
+    await page.route('**/api/oa/approvers*', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [{ id: 4, name: '张新', department: '财务部', position: '经理' }],
+        }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await expandSidebarGroup(page, 'system');
+    await page.click('text=⚙️ 审批流设计');
+    await page.getByTestId('oa-flow-new').click();
+    await page.getByTestId('oa-flow-name').fill('节点间插入模板');
+    await page.getByTestId('oa-flow-category').selectOption('行政管理');
+    await page.getByTestId('oa-flow-tab-3').click();
+
+    // 顶部按钮先追加一个「末尾步骤」
+    await page.getByTestId('oa-flow-add-approval').click();
+    await page.getByPlaceholder('例如：部门负责人审批').fill('末尾步骤');
+    await page.getByRole('button', { name: /张新/ }).first().click();
+    await page.getByTestId('oa-step-save').click();
+    await expect(page.getByTestId('oa-step-row-0')).toContainText('末尾步骤');
+
+    // 「+」插入到发起人之后（insertIndex = 0）→ 新步骤成为第 1 步
+    await page.getByTestId('oa-flow-insert-btn-0').click();
+    await page.getByTestId('oa-flow-insert-menu-approval').click();
+    await page.getByPlaceholder('例如：部门负责人审批').fill('首步插入');
+    await page.getByRole('button', { name: /张新/ }).first().click();
+    await page.getByTestId('oa-step-save').click();
+
+    await expect(page.getByTestId('oa-step-row-0')).toContainText('首步插入');
+    await expect(page.getByTestId('oa-step-row-1')).toContainText('末尾步骤');
+    await expect(page.getByTestId('oa-step-row-0')).not.toContainText('末尾步骤');
+    // 插入后出现流程末尾的 +（索引 2）
+    await expect(page.getByTestId('oa-flow-insert-btn-2')).toBeVisible();
+
+    // 保存载荷顺序验证：首步插入在 steps[0]，末尾步骤在 steps[1]
+    await page.getByTestId('oa-flow-save').click();
+    await expect.poll(() => postedBody).not.toBeNull();
+    expect(postedBody.steps.map((step: any) => step.name)).toEqual(['首步插入', '末尾步骤']);
+
+    console.log('✅ 冒烟测试通过：发起人后 + 插入审批步骤为第 1 步');
+  });
+
+  test('审批流设计器 Phase C1 → 步骤间「+」插入抄送 / 分支菜单指向分支弹窗', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    await page.route(/\/api\/oa\/approval-flow-defs\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [
+            {
+              id: 907,
+              name: '插入链路模板',
+              description: 'C1 插入测试',
+              category: '行政管理',
+              is_active: true,
+              form_schema: [],
+              steps: [
+                {
+                  key: 'step_first',
+                  kind: 'approval',
+                  name: '第一步',
+                  approver: { type: 'user', id: 4, name: '张新' },
+                  approver_name: '张新',
+                  conditions: [],
+                },
+              ],
+            },
+          ],
+          pagination: { page: 1, limit: 20, total: 1, totalPages: 1 },
+        }),
+      })
+    );
+    await page.route(/\/api\/oa\/approval-flow-defs\/907$/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: {
+            id: 907,
+            name: '插入链路模板',
+            description: 'C1 插入测试',
+            category: '行政管理',
+            is_active: true,
+            form_schema: [],
+            steps: [
+              {
+                key: 'step_first',
+                kind: 'approval',
+                name: '第一步',
+                approver: { type: 'user', id: 4, name: '张新' },
+                approver_name: '张新',
+                conditions: [],
+              },
+            ],
+          },
+        }),
+      })
+    );
+    await page.route(/\/api\/oa\/approval-roles$/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: [] }),
+      })
+    );
+    await page.route('**/api/oa/approvers*', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [{ id: 4, name: '张新', department: '财务部', position: '经理' }],
+        }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await expandSidebarGroup(page, 'system');
+    await page.click('text=⚙️ 审批流设计');
+    await page.getByTestId('oa-flow-row-907').getByRole('button', { name: '编辑' }).click();
+    await page.getByTestId('oa-flow-tab-3').click();
+
+    await expect(page.getByTestId('oa-step-row-0')).toContainText('第一步');
+    await expect(page.getByTestId('oa-flow-insert-btn-1')).toBeVisible();
+
+    // 在步骤 1 之后（insertIndex = 1）插入抄送步骤
+    await page.getByTestId('oa-flow-insert-btn-1').click();
+    await page.getByTestId('oa-flow-insert-menu-cc').click();
+    await page.getByPlaceholder('例如：抄送存档').fill('插入抄送');
+    await page.getByRole('button', { name: /张新/ }).first().click();
+    await page.getByTestId('oa-step-save').click();
+
+    await expect(page.getByTestId('oa-step-row-0')).toContainText('第一步');
+    await expect(page.getByTestId('oa-step-row-1')).toContainText('插入抄送');
+    await expect(page.getByTestId('oa-step-row-1')).toContainText('抄送');
+    await expect(page.getByTestId('oa-flow-insert-btn-2')).toBeVisible();
+
+    // 「+」菜单的条件分支项 → 打开分支节点弹窗
+    await page.getByTestId('oa-flow-insert-btn-0').click();
+    await page.getByTestId('oa-flow-insert-menu-branch').click();
+    const branchModal = page.getByTestId('oa-branch-modal');
+    await expect(branchModal).toBeVisible();
+    await expect(branchModal).toContainText('添加分支节点');
+    await branchModal.getByRole('button').first().click();
+    await expect(page.getByTestId('oa-branch-modal')).toHaveCount(0);
+
+    console.log('✅ 冒烟测试通过：步骤间 + 插入抄送步骤与分支菜单联动正常');
+  });
+
   test('OA 审批发起 → 条件步骤执行预览随表单实时更新', async ({ page }) => {
     await page.context().addCookies([
       { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
@@ -2884,8 +3143,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByTestId('nav-group-system')).toContainText('审批流设计');
     await page.getByTestId('nav-group-toggle-system').click();
 
-    // v20.28.0 版本号
-    await expect(page.getByText('System v20.28.0')).toBeVisible();
+    // v20.29.0 版本号
+    await expect(page.getByText('System v20.29.0')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
