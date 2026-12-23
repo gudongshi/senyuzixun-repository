@@ -132,8 +132,10 @@ interface StepModalState {
   /** v20.23.0：编辑目标为顶层步骤列表或分支弹窗内的步骤草稿 */
   target: 'top' | 'branch';
   branchIndex: number | null;
+  /** v20.30.0：target='branch' 且操作泳道卡片时，分支节点在 flowSteps 中的下标；null = branchModal 草稿（分支编辑弹窗内） */
+  branchNodeIndex?: number | null;
   index: number | null;
-  /** v20.29.0：新建顶层步骤时的插入位置；null = 追加到末尾；仅在 index === null（新建）时生效 */
+  /** v20.29.0：新建时的插入位置（top：顶层 steps；branch：该分支内 steps）；null = 追加到末尾；仅在 index === null（新建）时生效 */
   insertIndex?: number | null;
   kind: 'approval' | 'cc';
   name: string;
@@ -475,6 +477,12 @@ export default function OAFlowDesigner() {
   const [branchModal, setBranchModal] = useState<BranchModalState | null>(null);
   /** v20.29.0：节点间「+」插入菜单当前展开位置（0 = 发起人之后） */
   const [insertMenuIndex, setInsertMenuIndex] = useState<number | null>(null);
+  /** v20.30.0：泳道分支内「+」插入菜单当前展开位置 */
+  const [branchInsertMenu, setBranchInsertMenu] = useState<{
+    nodeIndex: number;
+    branchIndex: number;
+    insertIndex: number;
+  } | null>(null);
   const [expandedBranchNodes, setExpandedBranchNodes] = useState<Record<string, boolean>>({});
   // v20.20.0：审批角色选项
   const [approvalRoles, setApprovalRoles] = useState<ApprovalRoleOption[]>([]);
@@ -842,6 +850,7 @@ export default function OAFlowDesigner() {
     target: 'top' | 'branch',
     branchIndex: number | null,
     insertIndex: number | null = null,
+    branchNodeIndex: number | null = null,
   ) => {
     const [results, roles] = await Promise.all([fetchApprovers(''), fetchApprovalRoles()]);
     const id = step ? normApproverId(step) : '';
@@ -860,8 +869,9 @@ export default function OAFlowDesigner() {
     setStepModal({
       target,
       branchIndex,
+      branchNodeIndex: target === 'branch' ? branchNodeIndex : null,
       index,
-      insertIndex: index === null && target === 'top' ? insertIndex : null,
+      insertIndex: index === null ? insertIndex : null,
       kind,
       name: step?.name || '',
       approverType,
@@ -888,14 +898,55 @@ export default function OAFlowDesigner() {
     await openStepModalFor(step, step.kind, index, 'top', null);
   };
 
-  const openAddBranchStep = async (branchIndex: number, kind: 'approval' | 'cc') => {
-    await openStepModalFor(null, kind, null, 'branch', branchIndex);
+  const openAddBranchStep = async (branchIndex: number, kind: 'approval' | 'cc', insertIndex?: number) => {
+    await openStepModalFor(null, kind, null, 'branch', branchIndex, insertIndex ?? null, null);
   };
 
   const openEditBranchStep = async (branchIndex: number, stepIndex: number) => {
     const step = branchModal?.branches[branchIndex]?.steps[stepIndex];
     if (!step) return;
     await openStepModalFor(step, step.kind === 'cc' ? 'cc' : 'approval', stepIndex, 'branch', branchIndex);
+  };
+
+  // v20.30.0：泳道卡片内分支步骤的新增（带插入位置）/ 编辑（写回 flowSteps 分支节点）
+  const openAddLaneBranchStep = async (
+    nodeIndex: number,
+    branchIndex: number,
+    kind: 'approval' | 'cc',
+    insertIndex?: number,
+  ) => {
+    setBranchInsertMenu(null);
+    await openStepModalFor(null, kind, null, 'branch', branchIndex, insertIndex ?? null, nodeIndex);
+  };
+
+  const openEditLaneBranchStep = async (nodeIndex: number, branchIndex: number, stepIndex: number) => {
+    const node = flowSteps[nodeIndex];
+    if (!node || node.kind !== 'branch') return;
+    const step = node.branches?.[branchIndex]?.steps?.[stepIndex];
+    if (!step) return;
+    await openStepModalFor(
+      step,
+      step.kind === 'cc' ? 'cc' : 'approval',
+      stepIndex,
+      'branch',
+      branchIndex,
+      null,
+      nodeIndex,
+    );
+  };
+
+  const removeLaneBranchStep = (nodeIndex: number, branchIndex: number, stepIndex: number) => {
+    setFlowSteps((prev) => prev.map((step, index) => {
+      if (index !== nodeIndex || step.kind !== 'branch') return step;
+      return {
+        ...step,
+        branches: (step.branches || []).map((branch, bi) => (
+          bi === branchIndex
+            ? { ...branch, steps: (branch.steps || []).filter((_, si) => si !== stepIndex) }
+            : branch
+        )),
+      };
+    }));
   };
 
   const addStepCondition = () => {
@@ -1037,11 +1088,18 @@ export default function OAFlowDesigner() {
     if (!nextConditions) return;
 
     const name = stepModal.name.trim() || (stepModal.kind === 'approval' ? '审批步骤' : '抄送步骤');
+    // v20.30.0：分支步骤可能来自泳道卡片（flowSteps 中的分支节点）或分支编辑弹窗草稿（branchModal）
+    const isLaneBranch = stepModal.target === 'branch'
+      && stepModal.branchNodeIndex !== null
+      && stepModal.branchNodeIndex !== undefined;
+    const laneNode = isLaneBranch ? flowSteps[stepModal.branchNodeIndex as number] : null;
     const targetBranch = stepModal.target === 'branch' && stepModal.branchIndex !== null
-      ? branchModal?.branches[stepModal.branchIndex]
+      ? (isLaneBranch
+          ? laneNode?.branches?.[stepModal.branchIndex]
+          : branchModal?.branches[stepModal.branchIndex])
       : null;
     const existingKey = stepModal.index !== null
-      ? (stepModal.target === 'branch' ? targetBranch?.steps[stepModal.index]?.key : flowSteps[stepModal.index]?.key)
+      ? (stepModal.target === 'branch' ? targetBranch?.steps?.[stepModal.index]?.key : flowSteps[stepModal.index]?.key)
       : undefined;
     const keyPrefix = stepModal.target === 'branch' ? 'branch_step' : 'step';
     const nextStep: FlowStepDef = {
@@ -1056,20 +1114,44 @@ export default function OAFlowDesigner() {
     if (stepModal.target === 'branch' && stepModal.branchIndex !== null) {
       const branchIndex = stepModal.branchIndex;
       const editIndex = stepModal.index;
-      setBranchModal((prev) => {
-        if (!prev) return prev;
-        return {
-          ...prev,
-          branches: prev.branches.map((branch, index) => {
-            if (index !== branchIndex) return branch;
-            if (editIndex === null) return { ...branch, steps: [...branch.steps, nextStep] };
-            return {
-              ...branch,
-              steps: branch.steps.map((item, stepIndex) => (stepIndex === editIndex ? nextStep : item)),
-            };
-          }),
-        };
-      });
+      const insertIndex = stepModal.insertIndex;
+      // 编辑替换原位置；新建时 insertIndex 有值 → 插入到该位置，否则追加到末尾
+      const applyToBranch = (branch: FlowBranchDef): FlowBranchDef => {
+        const steps = Array.isArray(branch.steps) ? branch.steps : [];
+        if (editIndex !== null) {
+          return {
+            ...branch,
+            steps: steps.map((item, stepIndex) => (stepIndex === editIndex ? nextStep : item)),
+          };
+        }
+        if (insertIndex !== null && insertIndex !== undefined) {
+          const pos = Math.min(Math.max(insertIndex, 0), steps.length);
+          return { ...branch, steps: [...steps.slice(0, pos), nextStep, ...steps.slice(pos)] };
+        }
+        return { ...branch, steps: [...steps, nextStep] };
+      };
+      if (isLaneBranch) {
+        const nodeIndex = stepModal.branchNodeIndex as number;
+        setFlowSteps((prev) => prev.map((node, index) => {
+          if (index !== nodeIndex || node.kind !== 'branch') return node;
+          return {
+            ...node,
+            branches: (node.branches || []).map((branch, bi) => (
+              bi === branchIndex ? applyToBranch(branch) : branch
+            )),
+          };
+        }));
+      } else {
+        setBranchModal((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            branches: prev.branches.map((branch, index) => (
+              index === branchIndex ? applyToBranch(branch) : branch
+            )),
+          };
+        });
+      }
     } else {
       setFlowSteps((prev) => {
         if (stepModal.index !== null) {
@@ -1749,6 +1831,64 @@ export default function OAFlowDesigner() {
   };
 
   // ============================================================
+  // v20.30.0：泳道分支内「+」插入槽（小型圆按钮 + 内联菜单：仅审批/抄送，不允许嵌套分支）
+  // ============================================================
+  const renderBranchInsertSlot = (nodeIndex: number, branchIndex: number, insertIndex: number) => {
+    const menuOpen =
+      branchInsertMenu?.nodeIndex === nodeIndex &&
+      branchInsertMenu?.branchIndex === branchIndex &&
+      branchInsertMenu?.insertIndex === insertIndex;
+    const pick = (action: () => void | Promise<void>) => {
+      setBranchInsertMenu(null);
+      void action();
+    };
+    return (
+      <div className="flex flex-col items-center py-0.5">
+        <button
+          type="button"
+          data-testid={`oa-branch-insert-btn-${nodeIndex}-${branchIndex}-${insertIndex}`}
+          aria-label={`在分支位置 ${insertIndex + 1} 插入步骤`}
+          aria-expanded={menuOpen}
+          onClick={() => setBranchInsertMenu((prev) => (
+            prev &&
+            prev.nodeIndex === nodeIndex &&
+            prev.branchIndex === branchIndex &&
+            prev.insertIndex === insertIndex
+              ? null
+              : { nodeIndex, branchIndex, insertIndex }
+          ))}
+          className="flex size-5 items-center justify-center rounded-full border border-slate-300 bg-white text-slate-500 shadow-sm transition-colors hover:border-emerald-500 hover:text-emerald-600"
+        >
+          <Plus size={12} />
+        </button>
+        {menuOpen && (
+          <div
+            data-testid="oa-branch-insert-menu"
+            className="mt-1 flex w-36 flex-col gap-0.5 rounded-lg border border-slate-200 bg-white p-1 shadow-lg"
+          >
+            <button
+              type="button"
+              data-testid="oa-branch-insert-menu-approval"
+              onClick={() => pick(() => openAddLaneBranchStep(nodeIndex, branchIndex, 'approval', insertIndex))}
+              className="rounded-md px-2 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-emerald-50 hover:text-emerald-700"
+            >
+              ➕ 审批步骤
+            </button>
+            <button
+              type="button"
+              data-testid="oa-branch-insert-menu-cc"
+              onClick={() => pick(() => openAddLaneBranchStep(nodeIndex, branchIndex, 'cc', insertIndex))}
+              className="rounded-md px-2 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-sky-50 hover:text-sky-700"
+            >
+              📤 抄送步骤
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  // ============================================================
   // 渲染：编辑页
   // ============================================================
   return (
@@ -2037,6 +2177,10 @@ export default function OAFlowDesigner() {
                       (sum, branch) => sum + (Array.isArray(branch.steps) ? branch.steps.length : 0),
                       0,
                     );
+                    // v20.30.0：默认分支排最后（仅渲染排序，数据数组与分支下标不变；非默认分支保持原顺序）
+                    const sortedBranches = branches
+                      .map((branch, branchIndex) => ({ branch, branchIndex }))
+                      .sort((a, b) => Number(Boolean(a.branch.isDefault)) - Number(Boolean(b.branch.isDefault)));
                     return (
                       <Fragment key={`branch-${nodeKey}-${index}`}>
                         {renderInsertSlot(index)}
@@ -2100,106 +2244,139 @@ export default function OAFlowDesigner() {
                         </div>
 
                         {expanded && (
-                          <div className="p-3 space-y-3 border-t border-violet-100 bg-slate-50/50">
-                            {branches.map((branch, branchIndex) => (
-                              <div
-                                key={branch.key || branchIndex}
-                                data-testid={`oa-branch-card-${index}-${branchIndex}`}
-                                className="bg-white rounded-xl border border-slate-200 p-3 space-y-2"
-                              >
-                                <div className="flex items-start justify-between gap-2">
-                                  <div className="min-w-0">
-                                    <div className="flex items-center gap-2 flex-wrap">
-                                      <span className="text-xs font-semibold text-slate-800">
-                                        分支 {branchIndex + 1}：{branch.name}
-                                      </span>
-                                      {branch.isDefault && (
-                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-medium border bg-amber-50 text-amber-700 border-amber-200">
-                                          默认分支
-                                        </span>
-                                      )}
-                                    </div>
-                                    <p
-                                      data-testid={`oa-branch-conditions-${index}-${branchIndex}`}
-                                      className="text-[11px] text-violet-600 mt-1 flex items-start gap-1"
-                                    >
-                                      <ListChecks size={12} className="shrink-0 mt-0.5" />
-                                      <span>
-                                        {branch.isDefault
-                                          ? '默认分支（条件都不满足时执行）'
-                                          : `条件：${(branch.conditions || []).map((cond) => formatCondition(
-                                              cond,
-                                              formFields.find((field) => field.key === cond.field),
-                                            )).join(' 且 ')}`}
-                                      </span>
-                                    </p>
-                                  </div>
-                                  <div className="flex items-center gap-1 shrink-0">
-                                    <button
-                                      type="button"
-                                      data-testid={`oa-branch-edit-branch-${index}-${branchIndex}`}
-                                      onClick={() => openEditBranchNode(index)}
-                                      className="px-2 py-1 rounded-lg text-[11px] text-slate-600 border border-slate-200 hover:bg-slate-50"
-                                    >
-                                      编辑分支
-                                    </button>
-                                    <button
-                                      type="button"
-                                      data-testid={`oa-branch-delete-branch-${index}-${branchIndex}`}
-                                      onClick={() => removeBranchFromNode(index, branchIndex)}
-                                      className="px-2 py-1 rounded-lg text-[11px] text-red-500 border border-red-200 hover:bg-red-50"
-                                    >
-                                      删除分支
-                                    </button>
-                                  </div>
-                                </div>
-
-                                {(branch.steps || []).length === 0 ? (
-                                  <p className="text-[11px] text-slate-400">该分支暂未配置步骤</p>
-                                ) : (
-                                  <div className="space-y-1.5">
-                                    {(branch.steps || []).map((subStep, subIndex) => (
-                                      <div
-                                        key={`${subStep.key || subIndex}-${subIndex}`}
-                                        data-testid={`oa-branch-step-${index}-${branchIndex}-${subIndex}`}
-                                        className="rounded-lg border border-slate-200 px-3 py-2 flex items-center justify-between gap-2"
-                                      >
-                                        <div className="flex items-center gap-2 min-w-0">
-                                          <span className="text-[11px] text-slate-400 shrink-0">{subIndex + 1}.</span>
-                                          <div className="min-w-0">
-                                            <div className="flex items-center gap-1.5 flex-wrap">
-                                              <span className="text-xs font-medium text-slate-700">{subStep.name}</span>
-                                              <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-medium border ${
-                                                subStep.kind === 'cc'
-                                                  ? 'bg-sky-50 text-sky-700 border-sky-200'
-                                                  : 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                              }`}>
-                                                {subStep.kind === 'cc' ? '抄送' : '审批'}
-                                              </span>
-                                            </div>
-                                            <p className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1">
-                                              <UserCheck size={12} />
-                                              {stepApproverSummary(subStep)}
-                                            </p>
-                                            {Array.isArray(subStep.conditions) && subStep.conditions.length > 0 && (
-                                              <p className="text-[11px] text-violet-600 mt-0.5 flex items-start gap-1">
-                                                <ListChecks size={12} className="shrink-0 mt-0.5" />
-                                                <span>
-                                                  条件：{subStep.conditions.map((cond) => formatCondition(
-                                                    cond,
-                                                    formFields.find((field) => field.key === cond.field),
-                                                  )).join(' 且 ')}
-                                                </span>
-                                              </p>
-                                            )}
-                                          </div>
+                          <div className="p-3 border-t border-violet-100 bg-slate-50/50">
+                            {/* v20.30.0：if-else 泳道卡片——多分支横向并排，内部步骤链可内联编辑/删除/插入 */}
+                            <div className="flex gap-3 overflow-x-auto pb-1">
+                              {sortedBranches.map(({ branch, branchIndex }, displayIndex) => {
+                                const branchSteps = Array.isArray(branch.steps) ? branch.steps : [];
+                                return (
+                                  <div
+                                    key={branch.key || branchIndex}
+                                    data-testid={`oa-branch-card-${index}-${branchIndex}`}
+                                    className="flex min-w-[200px] flex-1 flex-col gap-2 rounded-xl border border-slate-200 bg-white p-3"
+                                  >
+                                    <div className="flex items-start justify-between gap-2">
+                                      <div className="min-w-0">
+                                        <div className="flex items-center gap-1.5 flex-wrap">
+                                          <span className="text-xs font-semibold text-slate-800">
+                                            {branch.isDefault
+                                              ? `默认：${branch.name}`
+                                              : `分支 ${displayIndex + 1}：${branch.name}`}
+                                          </span>
+                                          {branch.isDefault && (
+                                            <span className="px-2 py-0.5 rounded-full text-[10px] font-medium border bg-amber-50 text-amber-700 border-amber-200">
+                                              默认分支
+                                            </span>
+                                          )}
                                         </div>
+                                        <p
+                                          data-testid={`oa-branch-conditions-${index}-${branchIndex}`}
+                                          className="text-[11px] text-violet-600 mt-1 flex items-start gap-1"
+                                        >
+                                          <ListChecks size={12} className="shrink-0 mt-0.5" />
+                                          <span>
+                                            {branch.isDefault
+                                              ? '默认分支（条件都不满足时执行）'
+                                              : `条件：${(branch.conditions || []).map((cond) => formatCondition(
+                                                  cond,
+                                                  formFields.find((field) => field.key === cond.field),
+                                                )).join(' 且 ')}`}
+                                          </span>
+                                        </p>
                                       </div>
-                                    ))}
+                                      <div className="flex items-center gap-0.5 shrink-0">
+                                        <button
+                                          type="button"
+                                          data-testid={`oa-branch-edit-branch-${index}-${branchIndex}`}
+                                          onClick={() => openEditBranchNode(index)}
+                                          className="px-1.5 py-0.5 rounded-md text-[10px] text-slate-600 border border-slate-200 hover:bg-slate-50"
+                                        >
+                                          编辑分支
+                                        </button>
+                                        <button
+                                          type="button"
+                                          data-testid={`oa-branch-delete-branch-${index}-${branchIndex}`}
+                                          onClick={() => removeBranchFromNode(index, branchIndex)}
+                                          className="px-1.5 py-0.5 rounded-md text-[10px] text-red-500 border border-red-200 hover:bg-red-50"
+                                        >
+                                          删除分支
+                                        </button>
+                                      </div>
+                                    </div>
+
+                                    <div className="flex flex-col">
+                                      {branchSteps.length === 0 ? (
+                                        <p className="rounded-lg border border-dashed border-slate-200 py-3 text-center text-[11px] text-slate-400">
+                                          本分支暂无步骤——点下方 + 添加
+                                        </p>
+                                      ) : (
+                                        branchSteps.map((subStep, subIndex) => (
+                                          <Fragment key={`${subStep.key || subIndex}-${subIndex}`}>
+                                            <div
+                                              data-testid={`oa-branch-step-${index}-${branchIndex}-${subIndex}`}
+                                              className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 flex items-start justify-between gap-1.5"
+                                            >
+                                              <div className="flex items-start gap-1.5 min-w-0">
+                                                <span className="text-[11px] text-slate-400 shrink-0 mt-0.5">{subIndex + 1}.</span>
+                                                <div className="min-w-0">
+                                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                                    <span className="text-xs font-medium text-slate-700 break-words">{subStep.name}</span>
+                                                    <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-medium border ${
+                                                      subStep.kind === 'cc'
+                                                        ? 'bg-sky-50 text-sky-700 border-sky-200'
+                                                        : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                                    }`}>
+                                                      {subStep.kind === 'cc' ? '抄送' : '审批'}
+                                                    </span>
+                                                  </div>
+                                                  <p className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1">
+                                                    <UserCheck size={12} className="shrink-0" />
+                                                    <span className="break-words">{stepApproverSummary(subStep)}</span>
+                                                  </p>
+                                                  {Array.isArray(subStep.conditions) && subStep.conditions.length > 0 && (
+                                                    <p className="text-[11px] text-violet-600 mt-0.5 flex items-start gap-1">
+                                                      <ListChecks size={12} className="shrink-0 mt-0.5" />
+                                                      <span>
+                                                        条件：{subStep.conditions.map((cond) => formatCondition(
+                                                          cond,
+                                                          formFields.find((field) => field.key === cond.field),
+                                                        )).join(' 且 ')}
+                                                      </span>
+                                                    </p>
+                                                  )}
+                                                </div>
+                                              </div>
+                                              <div className="flex items-center gap-0.5 shrink-0">
+                                                <button
+                                                  type="button"
+                                                  data-testid={`oa-branch-step-edit-${index}-${branchIndex}-${subIndex}`}
+                                                  onClick={() => void openEditLaneBranchStep(index, branchIndex, subIndex)}
+                                                  title="编辑步骤"
+                                                  className="p-1 rounded-md text-slate-500 hover:bg-slate-100"
+                                                >
+                                                  <Edit size={12} />
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  data-testid={`oa-branch-step-delete-${index}-${branchIndex}-${subIndex}`}
+                                                  onClick={() => removeLaneBranchStep(index, branchIndex, subIndex)}
+                                                  title="删除步骤"
+                                                  className="p-1 rounded-md text-red-400 hover:bg-red-50"
+                                                >
+                                                  <Trash2 size={12} />
+                                                </button>
+                                              </div>
+                                            </div>
+                                            {renderBranchInsertSlot(index, branchIndex, subIndex + 1)}
+                                          </Fragment>
+                                        ))
+                                      )}
+                                      {branchSteps.length === 0 && renderBranchInsertSlot(index, branchIndex, 0)}
+                                    </div>
                                   </div>
-                                )}
-                              </div>
-                            ))}
+                                );
+                              })}
+                            </div>
                           </div>
                         )}
                       </div>

@@ -18,6 +18,144 @@ async function expandSidebarGroup(page: any, groupKey: string) {
   }
 }
 
+/** v20.30.0：Phase C2「测试4」分支模板 fixture（默认分支故意放在数组首位，用于验证渲染排序） */
+const TEST4_FLOW_DETAIL = {
+  id: 70,
+  name: '测试4',
+  description: 'Phase C2 泳道测试',
+  category: '行政管理',
+  business_type: 'other',
+  is_active: true,
+  form_schema: [
+    { key: 'dept', type: 'select', title: '部门', required: true, colSpan: 6, options: ['行政部', '人事部', '其他部门'] },
+  ],
+  steps: [
+    {
+      key: 'branch_test4',
+      kind: 'branch',
+      name: '按部门分流',
+      branches: [
+        {
+          key: 'b_default',
+          name: '其他部门',
+          isDefault: true,
+          conditions: [],
+          steps: [
+            {
+              key: 's_default',
+              kind: 'approval',
+              name: '默认审批',
+              approver: { type: 'user', id: '4' },
+              approver_name: '张新',
+            },
+          ],
+        },
+        {
+          key: 'b_admin',
+          name: '行政部',
+          isDefault: false,
+          conditions: [{ field: 'dept', op: 'eq', value: '行政部' }],
+          steps: [
+            {
+              key: 's_admin',
+              kind: 'approval',
+              name: '行政经理审批',
+              approver: { type: 'user', id: '4' },
+              approver_name: '张新',
+            },
+          ],
+        },
+        {
+          key: 'b_hr',
+          name: '人事部',
+          isDefault: false,
+          conditions: [{ field: 'dept', op: 'eq', value: '人事部' }],
+          steps: [
+            {
+              key: 's_hr',
+              kind: 'approval',
+              name: '人事经理审批',
+              approver: { type: 'user', id: '4' },
+              approver_name: '张新',
+            },
+          ],
+        },
+      ],
+    },
+  ],
+  conditions: [],
+};
+
+async function mockTest4FlowDesigner(page: any, onPut?: (body: any) => void) {
+  await page.route(/\/api\/oa\/approval-flow-defs\?/, (route: any) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        success: true,
+        data: [
+          {
+            id: 70,
+            name: '测试4',
+            description: 'Phase C2 泳道测试',
+            category: '行政管理',
+            business_type: 'other',
+            is_active: true,
+            steps_count: 3,
+            approval_steps_count: 3,
+            cc_steps_count: 0,
+            form_schema_count: 1,
+            updated_at: '2026-12-18T04:15:10.000Z',
+          },
+        ],
+        pagination: { page: 1, limit: 20, total: 1, totalPages: 1 },
+      }),
+    })
+  );
+  await page.route(/\/api\/oa\/approval-flow-defs\/70$/, async (route: any) => {
+    if (route.request().method() === 'PUT') {
+      const body = route.request().postDataJSON();
+      onPut?.(body);
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: { id: 70, name: body?.name } }),
+      });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ success: true, data: TEST4_FLOW_DETAIL }),
+    });
+  });
+  await page.route(/\/api\/oa\/approval-roles$/, (route: any) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ success: true, data: [] }),
+    })
+  );
+  await page.route('**/api/oa/approvers*', (route: any) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        success: true,
+        data: [{ id: 4, name: '张新', department: '财务部', position: '经理' }],
+      }),
+    })
+  );
+}
+
+async function openTest4FlowDesignerTab3(page: any) {
+  await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+  await expandSidebarGroup(page, 'system');
+  await page.click('text=⚙️ 审批流设计');
+  await page.getByTestId('oa-flow-row-70').getByRole('button', { name: '编辑' }).click();
+  await page.getByTestId('oa-flow-tab-3').click();
+}
+
 test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
   test('侧边栏导航 → 合同提取页面渲染正常', async ({ page }) => {
     // ── Step 1: 先注入 mock cookie，再导航（顺序关键） ──
@@ -1292,6 +1430,125 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByTestId('oa-branch-modal')).toHaveCount(0);
 
     console.log('✅ 冒烟测试通过：步骤间 + 插入抄送步骤与分支菜单联动正常');
+  });
+
+  test('审批流设计器 Phase C2 → 泳道卡片多列布局 + 默认分支排最后', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+    await mockTest4FlowDesigner(page);
+    await openTest4FlowDesignerTab3(page);
+
+    await page.getByTestId('oa-branch-toggle-0').click();
+
+    // 泳道卡片：按原数组下标作 testid（默认分支 original index 0，行政部 1，人事部 2）
+    const adminLane = page.getByTestId('oa-branch-card-0-1');
+    const hrLane = page.getByTestId('oa-branch-card-0-2');
+    const defaultLane = page.getByTestId('oa-branch-card-0-0');
+    await expect(adminLane).toContainText('行政部');
+    await expect(hrLane).toContainText('人事部');
+    await expect(defaultLane).toContainText('其他部门');
+    await expect(defaultLane).toContainText('默认分支');
+    await expect(defaultLane).toContainText('默认：其他部门');
+
+    // 条件标签 testid 保留 + 默认分支文案
+    await expect(page.getByTestId('oa-branch-conditions-0-1')).toContainText('条件：部门 = 行政部');
+    await expect(page.getByTestId('oa-branch-conditions-0-2')).toContainText('条件：部门 = 人事部');
+    await expect(page.getByTestId('oa-branch-conditions-0-0')).toContainText('默认分支（条件都不满足时执行）');
+
+    // 内部步骤卡 + 编辑/删除按钮 + 分支内插入按钮
+    for (const [bi, stepName] of [[1, '行政经理审批'], [2, '人事经理审批'], [0, '默认审批']] as const) {
+      await expect(page.getByTestId(`oa-branch-step-0-${bi}-0`)).toContainText(stepName);
+      await expect(page.getByTestId(`oa-branch-step-edit-0-${bi}-0`)).toBeVisible();
+      await expect(page.getByTestId(`oa-branch-step-delete-0-${bi}-0`)).toBeVisible();
+      await expect(page.getByTestId(`oa-branch-insert-btn-0-${bi}-1`)).toBeVisible();
+    }
+
+    // 多列并排 + 默认分支渲染排最后（数据下标 0 的默认分支显示在行政部/人事部右侧）
+    const adminBox = await adminLane.boundingBox();
+    const hrBox = await hrLane.boundingBox();
+    const defaultBox = await defaultLane.boundingBox();
+    expect(adminBox).not.toBeNull();
+    expect(hrBox).not.toBeNull();
+    expect(defaultBox).not.toBeNull();
+    if (adminBox && hrBox && defaultBox) {
+      expect(Math.abs(adminBox.y - hrBox.y)).toBeLessThan(2);
+      expect(Math.abs(hrBox.y - defaultBox.y)).toBeLessThan(2);
+      expect(adminBox.x).toBeLessThan(hrBox.x);
+      expect(hrBox.x).toBeLessThan(defaultBox.x);
+    }
+
+    console.log('✅ 冒烟测试通过：泳道卡片多列布局 + 默认分支排最后正常');
+  });
+
+  test('审批流设计器 Phase C2 → 分支内「+」插入审批步骤到指定位置（无嵌套分支选项）', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+    let putBody: any = null;
+    await mockTest4FlowDesigner(page, (body) => { putBody = body; });
+    await openTest4FlowDesignerTab3(page);
+    await page.getByTestId('oa-branch-toggle-0').click();
+
+    // 行政部泳道（原分支 index 1）第 1 步之后插入：insertIndex = 1
+    await page.getByTestId('oa-branch-insert-btn-0-1-1').click();
+    const branchMenu = page.getByTestId('oa-branch-insert-menu');
+    await expect(branchMenu).toBeVisible();
+    await expect(page.getByTestId('oa-branch-insert-menu-approval')).toContainText('审批步骤');
+    await expect(page.getByTestId('oa-branch-insert-menu-cc')).toContainText('抄送步骤');
+    // 分支内不允许嵌套分支：菜单中不得出现「条件分支」
+    await expect(branchMenu.getByText('条件分支')).toHaveCount(0);
+    await expect(page.getByTestId('oa-branch-insert-menu-branch')).toHaveCount(0);
+
+    await page.getByTestId('oa-branch-insert-menu-approval').click();
+    await page.getByPlaceholder('例如：部门负责人审批').fill('分支内插入审批');
+    await page.getByRole('button', { name: /张新/ }).first().click();
+    await page.getByTestId('oa-step-save').click();
+
+    // 新步骤出现在该分支内 index 1 位置，原第 1 步保留，顶层无新增步骤
+    await expect(page.getByTestId('oa-branch-step-0-1-0')).toContainText('行政经理审批');
+    await expect(page.getByTestId('oa-branch-step-0-1-1')).toContainText('分支内插入审批');
+    await expect(page.getByTestId('oa-branch-step-0-1-2')).toHaveCount(0);
+    await expect(page.getByTestId('oa-branch-insert-btn-0-1-2')).toBeVisible();
+    await expect(page.locator('[data-testid^="oa-step-row-"]')).toHaveCount(0);
+    // 其他分支未被影响
+    await expect(page.getByTestId('oa-branch-step-0-2-0')).toContainText('人事经理审批');
+
+    // 保存载荷校验：步骤落在 branches[1]（行政部）steps 的第 2 位
+    await page.getByTestId('oa-flow-save').click();
+    await expect.poll(() => putBody).not.toBeNull();
+    const adminBranch = putBody.steps[0].branches.find((branch: any) => branch.name === '行政部');
+    expect(adminBranch.steps.map((step: any) => step.name)).toEqual(['行政经理审批', '分支内插入审批']);
+
+    console.log('✅ 冒烟测试通过：分支内 + 插入审批步骤到指定位置');
+  });
+
+  test('审批流设计器 Phase C2 → 分支内步骤内联编辑 / 删除', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+    await mockTest4FlowDesigner(page);
+    await openTest4FlowDesignerTab3(page);
+    await page.getByTestId('oa-branch-toggle-0').click();
+
+    // ✎ 编辑：复用步骤弹窗，改名保存
+    await page.getByTestId('oa-branch-step-edit-0-1-0').click();
+    await expect(page.getByRole('heading', { name: '编辑审批步骤' })).toBeVisible();
+    await page.getByPlaceholder('例如：部门负责人审批').fill('行政经理终审');
+    await page.getByTestId('oa-step-save').click();
+    await expect(page.getByTestId('oa-branch-step-0-1-0')).toContainText('行政经理终审');
+    await expect(page.getByTestId('oa-branch-step-0-1-0')).not.toContainText('行政经理审批');
+    // 其他分支不受影响
+    await expect(page.getByTestId('oa-branch-step-0-2-0')).toContainText('人事经理审批');
+
+    // 🗑 删除：人事部泳道唯一步骤删除后显示空态与分支内 +（insertIndex=0）
+    await page.getByTestId('oa-branch-step-delete-0-2-0').click();
+    await expect(page.getByTestId('oa-branch-step-0-2-0')).toHaveCount(0);
+    const hrLane = page.getByTestId('oa-branch-card-0-2');
+    await expect(hrLane).toContainText('本分支暂无步骤——点下方 + 添加');
+    await expect(page.getByTestId('oa-branch-insert-btn-0-2-0')).toBeVisible();
+
+    console.log('✅ 冒烟测试通过：分支内步骤内联编辑 / 删除正常');
   });
 
   test('OA 审批发起 → 条件步骤执行预览随表单实时更新', async ({ page }) => {
@@ -3143,8 +3400,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByTestId('nav-group-system')).toContainText('审批流设计');
     await page.getByTestId('nav-group-toggle-system').click();
 
-    // v20.29.0 版本号
-    await expect(page.getByText('System v20.29.0')).toBeVisible();
+    // v20.30.0 版本号
+    await expect(page.getByText('System v20.30.0')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
