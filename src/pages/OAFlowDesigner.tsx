@@ -1,10 +1,27 @@
-import { Fragment, useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import {
   Plus, Edit, Trash2, Copy, ArrowUp, ArrowDown, Loader2, X, Search,
   Settings, Save, ChevronLeft, ChevronRight, ChevronDown, FileText, ListChecks,
-  UserCheck, Bell, Sparkles,
+  UserCheck, Bell, Sparkles, GripVertical,
 } from 'lucide-react';
+import {
+  DndContext,
+  KeyboardSensor,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from '@dnd-kit/core';
+import {
+  SortableContext,
+  arrayMove,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy,
+} from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
 import { useAuthUser } from '../components/AuthGate';
 import { useAppNavigation } from '../contexts/AppNavigationContext';
 import {
@@ -157,6 +174,75 @@ interface BranchModalState {
   insertIndex?: number | null;
   name: string;
   branches: FlowBranchDef[];
+}
+
+// ============================================================
+// v20.31.0：Phase C3 · @dnd-kit 真拖拽排序（顶层卡片链 + 分支内步骤链）
+// ============================================================
+const topStepSortableId = (step: FlowStepDef, index: number) => step.key || `idx_${index}`;
+const branchStepSortableId = (step: FlowStepDef, branchIndex: number, index: number) =>
+  step.key || `b_${branchIndex}_${index}`;
+
+type SortableCardHandle = {
+  attributes: ReturnType<typeof useSortable>['attributes'];
+  listeners: ReturnType<typeof useSortable>['listeners'];
+};
+
+/** 可排序卡片外壳：只提供 setNodeRef / transform / data-dragging；拖拽 listeners 由手柄自行挂载 */
+function SortableCard({
+  id,
+  children,
+}: {
+  id: string;
+  children: (handle: SortableCardHandle) => ReactNode;
+}) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id });
+  return (
+    <div
+      ref={setNodeRef}
+      style={{ transform: CSS.Transform.toString(transform), transition }}
+      data-dragging={isDragging ? 'true' : undefined}
+      className={`relative min-w-0 rounded-xl ${
+        isDragging ? 'z-20 opacity-60 ring-2 ring-cyan-400/60 shadow-lg' : ''
+      }`}
+    >
+      {children({ attributes, listeners })}
+    </div>
+  );
+}
+
+/** 分支泳道独立 DndContext（内层事件系统，与外层顶层排序互不干扰） */
+function BranchLaneSortable({
+  dndId,
+  nodeIndex,
+  branchIndex,
+  items,
+  onDragEnd,
+  children,
+}: {
+  dndId: string;
+  nodeIndex: number;
+  branchIndex: number;
+  items: string[];
+  onDragEnd: (nodeIndex: number, branchIndex: number, event: DragEndEvent) => void;
+  children: ReactNode;
+}) {
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+  return (
+    <DndContext
+      id={dndId}
+      sensors={sensors}
+      collisionDetection={closestCenter}
+      onDragEnd={(event) => onDragEnd(nodeIndex, branchIndex, event)}
+    >
+      <SortableContext items={items} strategy={verticalListSortingStrategy}>
+        {children}
+      </SortableContext>
+    </DndContext>
+  );
 }
 
 const FIELD_TYPES: Array<{ value: FieldType; label: string; icon: string }> = [
@@ -486,6 +572,11 @@ export default function OAFlowDesigner() {
   const [expandedBranchNodes, setExpandedBranchNodes] = useState<Record<string, boolean>>({});
   // v20.20.0：审批角色选项
   const [approvalRoles, setApprovalRoles] = useState<ApprovalRoleOption[]>([]);
+  // v20.31.0：顶层拖拽传感器（Pointer 移动 8px 才激活防误触 + 键盘可访问性）
+  const topSensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
 
   const loadFlows = useCallback(async () => {
     setLoading(true);
@@ -1181,6 +1272,36 @@ export default function OAFlowDesigner() {
 
   const removeStep = (index: number) => {
     setFlowSteps((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  // v20.31.0：顶层卡片链拖拽结束 → arrayMove 写回 flowSteps 顺序
+  const handleTopDragEnd = (event: DragEndEvent) => {
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    const oldIndex = flowSteps.findIndex((step, index) => topStepSortableId(step, index) === active.id);
+    const newIndex = flowSteps.findIndex((step, index) => topStepSortableId(step, index) === over.id);
+    if (oldIndex === -1 || newIndex === -1) return;
+    setFlowSteps((prev) => arrayMove(prev, oldIndex, newIndex));
+  };
+
+  // v20.31.0：分支泳道内拖拽结束 → arrayMove 写回 flowSteps[nodeIndex].branches[branchIndex].steps
+  const handleBranchDragEnd = (nodeIndex: number, branchIndex: number, event: DragEndEvent) => {
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    setFlowSteps((prev) => prev.map((node, index) => {
+      if (index !== nodeIndex || node.kind !== 'branch') return node;
+      return {
+        ...node,
+        branches: (node.branches || []).map((branch, bi) => {
+          if (bi !== branchIndex) return branch;
+          const steps = Array.isArray(branch.steps) ? branch.steps : [];
+          const oldIndex = steps.findIndex((step, si) => branchStepSortableId(step, branchIndex, si) === active.id);
+          const newIndex = steps.findIndex((step, si) => branchStepSortableId(step, branchIndex, si) === over.id);
+          if (oldIndex === -1 || newIndex === -1) return branch;
+          return { ...branch, steps: arrayMove(steps, oldIndex, newIndex) };
+        }),
+      };
+    }));
   };
 
   // ════════════════════════════════════════════════════════
@@ -2146,6 +2267,17 @@ export default function OAFlowDesigner() {
             </div>
 
             {/* v20.29.0：垂直卡片链（发起人锚点 → 节点/插入槽 → 结束锚点），顶部 3 个追加按钮保留兼容 */}
+            {/* v20.31.0：顶层真拖拽排序 DndContext + SortableContext（仅手柄可拖，插入槽不参与排序） */}
+            <DndContext
+              id="top-flow-dnd"
+              sensors={topSensors}
+              collisionDetection={closestCenter}
+              onDragEnd={handleTopDragEnd}
+            >
+            <SortableContext
+              items={flowSteps.map((step, index) => topStepSortableId(step, index))}
+              strategy={verticalListSortingStrategy}
+            >
             <div className="mx-auto flex w-full max-w-3xl flex-col items-stretch">
               <div
                 data-testid="oa-flow-start-anchor"
@@ -2184,11 +2316,24 @@ export default function OAFlowDesigner() {
                     return (
                       <Fragment key={`branch-${nodeKey}-${index}`}>
                         {renderInsertSlot(index)}
+                        <SortableCard id={topStepSortableId(step, index)}>
+                          {(handle) => (
                         <div
                           data-testid={`oa-branch-node-${index}`}
                           className="bg-white rounded-xl border border-violet-200 overflow-hidden"
                         >
                         <div className="px-4 py-3 flex items-center justify-between gap-3 bg-violet-50/40">
+                          <button
+                            type="button"
+                            {...handle.attributes}
+                            {...handle.listeners}
+                            data-testid={`oa-step-drag-handle-${index}`}
+                            aria-label="拖拽排序"
+                            title="拖拽排序"
+                            className="flex shrink-0 cursor-grab touch-none items-center justify-center rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 active:cursor-grabbing"
+                          >
+                            <GripVertical size={14} />
+                          </button>
                           <button
                             type="button"
                             data-testid={`oa-branch-toggle-${index}`}
@@ -2304,7 +2449,16 @@ export default function OAFlowDesigner() {
                                       </div>
                                     </div>
 
+                                    <BranchLaneSortable
+                                      dndId={`branch-lane-dnd-${index}-${branchIndex}`}
+                                      nodeIndex={index}
+                                      branchIndex={branchIndex}
+                                      items={branchSteps.map((subStep, subIndex) => branchStepSortableId(subStep, branchIndex, subIndex))}
+                                      onDragEnd={handleBranchDragEnd}
+                                    >
                                     <div className="flex flex-col">
+                                      {/* v20.30.1：与顶层一致，有步骤时也渲染 0 号槽（第一个步骤前可插入） */}
+                                      {branchSteps.length > 0 && renderBranchInsertSlot(index, branchIndex, 0)}
                                       {branchSteps.length === 0 ? (
                                         <p className="rounded-lg border border-dashed border-slate-200 py-3 text-center text-[11px] text-slate-400">
                                           本分支暂无步骤——点下方 + 添加
@@ -2312,11 +2466,26 @@ export default function OAFlowDesigner() {
                                       ) : (
                                         branchSteps.map((subStep, subIndex) => (
                                           <Fragment key={`${subStep.key || subIndex}-${subIndex}`}>
+                                            <SortableCard
+                                              id={branchStepSortableId(subStep, branchIndex, subIndex)}
+                                            >
+                                              {(handle) => (
                                             <div
                                               data-testid={`oa-branch-step-${index}-${branchIndex}-${subIndex}`}
                                               className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 flex items-start justify-between gap-1.5"
                                             >
                                               <div className="flex items-start gap-1.5 min-w-0">
+                                                <button
+                                                  type="button"
+                                                  {...handle.attributes}
+                                                  {...handle.listeners}
+                                                  data-testid={`oa-branch-step-drag-handle-${index}-${branchIndex}-${subIndex}`}
+                                                  aria-label="拖拽排序"
+                                                  title="拖拽排序"
+                                                  className="mt-0.5 flex size-4 shrink-0 cursor-grab touch-none items-center justify-center rounded text-slate-400 hover:bg-slate-100 hover:text-slate-600 active:cursor-grabbing"
+                                                >
+                                                  <GripVertical size={12} />
+                                                </button>
                                                 <span className="text-[11px] text-slate-400 shrink-0 mt-0.5">{subIndex + 1}.</span>
                                                 <div className="min-w-0">
                                                   <div className="flex items-center gap-1.5 flex-wrap">
@@ -2367,12 +2536,15 @@ export default function OAFlowDesigner() {
                                                 </button>
                                               </div>
                                             </div>
+                                              )}
+                                            </SortableCard>
                                             {renderBranchInsertSlot(index, branchIndex, subIndex + 1)}
                                           </Fragment>
                                         ))
                                       )}
                                       {branchSteps.length === 0 && renderBranchInsertSlot(index, branchIndex, 0)}
                                     </div>
+                                    </BranchLaneSortable>
                                   </div>
                                 );
                               })}
@@ -2380,14 +2552,29 @@ export default function OAFlowDesigner() {
                           </div>
                         )}
                       </div>
+                          )}
+                        </SortableCard>
                       </Fragment>
                     );
                   }
                   return (
                     <Fragment key={`step-${step.key || index}-${index}`}>
                       {renderInsertSlot(index)}
+                      <SortableCard id={topStepSortableId(step, index)}>
+                        {(handle) => (
                       <div data-testid={`oa-step-row-${index}`} className="bg-white rounded-xl border border-slate-200 px-4 py-3 flex items-center justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
+                      <button
+                        type="button"
+                        {...handle.attributes}
+                        {...handle.listeners}
+                        data-testid={`oa-step-drag-handle-${index}`}
+                        aria-label="拖拽排序"
+                        title="拖拽排序"
+                        className="flex shrink-0 cursor-grab touch-none items-center justify-center rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 active:cursor-grabbing"
+                      >
+                        <GripVertical size={14} />
+                      </button>
                       <span className="size-7 shrink-0 rounded-full bg-slate-100 text-slate-500 text-xs font-bold flex items-center justify-center">
                         {index + 1}
                       </span>
@@ -2437,6 +2624,8 @@ export default function OAFlowDesigner() {
                       </button>
                     </div>
                   </div>
+                        )}
+                      </SortableCard>
                     </Fragment>
                   );
                 })
@@ -2458,6 +2647,8 @@ export default function OAFlowDesigner() {
                 </div>
               </div>
             </div>
+            </SortableContext>
+            </DndContext>
           </div>
         )}
 

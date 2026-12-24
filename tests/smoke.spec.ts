@@ -86,7 +86,11 @@ const TEST4_FLOW_DETAIL = {
   conditions: [],
 };
 
-async function mockTest4FlowDesigner(page: any, onPut?: (body: any) => void) {
+async function mockTest4FlowDesigner(
+  page: any,
+  onPut?: (body: any) => void,
+  detail: any = TEST4_FLOW_DETAIL,
+) {
   await page.route(/\/api\/oa\/approval-flow-defs\?/, (route: any) =>
     route.fulfill({
       status: 200,
@@ -125,7 +129,7 @@ async function mockTest4FlowDesigner(page: any, onPut?: (body: any) => void) {
     return route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ success: true, data: TEST4_FLOW_DETAIL }),
+      body: JSON.stringify({ success: true, data: detail }),
     });
   });
   await page.route(/\/api\/oa\/approval-roles$/, (route: any) =>
@@ -154,6 +158,22 @@ async function openTest4FlowDesignerTab3(page: any) {
   await page.click('text=⚙️ 审批流设计');
   await page.getByTestId('oa-flow-row-70').getByRole('button', { name: '编辑' }).click();
   await page.getByTestId('oa-flow-tab-3').click();
+}
+
+/** v20.31.0：键盘拖拽（focus 手柄 → Space 激活 → 方向键移动 → Space 放下） */
+async function keyboardDrag(page: any, handleTestId: string, key: 'ArrowDown' | 'ArrowUp', times: number) {
+  await page.getByTestId(handleTestId).focus();
+  await page.keyboard.press('Space');
+  await page.waitForTimeout(200);
+  // 拖拽激活后卡片外层带 data-dragging="true"
+  await expect(page.locator('[data-dragging="true"]')).toHaveCount(1);
+  for (let i = 0; i < times; i += 1) {
+    await page.keyboard.press(key);
+    await page.waitForTimeout(200);
+  }
+  await page.keyboard.press('Space');
+  await page.waitForTimeout(400);
+  await expect(page.locator('[data-dragging="true"]')).toHaveCount(0);
 }
 
 test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
@@ -1456,11 +1476,12 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByTestId('oa-branch-conditions-0-2')).toContainText('条件：部门 = 人事部');
     await expect(page.getByTestId('oa-branch-conditions-0-0')).toContainText('默认分支（条件都不满足时执行）');
 
-    // 内部步骤卡 + 编辑/删除按钮 + 分支内插入按钮
+    // 内部步骤卡 + 编辑/删除按钮 + 分支内插入按钮（开头槽 0 + 末尾槽 1）
     for (const [bi, stepName] of [[1, '行政经理审批'], [2, '人事经理审批'], [0, '默认审批']] as const) {
       await expect(page.getByTestId(`oa-branch-step-0-${bi}-0`)).toContainText(stepName);
       await expect(page.getByTestId(`oa-branch-step-edit-0-${bi}-0`)).toBeVisible();
       await expect(page.getByTestId(`oa-branch-step-delete-0-${bi}-0`)).toBeVisible();
+      await expect(page.getByTestId(`oa-branch-insert-btn-0-${bi}-0`)).toBeVisible();
       await expect(page.getByTestId(`oa-branch-insert-btn-0-${bi}-1`)).toBeVisible();
     }
 
@@ -1514,11 +1535,27 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     // 其他分支未被影响
     await expect(page.getByTestId('oa-branch-step-0-2-0')).toContainText('人事经理审批');
 
-    // 保存载荷校验：步骤落在 branches[1]（行政部）steps 的第 2 位
+    // 开头槽（insertIndex = 0）：在第一个步骤前插入
+    await page.getByTestId('oa-branch-insert-btn-0-1-0').click();
+    await page.getByTestId('oa-branch-insert-menu-approval').click();
+    await page.getByPlaceholder('例如：部门负责人审批').fill('分支开头插入');
+    await page.getByRole('button', { name: /张新/ }).first().click();
+    await page.getByTestId('oa-step-save').click();
+    await expect(page.getByTestId('oa-branch-step-0-1-0')).toContainText('分支开头插入');
+    await expect(page.getByTestId('oa-branch-step-0-1-1')).toContainText('行政经理审批');
+    await expect(page.getByTestId('oa-branch-step-0-1-2')).toContainText('分支内插入审批');
+    await expect(page.getByTestId('oa-branch-step-0-1-3')).toHaveCount(0);
+    await expect(page.getByTestId('oa-branch-insert-btn-0-1-3')).toBeVisible();
+
+    // 保存载荷校验：开头槽 → steps[0]，原两步骤依次后移
     await page.getByTestId('oa-flow-save').click();
     await expect.poll(() => putBody).not.toBeNull();
     const adminBranch = putBody.steps[0].branches.find((branch: any) => branch.name === '行政部');
-    expect(adminBranch.steps.map((step: any) => step.name)).toEqual(['行政经理审批', '分支内插入审批']);
+    expect(adminBranch.steps.map((step: any) => step.name)).toEqual([
+      '分支开头插入',
+      '行政经理审批',
+      '分支内插入审批',
+    ]);
 
     console.log('✅ 冒烟测试通过：分支内 + 插入审批步骤到指定位置');
   });
@@ -1549,6 +1586,160 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByTestId('oa-branch-insert-btn-0-2-0')).toBeVisible();
 
     console.log('✅ 冒烟测试通过：分支内步骤内联编辑 / 删除正常');
+  });
+
+  test('审批流设计器 Phase C3 → 顶层卡片链拖拽排序（键盘）+ ↑↓ 兜底', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    let postedBody: any = null;
+    await page.route(/\/api\/oa\/approval-flow-defs\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [],
+          pagination: { page: 1, limit: 20, total: 0, totalPages: 1 },
+        }),
+      })
+    );
+    await page.route(/\/api\/oa\/approval-flow-defs$/, async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      postedBody = route.request().postDataJSON();
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: { id: 711, name: postedBody?.name } }),
+      });
+    });
+    await page.route(/\/api\/oa\/approval-roles$/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: [] }),
+      })
+    );
+    await page.route('**/api/oa/approvers*', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [{ id: 4, name: '张新', department: '财务部', position: '经理' }],
+        }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await expandSidebarGroup(page, 'system');
+    await page.click('text=⚙️ 审批流设计');
+    await page.getByTestId('oa-flow-new').click();
+    await page.getByTestId('oa-flow-name').fill('顶层拖拽模板');
+    await page.getByTestId('oa-flow-category').selectOption('行政管理');
+    await page.getByTestId('oa-flow-tab-3').click();
+
+    // 创建 3 个审批步骤 [A, B, C]
+    const stepNames = ['步骤A', '步骤B', '步骤C'];
+    for (let i = 0; i < stepNames.length; i += 1) {
+      await page.getByTestId('oa-flow-add-approval').click();
+      await page.getByPlaceholder('例如：部门负责人审批').fill(stepNames[i]);
+      await page.getByRole('button', { name: /张新/ }).first().click();
+      await page.getByTestId('oa-step-save').click();
+      await expect(page.getByTestId(`oa-step-row-${i}`)).toContainText(stepNames[i]);
+    }
+
+    // 拖拽手柄位于卡片左侧
+    for (let i = 0; i < stepNames.length; i += 1) {
+      await expect(page.getByTestId(`oa-step-drag-handle-${i}`)).toBeVisible();
+    }
+
+    // 键盘拖拽：把步骤 A（index 0）向下移动 2 位到 C 之后 → [B, C, A]
+    await keyboardDrag(page, 'oa-step-drag-handle-0', 'ArrowDown', 2);
+    await expect(page.getByTestId('oa-step-row-0')).toContainText('步骤B');
+    await expect(page.getByTestId('oa-step-row-1')).toContainText('步骤C');
+    await expect(page.getByTestId('oa-step-row-2')).toContainText('步骤A');
+
+    // ↑↓ 兜底回归：↑ 把 C 上移 → [C, B, A]，↓ 再移回 → [B, C, A]
+    await page.getByTestId('oa-step-row-1').locator('button[title="上移"]').click();
+    await expect(page.getByTestId('oa-step-row-0')).toContainText('步骤C');
+    await expect(page.getByTestId('oa-step-row-1')).toContainText('步骤B');
+    await page.getByTestId('oa-step-row-0').locator('button[title="下移"]').click();
+    await expect(page.getByTestId('oa-step-row-0')).toContainText('步骤B');
+    await expect(page.getByTestId('oa-step-row-1')).toContainText('步骤C');
+
+    // 保存载荷顺序 [B, C, A]
+    await page.getByTestId('oa-flow-save').click();
+    await expect.poll(() => postedBody).not.toBeNull();
+    expect(postedBody.steps.map((step: any) => step.name)).toEqual(['步骤B', '步骤C', '步骤A']);
+
+    console.log('✅ 冒烟测试通过：顶层卡片链拖拽排序 + ↑↓ 兜底正常');
+  });
+
+  test('审批流设计器 Phase C3 → 分支泳道内步骤拖拽排序（嵌套 DndContext 隔离）', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    const twoStepDetail = {
+      ...TEST4_FLOW_DETAIL,
+      steps: [
+        {
+          ...TEST4_FLOW_DETAIL.steps[0],
+          branches: TEST4_FLOW_DETAIL.steps[0].branches.map((branch, bi) =>
+            bi === 1
+              ? {
+                  ...branch,
+                  steps: [
+                    {
+                      key: 's_x',
+                      kind: 'approval',
+                      name: '分支步骤X',
+                      approver: { type: 'user', id: '4' },
+                      approver_name: '张新',
+                    },
+                    {
+                      key: 's_y',
+                      kind: 'approval',
+                      name: '分支步骤Y',
+                      approver: { type: 'user', id: '4' },
+                      approver_name: '张新',
+                    },
+                  ],
+                }
+              : branch
+          ),
+        },
+      ],
+    };
+
+    let putBody: any = null;
+    await mockTest4FlowDesigner(page, (body) => { putBody = body; }, twoStepDetail);
+    await openTest4FlowDesignerTab3(page);
+    await page.getByTestId('oa-branch-toggle-0').click();
+
+    // 行政部泳道（原分支 index 1）初始 [X, Y]
+    await expect(page.getByTestId('oa-branch-step-0-1-0')).toContainText('分支步骤X');
+    await expect(page.getByTestId('oa-branch-step-0-1-1')).toContainText('分支步骤Y');
+    await expect(page.getByTestId('oa-branch-step-drag-handle-0-1-0')).toBeVisible();
+    await expect(page.getByTestId('oa-branch-step-drag-handle-0-1-1')).toBeVisible();
+
+    // 键盘拖拽 X 向下 1 位 → [Y, X]
+    await keyboardDrag(page, 'oa-branch-step-drag-handle-0-1-0', 'ArrowDown', 1);
+    await expect(page.getByTestId('oa-branch-step-0-1-0')).toContainText('分支步骤Y');
+    await expect(page.getByTestId('oa-branch-step-0-1-1')).toContainText('分支步骤X');
+    // 其他分支不受影响
+    await expect(page.getByTestId('oa-branch-step-0-2-0')).toContainText('人事经理审批');
+
+    // 保存载荷：branches[1].steps 顺序 [Y, X]
+    await page.getByTestId('oa-flow-save').click();
+    await expect.poll(() => putBody).not.toBeNull();
+    const adminBranch = putBody.steps[0].branches.find((branch: any) => branch.name === '行政部');
+    expect(adminBranch.steps.map((step: any) => step.name)).toEqual(['分支步骤Y', '分支步骤X']);
+
+    console.log('✅ 冒烟测试通过：分支泳道内步骤拖拽排序正常');
   });
 
   test('OA 审批发起 → 条件步骤执行预览随表单实时更新', async ({ page }) => {
@@ -3400,8 +3591,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByTestId('nav-group-system')).toContainText('审批流设计');
     await page.getByTestId('nav-group-toggle-system').click();
 
-    // v20.30.0 版本号
-    await expect(page.getByText('System v20.30.0')).toBeVisible();
+    // v20.31.0 版本号
+    await expect(page.getByText('System v20.31.0')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
