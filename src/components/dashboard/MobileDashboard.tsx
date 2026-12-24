@@ -131,7 +131,7 @@ export default function MobileDashboard({
   const focusProjects = (Array.isArray(projects) ? projects : [])
     .filter((project) => project.projectName)
     .map((project) => {
-      const ai = parseSnapshot(project.ai_analysis_result);
+      const ai = parseSnapshot(project.aiAnalysisResult ?? project.ai_analysis_result);
       const riskLevel = String(ai?.riskLevel || '');
       return {
         project,

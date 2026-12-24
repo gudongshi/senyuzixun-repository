@@ -11,6 +11,7 @@ export interface DashboardProject {
   currentProgress?: number | null;
   projectStatus?: string | null;
   contractAmount?: number | null;
+  aiAnalysisResult?: any;
   ai_analysis_result?: any;
 }
 

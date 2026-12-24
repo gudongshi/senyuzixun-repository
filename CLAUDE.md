@@ -13,7 +13,7 @@ The codebase follows a modern architecture with the following major components:
 - **Frontend**: React 18 + Vite + Tailwind CSS (Vercel Minimalist Style).
 - **Backend**: Node.js (Express) with PM2.
 - **Database & Storage**: Supabase (PostgreSQL + RLS) for metadata, 阿里云 OSS for large files.
-- **AI Services**: 阿里云百炼 (DashScope) for text (qwen-turbo / qwen-plus) and vision (qwen4-max) models.
+- **AI Services**: 阿里云百炼 (DashScope) for text (`DASHSCOPE_AI_MODEL`, 默认 qwen-plus) and vision (qwen4-max) models.
 
 ## 3. Development Tips (开发避坑指南)
 - 确保本地同时启动前后端（前端 `npm run dev`，后端 `cd server && npm start`）。

@@ -1226,7 +1226,7 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
     if (highRiskProjectsData.length > 0) return;
 
     const refreshedHighRiskProjects = projects.filter(p => {
-      const ai = (p as any).ai_analysis_result;
+      const ai = (p as any).aiAnalysisResult ?? (p as any).ai_analysis_result;
       if (!ai || typeof ai !== 'object') return false;
       const level = ai.riskLevel || '';
       return level === '高风险' || level === '极高风险';
@@ -1535,7 +1535,7 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
 
     // 收集高风险项目
     const highRiskProjectsList = projects.filter(p => {
-      const ai = (p as any).ai_analysis_result;
+      const ai = (p as any).aiAnalysisResult ?? (p as any).ai_analysis_result;
       if (!ai || typeof ai !== 'object') return false;
       const level = ai.riskLevel || '';
       return level === '高风险' || level === '极高风险';
@@ -1562,7 +1562,7 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
         if (highRiskList.length > 0) {
           setHighRiskProjectsData(highRiskList);
           // 如果有未分析的项目（缺少 ai_analysis_result 或 riskLevel），触发后台分析
-          const unanalyzed = highRiskList.filter(p => !(p as any).aiAnalysisResult?.riskLevel);
+          const unanalyzed = highRiskList.filter(p => !((p as any).aiAnalysisResult ?? (p as any).ai_analysis_result)?.riskLevel);
           if (unanalyzed.length > 0) {
             console.log(`📋 有 ${unanalyzed.length} 个高风险项目尚未分析，触发后台分析...`);
             for (const p of unanalyzed) {
@@ -1714,7 +1714,7 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
     setHighRiskAIAnalysis(null);
     try {
       const payload = highRiskProjects.map(p => {
-        const ai = (p as any).ai_analysis_result;
+        const ai = (p as any).aiAnalysisResult ?? (p as any).ai_analysis_result;
         return {
           id: p.id,
           name: p.projectName,
@@ -2157,7 +2157,7 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
                 </div>
               ) : (
                 highRiskProjectsData.map((proj) => {
-                const ai = (proj as any).ai_analysis_result;
+                const ai = (proj as any).aiAnalysisResult ?? (proj as any).ai_analysis_result;
                 const riskAlerts = ai?.riskAlerts && Array.isArray(ai.riskAlerts) ? ai.riskAlerts : [];
                 return (
                   <div
@@ -2884,7 +2884,7 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
           </div>
         </>
       )}
-    <div className="text-[10px] text-slate-600 text-center py-2">森宇集团 · 项目指挥大屏 · System v20.31.0</div>
+    <div className="text-[10px] text-slate-600 text-center py-2">森宇集团 · 项目指挥大屏 · System v20.31.1</div>
     </div>
   );
 }
