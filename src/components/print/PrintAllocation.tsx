@@ -235,10 +235,16 @@ export default function PrintAllocation() {
   const departmentsRef = useRef<Department[]>([]); // 最新模板引用（避免闭包陷阱）
   const rowsRef = useRef<DeptRow[]>([]);           // 最新 rows 引用（调试用）
   const initialMountRef = useRef(true);            // 首次挂载标记
+  // v20.31.2: 最新发票金额/账单月份引用（避免 OCR 自动保存闭包过期）+ 已同步金额锚点
+  const invoiceTotalRef = useRef<string>('');
+  const billingMonthRef = useRef<string>(billingMonth);
+  const lastSyncedInvoiceRef = useRef<string>('');
 
   // ref 与 state 同步（顺序优先于业务 effect，确保 ref 总是最新）
   useEffect(() => { departmentsRef.current = departments; }, [departments]);
   useEffect(() => { rowsRef.current = rows; }, [rows]);
+  useEffect(() => { invoiceTotalRef.current = invoiceTotal; }, [invoiceTotal]);
+  useEffect(() => { billingMonthRef.current = billingMonth; }, [billingMonth]);
 
   // ── 月份切换：三步严格逻辑（依赖仅 billingMonth，不加 loaded）──
   useEffect(() => {
@@ -255,6 +261,8 @@ export default function PrintAllocation() {
     // ── 第一步（同步）：发票清空 + 从部门模板重建零印量 rows ──
     isSwitchingMonthRef.current = true;
     setInvoiceTotal('');
+    invoiceTotalRef.current = '';
+    lastSyncedInvoiceRef.current = '';
     const depts = departmentsRef.current;
     if (depts.length > 0) {
       setRows(depts.map(d => ({
@@ -282,6 +290,7 @@ export default function PrintAllocation() {
         if (json.success && json.found) {
           const { record, items } = json;
           setInvoiceTotal(String(record.invoice_total));
+          lastSyncedInvoiceRef.current = String(record.invoice_total ?? '');
           if (items && items.length > 0) {
             const curDepts = departmentsRef.current;
             const tplMap = new Map(curDepts.map(d => [d.dept_name, d]));
@@ -354,6 +363,7 @@ export default function PrintAllocation() {
           if (hasDraftPages || hasDraftInvoice) {
             // 有效草稿 → 加载
             setInvoiceTotal(draft.invoiceTotal || '');
+            lastSyncedInvoiceRef.current = String(draft.invoiceTotal || '');
             const curDepts2 = departmentsRef.current;
             const tplMap2 = new Map(curDepts2.map(d => [d.dept_name, d]));
             const seenDepts2 = new Set<string>();
@@ -514,6 +524,7 @@ export default function PrintAllocation() {
               if (checkJson.success && checkJson.found) {
                 const { record, items } = checkJson;
                 setInvoiceTotal(String(record.invoice_total));
+                lastSyncedInvoiceRef.current = String(record.invoice_total ?? '');
                 if (items && items.length > 0) {
                   const curDepts = departmentsRef.current;
                   const tplMap = new Map(curDepts.map(d => [d.dept_name, d]));
@@ -589,6 +600,7 @@ export default function PrintAllocation() {
       if (json.success && json.found) {
         const { record, items } = json;
         setInvoiceTotal(String(record.invoice_total));
+        lastSyncedInvoiceRef.current = String(record.invoice_total ?? '');
         if (items && items.length > 0) {
           const curDepts = departmentsRef.current;
           const tplMap = new Map(curDepts.map(d => [d.dept_name, d]));
@@ -718,12 +730,68 @@ export default function PrintAllocation() {
       }
       // 策略 C：两者都空 → finalRows = []（正常，首次使用）
 
+      // ── 3.5 v20.31.2: 首次加载也读取 DB 最新账单/草稿（与月份切换逻辑保持一致）──
+      let dbRecord: any = null;
+      let dbItems: any[] = [];
+      try {
+        const checkRes = await fetch('/api/print/records/check?month=' + encodeURIComponent(billingMonth));
+        const checkJson = await checkRes.json();
+        if (checkJson.success && checkJson.found) {
+          dbRecord = checkJson.record;
+          dbItems = checkJson.items || [];
+          console.log('🔍 [Init] DB 账单: ¥' + dbRecord.invoice_total + ', ' + dbItems.length + ' 个部门, 状态=' + dbRecord.status);
+        }
+      } catch (err: any) {
+        console.warn('⚠️ [Init] 查询 DB 账单失败，回退本地数据:', err.message);
+      }
+
+      if (dbRecord && (dbItems.length > 0 || apiDepts.length > 0)) {
+        const tplMapInit = new Map(apiDepts.map(d => [d.dept_name, d]));
+        const seenInit = new Set<string>();
+        const dbRows: DeptRow[] = [];
+        for (const item of dbItems) {
+          const tpl = tplMapInit.get(item.dept_name);
+          seenInit.add(item.dept_name);
+          dbRows.push({
+            key: tpl ? `dept-${tpl.id}` : `hist-${item.id || Math.random().toString(36).slice(2, 8)}`,
+            dbId: tpl?.id,
+            dept_name: item.dept_name,
+            machine_location: item.machine_location || tpl?.machine_location || '',
+            machine_number: item.machine_number || tpl?.machine_number || '',
+            sort_order: item.sort_order || tpl?.sort_order || 0,
+            bwPages: item.bw_pages || 0,
+            colorPages: item.color_pages || 0,
+          });
+        }
+        for (const tpl of apiDepts) {
+          if (!seenInit.has(tpl.dept_name)) {
+            dbRows.push({
+              key: `dept-${tpl.id}`, dbId: tpl.id, dept_name: tpl.dept_name,
+              machine_location: tpl.machine_location || '',
+              machine_number: tpl.machine_number || '',
+              sort_order: tpl.sort_order || 0,
+              bwPages: 0, colorPages: 0,
+            });
+          }
+        }
+        finalRows = dbRows;
+      }
+
       console.log('🔍 [Init] 最终渲染: ' + finalRows.length + ' 行', finalRows.map(r => r.dept_name));
 
       // ── 4. 写入状态（必须在 setLoaded(true) 之前）──
       setRows(finalRows);
-      if (draft?.invoiceTotal) setInvoiceTotal(draft.invoiceTotal);
-      if (draft?.billingMonth) setBillingMonth(draft.billingMonth);
+      if (dbRecord) {
+        const dbInvoice = String(dbRecord.invoice_total ?? '');
+        setInvoiceTotal(dbInvoice);
+        invoiceTotalRef.current = dbInvoice;
+        lastSyncedInvoiceRef.current = dbInvoice;
+      } else if (draft?.invoiceTotal) {
+        setInvoiceTotal(draft.invoiceTotal);
+        invoiceTotalRef.current = String(draft.invoiceTotal);
+        lastSyncedInvoiceRef.current = String(draft.invoiceTotal);
+      }
+      if (draft?.billingMonth && !dbRecord) setBillingMonth(draft.billingMonth);
 
       // ── 5. 标记初始化完成 ──
       // 关键：只有到这里才允许 AutoSave 和月份切换，此时 rows 已经是正确数据
@@ -864,6 +932,8 @@ export default function PrintAllocation() {
     // 同时清理旧版全局草稿（向前兼容 v7.5 及之前的遗留数据）
     localStorage.removeItem('print_draft_data');
     setInvoiceTotal('');
+    invoiceTotalRef.current = '';
+    lastSyncedInvoiceRef.current = '';
     // v8.3 fix: 绝对不改变 billingMonth，只清空印量和发票金额
     setRows(prev => prev.map(r => ({ ...r, bwPages: 0, colorPages: 0 })));
     showMessage('success', '数据已清空（' + billingMonth + '）');
@@ -918,6 +988,92 @@ export default function PrintAllocation() {
       img.src = url;
     });
   }
+
+  // ── v20.31.2: 统一草稿入库（OCR 自动保存 / 手工保存草稿 / 发票金额变更自动同步共用）──
+  const persistDraftToDb = useCallback(async (opts?: {
+    rowsOverride?: DeptRow[];
+    invoiceOverride?: number;
+    status?: 'draft' | 'draft_invoice';
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const curRows = opts?.rowsOverride ?? rowsRef.current;
+    if (!curRows || curRows.length === 0) return { ok: false, error: '无部门数据可保存' };
+    const currentInvoice = opts?.invoiceOverride !== undefined
+      ? opts.invoiceOverride
+      : (parseFloat(invoiceTotalRef.current) || 0);
+    const sanitizedRows = curRows.map(r => ({
+      ...r,
+      bwPages: Number(r.bwPages) || 0,
+      colorPages: Number(r.colorPages) || 0,
+    }));
+    const sanitized = calculateAllocation(sanitizedRows, currentInvoice);
+    const payload = {
+      status: opts?.status || 'draft',
+      billing_month: billingMonthRef.current,
+      invoice_total: currentInvoice,
+      total_bw_pages: sanitized.summary.totalBw,
+      total_color_pages: sanitized.summary.totalColor,
+      total_pages: sanitized.summary.totalPages,
+      bw_total_fee: sanitized.summary.bwTotalFee,
+      color_fee: sanitized.summary.colorTotalFee,
+      secret_fee: sanitized.summary.secretFee,
+      theoretical_total: sanitized.summary.theoreticalTotal,
+      difference: sanitized.summary.difference,
+      items: sanitized.results.map(r => ({
+        dept_name: r.dept_name,
+        bw_pages: r.bwPages,
+        color_pages: r.colorPages,
+        total_pages: r.totalPages,
+        bw_fee_share: r.bwFeeShare,
+        color_fee: r.colorFee,
+        secret_fee_share: r.secretFeeShare,
+        difference_share: r.differenceShare,
+        actual_fee: r.actualFee,
+        machine_location: r.machine_location,
+        machine_number: r.machine_number,
+        sort_order: 0,
+      })),
+    };
+    try {
+      const res = await fetch('/api/print/records', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json();
+      if (json.success) {
+        lastSyncedInvoiceRef.current = String(currentInvoice);
+        return { ok: true };
+      }
+      return { ok: false, error: json.error || '未知错误' };
+    } catch (err: any) {
+      return { ok: false, error: err.message };
+    }
+  }, []);
+
+  // ── v20.31.2: 发票金额变化后防抖 1.5s 自动保存 draft（已有识别印量时）──
+  useEffect(() => {
+    if (!loaded) return;
+    if (isSwitchingMonthRef.current) return;
+    const invoiceStr = String(invoiceTotal ?? '').trim();
+    const num = parseFloat(invoiceStr) || 0;
+    if (num <= 0) return;
+    if (lastSyncedInvoiceRef.current === invoiceStr) return;
+    const hasRecognizedRows = rowsRef.current.some(
+      r => (Number(r.bwPages) || 0) > 0 || (Number(r.colorPages) || 0) > 0
+    );
+    if (!hasRecognizedRows) return;
+    const timer = setTimeout(async () => {
+      if (isSwitchingMonthRef.current) return;
+      if (lastSyncedInvoiceRef.current === invoiceStr) return;
+      const r = await persistDraftToDb({ status: 'draft' });
+      if (r.ok) {
+        console.log('🔄 [AutoDraft] 发票金额变化已自动同步草稿，invoice_total=' + invoiceStr);
+      } else {
+        console.warn('⚠️ [AutoDraft] 发票金额自动同步失败（非致命）:', r.error);
+      }
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [invoiceTotal, loaded, persistDraftToDb]);
 
   // ── AI 视觉识别上传（v9.7 强校验计数 + 不可见空格清洗）──
   const handleOcrUpload = useCallback(async (acceptedFiles: File[]) => {
@@ -1056,43 +1212,16 @@ export default function PrintAllocation() {
         );
 
         // ── v13.9: AI 识别完成后自动保存为 draft，触发大屏轮询 ──
+        // v20.31.2: 使用当前 invoiceTotal（依赖已补齐，不写死 0），统一走 persistDraftToDb
         try {
-          const calcResult = calculateAllocation(sanitized, invoiceVal);
-          const payload = {
+          const currentInvoiceVal = parseFloat(invoiceTotal) || 0;
+          const autoSave = await persistDraftToDb({
+            rowsOverride: sanitized,
+            invoiceOverride: currentInvoiceVal,
             status: 'draft',
-            billing_month: billingMonth,
-            invoice_total: invoiceVal || 0,
-            total_bw_pages: calcResult.summary.totalBw,
-            total_color_pages: calcResult.summary.totalColor,
-            total_pages: calcResult.summary.totalPages,
-            bw_total_fee: calcResult.summary.bwTotalFee,
-            color_fee: calcResult.summary.colorTotalFee,
-            secret_fee: calcResult.summary.secretFee,
-            theoretical_total: calcResult.summary.theoreticalTotal,
-            difference: calcResult.summary.difference,
-            items: calcResult.results.map(r => ({
-              dept_name: r.dept_name,
-              bw_pages: r.bwPages,
-              color_pages: r.colorPages,
-              total_pages: r.totalPages,
-              bw_fee_share: r.bwFeeShare,
-              color_fee: r.colorFee,
-              secret_fee_share: r.secretFeeShare,
-              difference_share: r.differenceShare,
-              actual_fee: r.actualFee,
-              machine_location: r.machine_location,
-              machine_number: r.machine_number,
-              sort_order: 0,
-            })),
-          };
-          const autoSaveResp = await fetch('/api/print/records', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
           });
-          const autoSaveJson = await autoSaveResp.json();
-          console.log('📤 [OCR AutoDraft] 自动保存 draft 结果:', autoSaveJson.success ? '✅ 成功' : '❌ ' + (autoSaveJson.error || '失败'));
-          if (autoSaveJson.success) {
+          console.log('📤 [OCR AutoDraft] 自动保存 draft 结果:', autoSave.ok ? '✅ 成功' : '❌ ' + (autoSave.error || '失败'));
+          if (autoSave.ok) {
             console.log('📤 [OCR AutoDraft] 草稿已入库，电脑端轮询将检测到并触发同步动画');
           }
         } catch (e: any) {
@@ -1106,7 +1235,7 @@ export default function PrintAllocation() {
     } finally {
       setOcrLoading(false);
     }
-  }, [rows, billingMonth]); // v14.1: 确保 billingMonth 随月份切换同步更新
+  }, [rows, billingMonth, invoiceTotal, persistDraftToDb]); // v20.31.2: 依赖补齐 invoiceTotal，避免 OCR 自动保存闭包过期
 
   // ── v11.0: 发票金额 OCR — 直接上传文件到后端解析 ──
   const handleInvoiceOcr = useCallback(async (acceptedFiles: File[]) => {
@@ -1128,52 +1257,19 @@ export default function PrintAllocation() {
       if (json.success && typeof json.totalAmount === 'number') {
         const amount = json.totalAmount;
         setInvoiceTotal(String(amount));
+        invoiceTotalRef.current = String(amount);
         showMessage('success', '🧾 已识别发票金额 ¥' + amount, 5000);
 
         // ── v14.0: 发票识别后自动保存为 draft_invoice，触发大屏轮询 ──
         try {
           const curRows = rowsRef.current;
-          const sanitizedRows = curRows.map((r: DeptRow) => ({
-            ...r,
-            bwPages: Number(r.bwPages) || 0,
-            colorPages: Number(r.colorPages) || 0
-          }));
-          const calcResult = calculateAllocation(sanitizedRows, amount);
-          const payload = {
+          const autoSave = await persistDraftToDb({
+            rowsOverride: curRows,
+            invoiceOverride: amount,
             status: 'draft_invoice',
-            billing_month: billingMonth,
-            invoice_total: amount,
-            total_bw_pages: calcResult.summary.totalBw,
-            total_color_pages: calcResult.summary.totalColor,
-            total_pages: calcResult.summary.totalPages,
-            bw_total_fee: calcResult.summary.bwTotalFee,
-            color_fee: calcResult.summary.colorTotalFee,
-            secret_fee: calcResult.summary.secretFee,
-            theoretical_total: calcResult.summary.theoreticalTotal,
-            difference: calcResult.summary.difference,
-            items: calcResult.results.map((r: DeptResult) => ({
-              dept_name: r.dept_name,
-              bw_pages: r.bwPages,
-              color_pages: r.colorPages,
-              total_pages: r.totalPages,
-              bw_fee_share: r.bwFeeShare,
-              color_fee: r.colorFee,
-              secret_fee_share: r.secretFeeShare,
-              difference_share: r.differenceShare,
-              actual_fee: r.actualFee,
-              machine_location: r.machine_location,
-              machine_number: r.machine_number,
-              sort_order: 0,
-            })),
-          };
-          const autoSaveResp = await fetch('/api/print/records', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
           });
-          const autoSaveJson = await autoSaveResp.json();
-          console.log('🧾 [Invoice AutoDraft] 自动保存 draft_invoice 结果:', autoSaveJson.success ? '✅ 成功' : '❌ ' + (autoSaveJson.error || '失败'));
-          if (autoSaveJson.success) {
+          console.log('🧾 [Invoice AutoDraft] 自动保存 draft_invoice 结果:', autoSave.ok ? '✅ 成功' : '❌ ' + (autoSave.error || '失败'));
+          if (autoSave.ok) {
             console.log('🧾 [Invoice AutoDraft] 发票草稿已入库，大屏轮询将检测到并触发同步动画');
           }
         } catch (e: any) {
@@ -1187,7 +1283,7 @@ export default function PrintAllocation() {
     } finally {
       setOcrInvoiceLoading(false);
     }
-  }, [billingMonth]); // v14.1 FIX: 之前为 [] 导致 billingMonth 永远为初始值，发票月份错乱
+  }, [billingMonth, persistDraftToDb]); // v14.1 FIX: 之前为 [] 导致 billingMonth 永远为初始值，发票月份错乱
 
   // react-dropzone 配置（v10.1: 双入口）
   // 左：打印账单 OCR（识别表格 → 填入印量）
@@ -1269,42 +1365,12 @@ export default function PrintAllocation() {
     if (rows.length === 0) return showMessage('error', '无部门数据可保存');
     setDrafting(true);
     try {
-      // v10.1: 强制清洗
-      const sanitizedRows = rows.map(r => ({
-        ...r,
-        bwPages: Number(r.bwPages) || 0,
-        colorPages: Number(r.colorPages) || 0
-      }));
-      const sanitized = calculateAllocation(sanitizedRows, invoiceVal);
-      const res = await fetch('/api/print/records', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          status: 'draft',
-          billing_month: billingMonth,
-          invoice_total: invoiceVal,
-          total_bw_pages: sanitized.summary.totalBw,
-          total_color_pages: sanitized.summary.totalColor,
-          total_pages: sanitized.summary.totalPages,
-          bw_total_fee: sanitized.summary.bwTotalFee,
-          color_fee: sanitized.summary.colorTotalFee,
-          secret_fee: sanitized.summary.secretFee,
-          theoretical_total: sanitized.summary.theoreticalTotal,
-          difference: sanitized.summary.difference,
-          items: sanitized.results.map(r => ({
-            dept_name: r.dept_name, bw_pages: r.bwPages, color_pages: r.colorPages,
-            total_pages: r.totalPages, bw_fee_share: r.bwFeeShare, color_fee: r.colorFee,
-            secret_fee_share: r.secretFeeShare, difference_share: r.differenceShare,
-            actual_fee: r.actualFee, machine_location: r.machine_location,
-            machine_number: r.machine_number, sort_order: 0,
-          })),
-        }),
-      });
-      const json = await res.json();
-      if (json.success) {
+      // v20.31.2: 复用统一入库函数（与 OCR 自动保存 / 发票金额变更自动同步一致）
+      const saved = await persistDraftToDb({ status: 'draft', invoiceOverride: invoiceVal });
+      if (saved.ok) {
         showMessage('success', '☁️ 草稿已保存至云端（' + billingMonth + '）');
       } else {
-        showMessage('error', '保存草稿失败: ' + (json.error || '未知错误'));
+        showMessage('error', '保存草稿失败: ' + (saved.error || '未知错误'));
       }
     } catch (err: any) {
       showMessage('error', '保存草稿失败: ' + err.message);
@@ -1349,6 +1415,8 @@ export default function PrintAllocation() {
         // 清空当前页面数据并重新加载部门模板
         localStorage.removeItem(getDraftKey(billingMonth));
         setInvoiceTotal('');
+        invoiceTotalRef.current = '';
+        lastSyncedInvoiceRef.current = '';
         setRows([]);
         showMessage('success', '🗑️ ' + billingMonth + ' 账单已彻底删除（共 ' + (json.deleted || 0) + ' 条）');
         // 重置 hadDataRef 避免阻止后续保存

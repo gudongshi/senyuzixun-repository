@@ -8416,11 +8416,11 @@ app.get('/api/staff/qualifications', authMiddleware, requireNonGuest, async (req
 
     let query = supabase.from('staff_qualifications').select('*', { count: 'exact' });
 
-    // 模糊搜索：姓名、证书类型、职称、证书专业
+    // 模糊搜索：姓名、证书类型、职称、证书专业、注册专业（v20.31.2 补 register_major）
     if (cleanedKeyword) {
       const kw = `%${cleanedKeyword}%`;
       query = query.or(
-        `name.ilike.${kw},cert_type.ilike.${kw},title.ilike.${kw},cert_major.ilike.${kw}`
+        `name.ilike.${kw},cert_type.ilike.${kw},title.ilike.${kw},cert_major.ilike.${kw},register_major.ilike.${kw}`
       );
     }
 
@@ -8457,6 +8457,18 @@ app.get('/api/staff/qualifications', authMiddleware, requireNonGuest, async (req
 // ============================================================
 // POST /api/staff/ai-search — AI 自然语言搜索人员资质
 // ============================================================
+// v20.31.2: 常见职称/证书缩写映射（按 staff_qualifications 实际 title/cert_type 值维护）
+const STAFF_ABBR_MAP = {
+  '高工': '高级工程师',
+  '助工': '助理工程师',
+  '一建': '一级建造师',
+  '二建': '二级建造师',
+  '一造': '一级造价师',
+  '注安': '注册安全工程师',
+  '注会': '注册会计师',
+};
+const STAFF_KEYWORD_SUFFIXES = ['专业', '证书', '职称', '人员'];
+
 app.post('/api/staff/ai-search', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { question } = req.body;
@@ -8466,11 +8478,19 @@ app.post('/api/staff/ai-search', authMiddleware, requireNonGuest, async (req, re
 
     console.log('🤖 AI 资质搜索:', question);
 
-    // 调用 AI 提取关键词
+    // 调用 AI 提取关键词（v20.31.2: 短词 + 去后缀 + 缩写展开）
     let rawKeyword = '';
     try {
       rawKeyword = await callAIText(
-        `你是一个数据查询助手。请从用户的自然语言中提取出用于查询人员资质的最核心关键词（如专业、职称、证书名）。直接返回关键词，不要返回任何标点符号或解释。用户输入：${question}`
+        `你是一个数据查询助手。请从用户的自然语言中提取出用于查询人员资质的最核心关键词。
+
+规则：
+1. 只返回数据库中可能存在的字段值/最短核心词
+2. 去掉「专业/证书/职称/人员」等后缀（如「土建专业」→「土建」）；完整职称不要截断（如「高级工程师」保留原样）
+3. 识别职称缩写并展开（如「高工」→「高级工程师」、「一建」→「一级建造师」）
+4. 直接返回关键词，不要返回任何标点符号或解释
+
+用户输入：${question}`
       );
     } catch (aiErr) {
       console.error('❌ AI 提取关键词调用失败:', aiErr.message);
@@ -8488,28 +8508,62 @@ app.post('/api/staff/ai-search', authMiddleware, requireNonGuest, async (req, re
       return res.json({ success: false, message: 'AI未识别到关键词，请尝试更具体的描述' });
     }
 
-    // 用清洗后关键词查询 Supabase
-    const kw = `%${keyword}%`;
-    const { data, count, error } = await supabase
-      .from('staff_qualifications')
-      .select('*', { count: 'exact' })
-      .or(
-        `name.ilike.${kw},title.ilike.${kw},cert_type.ilike.${kw},cert_major.ilike.${kw},register_major.ilike.${kw}`
-      )
-      .order('created_at', { ascending: false });
-
-    if (error) {
-      console.error('❌ AI 资质搜索 - Supabase 查询失败:', error.message);
-      console.error('   完整错误:', JSON.stringify(error));
-      return res.status(500).json({ success: false, error: `数据库查询失败: ${error.message}` });
+    // v20.31.2: 候选关键词 = 原词 → 缩写映射 → 去后缀（专业/证书/职称/人员）→ 去后缀后再做缩写映射
+    const candidates = [];
+    const addCandidate = (raw) => {
+      const cleaned = sanitizeKeyword(raw);
+      if (cleaned && !candidates.includes(cleaned)) candidates.push(cleaned);
+    };
+    const addWithAbbr = (raw) => {
+      addCandidate(raw);
+      const cleaned = sanitizeKeyword(raw);
+      if (cleaned && STAFF_ABBR_MAP[cleaned]) addCandidate(STAFF_ABBR_MAP[cleaned]);
+    };
+    addWithAbbr(keyword);
+    for (const suffix of STAFF_KEYWORD_SUFFIXES) {
+      if (keyword.endsWith(suffix) && keyword.length > suffix.length) {
+        addWithAbbr(keyword.slice(0, -suffix.length));
+      }
     }
 
-    console.log(`✅ AI 资质搜索成功，共 ${count} 条记录，关键词: "${keyword}"`);
+    // 按候选词依次查询，命中即停（整词匹配不到时自动降级去后缀/缩写）
+    let finalKeyword = keyword;
+    let queryData = [];
+    let queryCount = 0;
+    let queryError = null;
+    for (const cand of candidates) {
+      const kw = `%${cand}%`;
+      const { data, count, error } = await supabase
+        .from('staff_qualifications')
+        .select('*', { count: 'exact' })
+        .or(
+          `name.ilike.${kw},title.ilike.${kw},cert_type.ilike.${kw},cert_major.ilike.${kw},register_major.ilike.${kw}`
+        )
+        .order('created_at', { ascending: false });
+
+      if (error) {
+        queryError = error;
+        break;
+      }
+      finalKeyword = cand;
+      queryData = data || [];
+      queryCount = count || 0;
+      if (queryData.length > 0) break;
+      console.log(`🔎 AI 关键词候选 "${cand}" 无命中，继续尝试兜底候选`);
+    }
+
+    if (queryError) {
+      console.error('❌ AI 资质搜索 - Supabase 查询失败:', queryError.message);
+      console.error('   完整错误:', JSON.stringify(queryError));
+      return res.status(500).json({ success: false, error: `数据库查询失败: ${queryError.message}` });
+    }
+
+    console.log(`✅ AI 资质搜索成功，共 ${queryCount} 条记录，关键词: "${finalKeyword}"（原始: "${keyword}", 候选: ${candidates.join(' / ')}）`);
     res.json({
       success: true,
-      data: data || [],
-      total: count || 0,
-      aiKeyword: keyword
+      data: queryData,
+      total: queryCount,
+      aiKeyword: finalKeyword
     });
   } catch (err) {
     console.error('❌ AI 资质搜索异常:', err.message);
@@ -11467,20 +11521,23 @@ app.post('/api/print/records', authMiddleware, requirePermission('can_access_pri
 
     const recordStatus = status || 'saved';
 
-    // 如果是草稿，先删除该月旧草稿（保证一个月只有一个草稿）
-    if (recordStatus === 'draft' && billing_month) {
+    // v20.31.2: 草稿（draft / draft_invoice）统一按月份合并，保证一个月最多一条未确认草稿
+    const isPendingDraft = recordStatus === 'draft' || recordStatus === 'draft_invoice';
+    if (isPendingDraft && billing_month) {
       const { data: oldDrafts } = await supabaseAdmin
         .from('print_records')
         .select('id')
         .eq('billing_month', billing_month)
-        .eq('status', 'draft');
+        .in('status', ['draft', 'draft_invoice']);
 
       if (oldDrafts && oldDrafts.length > 0) {
         for (const old of oldDrafts) {
           await supabaseAdmin.from('print_record_items').delete().eq('record_id', old.id);
         }
-        await supabaseAdmin.from('print_records').delete().eq('billing_month', billing_month).eq('status', 'draft');
-        console.log('🧹 [print_records] 已删除 ' + billing_month + ' 的旧草稿 ' + oldDrafts.length + ' 条');
+        await supabaseAdmin.from('print_records').delete()
+          .eq('billing_month', billing_month)
+          .in('status', ['draft', 'draft_invoice']);
+        console.log('🧹 [print_records] 已删除 ' + billing_month + ' 的旧草稿 ' + oldDrafts.length + ' 条（draft/draft_invoice）');
       }
     }
 
@@ -11566,22 +11623,18 @@ app.get('/api/print/records/check', authMiddleware, requirePermission('can_acces
     if (!month) return res.status(400).json({ success: false, error: 'month 参数必填' });
     const client = supabaseAdmin || supabase;
 
-    // v14.0: 优先查 saved，其次 draft，最后 draft_invoice
-    let record = null;
-    for (const st of ['saved', 'draft', 'draft_invoice']) {
-      const { data, error: recErr } = await client
-        .from('print_records')
-        .select('*')
-        .eq('billing_month', month)
-        .eq('status', st)
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      if (recErr) {
-        console.error('❌ [check] 查询母表(' + st + ')失败:', recErr);
-        continue;
-      }
-      if (data) { record = data; break; }
+    // v20.31.2: 不再按固定状态优先级，按 created_at 取该月最新一条（saved/draft/draft_invoice）
+    const { data: record, error: recErr } = await client
+      .from('print_records')
+      .select('*')
+      .eq('billing_month', month)
+      .in('status', ['saved', 'draft', 'draft_invoice'])
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (recErr) {
+      console.error('❌ [check] 查询母表失败:', recErr);
+      return res.status(500).json({ success: false, error: recErr.message });
     }
 
     if (!record) {

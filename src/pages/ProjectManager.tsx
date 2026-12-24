@@ -3806,8 +3806,10 @@ export default function ProjectManager() {
     setQualSearched(true);
 
     // 长句（>8 字符）走 AI 搜索，短词走普通 LIKE 搜索
-    // 注意：只有长句才触发 qualAiLoading，短词 GET 不会显示 "AI 正在理解"
-    const isLongQuery = keyword.length > 8;
+    // v20.31.2: 短自然语言问句/含专业职称后缀/常见职称缩写也走 AI（如「有多少包工」「有多少土建专业」「高工」）
+    // 注意：只有 AI 搜索才触发 qualAiLoading，纯关键词 GET 不会显示 "AI 正在理解"
+    const isLongQuery = keyword.length > 8 ||
+      /有多少|有哪些|哪些|有没有|几|多少|名单|专业|证书|职称|高工|助工|一建|二建|一造|注会|注安/.test(keyword);
     if (isLongQuery) setQualAiLoading(true);
 
     try {
@@ -4392,7 +4394,11 @@ export default function ProjectManager() {
                   <div className="flex flex-col items-center justify-center py-16 text-center">
                     <Search className="size-14 text-slate-600 mb-4" />
                     <p className="text-slate-400 text-lg font-medium mb-1">未找到符合条件的人员</p>
-                    <p className="text-slate-600 text-sm">请尝试更换关键词后重新搜索</p>
+                    <p className="text-slate-600 text-sm">
+                      {qualKeyword.trim()
+                        ? `未找到「${qualKeyword.trim()}」相关资质，可尝试：土建、高级工程师、一级造价师…`
+                        : '请尝试更换关键词后重新搜索'}
+                    </p>
                   </div>
                 )}
 
@@ -4607,7 +4613,11 @@ export default function ProjectManager() {
                   <div className="flex flex-col items-center justify-center py-16 text-center">
                     <Search className="size-14 text-slate-300 mb-4" />
                     <p className="text-slate-500 text-lg font-medium mb-1">未找到符合条件的人员</p>
-                    <p className="text-slate-400 text-sm">请尝试更换关键词后重新搜索</p>
+                    <p className="text-slate-400 text-sm">
+                      {qualKeyword.trim()
+                        ? `未找到「${qualKeyword.trim()}」相关资质，可尝试：土建、高级工程师、一级造价师…`
+                        : '请尝试更换关键词后重新搜索'}
+                    </p>
                   </div>
                 )}
 
