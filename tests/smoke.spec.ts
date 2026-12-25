@@ -3591,8 +3591,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByTestId('nav-group-system')).toContainText('审批流设计');
     await page.getByTestId('nav-group-toggle-system').click();
 
-    // v20.31.3 版本号
-    await expect(page.getByText('System v20.31.3')).toBeVisible();
+    // v20.31.4 版本号
+    await expect(page.getByText('System v20.31.4')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
@@ -6226,5 +6226,133 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     });
 
     console.log('✅ 冒烟测试通过：RAG 问答链路正常（前端 → 后端 → 大模型 → 渲染）');
+  });
+
+  // ============================================================
+  // v20.31.4：官网管理 — 弹窗修复（embedded 分支补弹窗）+ 三个平级 Tab
+  // ============================================================
+  test('官网管理 → 三个平级 Tab + 新闻新增/编辑/预览/删除弹窗正常', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    // 固定新闻/案例列表数据，避免依赖真实库内容
+    const mockNews = {
+      id: 9001,
+      title: 'E2E 测试新闻标题',
+      cover_image: '',
+      content: 'E2E 测试新闻正文',
+      created_at: '2026-12-01T00:00:00.000Z',
+      updated_at: '2026-12-01T00:00:00.000Z',
+    };
+    const mockCase = {
+      id: 9002,
+      title: 'E2E 测试案例标题',
+      cover_image: '',
+      content: 'E2E 测试案例正文',
+      tags: '监理,造价',
+      created_at: '2026-12-01T00:00:00.000Z',
+      updated_at: '2026-12-01T00:00:00.000Z',
+    };
+    await page.route(/\/api\/site\/news\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: [mockNews], total: 1, page: 1, limit: 10 }),
+      })
+    );
+    await page.route(/\/api\/site\/cases\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: [mockCase], total: 1, page: 1, limit: 10 }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await expandSidebarGroup(page, 'business');
+    await page.getByTestId('nav-item-siteHub').click();
+
+    // 1) 三个平级 Tab 可见：新闻管理 / 案例管理 / 全站管理
+    await expect(page.getByTestId('site-hub-tab-news')).toContainText('新闻管理');
+    await expect(page.getByTestId('site-hub-tab-cases')).toContainText('案例管理');
+    await expect(page.getByTestId('site-hub-tab-cms')).toContainText('全站管理');
+    // 旧的"新闻/案例"上层 Tab 已移除
+    await expect(page.getByRole('button', { name: /新闻\/案例/ })).toHaveCount(0);
+    // 内部二级 Tab 栏已隐藏：新闻管理/案例管理按钮各只出现 1 个（顶层 Tab）
+    await expect(page.getByRole('button', { name: '📰 新闻管理' })).toHaveCount(1);
+    await expect(page.getByRole('button', { name: '🏗️ 案例管理' })).toHaveCount(1);
+
+    // 新闻列表加载
+    await expect(page.getByText('E2E 测试新闻标题')).toBeVisible({ timeout: 10000 });
+    await page.screenshot({ path: 'test-results/mcp-v20.31.4/e2e-site-hub-news-list.png', fullPage: true });
+
+    // 2) 新增新闻 → 表单弹窗出现
+    await page.getByRole('button', { name: '新增新闻' }).click();
+    const formModal = page.getByTestId('site-content-form-modal');
+    await expect(formModal).toBeVisible();
+    await expect(formModal).toContainText('新增新闻');
+    // 弹窗 fixed 定位没有被祖先裁切：容器位于可视区域内
+    const formBox = await formModal.boundingBox();
+    expect(formBox).not.toBeNull();
+    if (formBox) {
+      expect(formBox.y).toBeGreaterThanOrEqual(0);
+      expect(formBox.x).toBeGreaterThanOrEqual(0);
+    }
+    await page.screenshot({ path: 'test-results/mcp-v20.31.4/e2e-site-hub-create-modal.png' });
+    await formModal.getByPlaceholder('请输入标题').fill('E2E 临时新增标题');
+    await formModal.getByRole('button', { name: '取消' }).click();
+    await expect(formModal).toHaveCount(0);
+
+    // 3) 编辑 → 表单弹窗回填标题
+    await page.getByRole('button', { name: '编辑' }).first().click();
+    await expect(formModal).toBeVisible();
+    await expect(formModal).toContainText('编辑新闻');
+    await expect(formModal.getByPlaceholder('请输入标题')).toHaveValue('E2E 测试新闻标题');
+    await formModal.getByRole('button', { name: '取消' }).click();
+    await expect(formModal).toHaveCount(0);
+
+    // 4) 预览 → 预览弹窗出现
+    await page.getByRole('button', { name: '预览' }).first().click();
+    const previewModal = page.getByTestId('site-content-preview-modal');
+    await expect(previewModal).toBeVisible();
+    await expect(previewModal).toContainText('预览新闻');
+    await expect(previewModal).toContainText('E2E 测试新闻标题');
+    await expect(previewModal).toContainText('E2E 测试新闻正文');
+    await page.screenshot({ path: 'test-results/mcp-v20.31.4/e2e-site-hub-preview-modal.png' });
+    await previewModal.locator('button').first().click();
+    await expect(previewModal).toHaveCount(0);
+
+    // 5) 删除 → 确认框出现
+    await page.getByRole('button', { name: '删除' }).first().click();
+    const deleteModal = page.getByTestId('site-content-delete-modal');
+    await expect(deleteModal).toBeVisible();
+    await expect(deleteModal).toContainText('确认删除');
+    await expect(deleteModal).toContainText('E2E 测试新闻标题');
+    await page.screenshot({ path: 'test-results/mcp-v20.31.4/e2e-site-hub-delete-modal.png' });
+    await deleteModal.getByRole('button', { name: '取消' }).click();
+    await expect(deleteModal).toHaveCount(0);
+
+    // 6) 切换顶层 Tab 时重置残留弹窗：先打开新增弹窗，再切到案例管理
+    //    （弹窗遮罩会拦截真实鼠标，这里直接派发 click 验证 key 重挂载的状态重置逻辑）
+    await page.getByRole('button', { name: '新增新闻' }).click();
+    await expect(formModal).toBeVisible();
+    await page.getByTestId('site-hub-tab-cases').dispatchEvent('click');
+    await expect(page.getByText('E2E 测试案例标题')).toBeVisible({ timeout: 10000 });
+    await expect(formModal).toHaveCount(0);
+    await expect(previewModal).toHaveCount(0);
+    await expect(deleteModal).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '新增案例' })).toBeVisible();
+    await page.screenshot({ path: 'test-results/mcp-v20.31.4/e2e-site-hub-cases.png', fullPage: true });
+
+    // 7) 全站管理 → 5 个子 Tab 可见
+    await page.getByTestId('site-hub-tab-cms').click();
+    for (const label of ['单页文本', '列表卡片', '核心团队', '荣誉资质', '联系信息']) {
+      await expect(page.getByRole('button', { name: new RegExp(label) })).toBeVisible({ timeout: 10000 });
+    }
+    await page.screenshot({ path: 'test-results/mcp-v20.31.4/e2e-site-hub-cms.png', fullPage: true });
+
+    console.log('✅ 冒烟测试通过：官网管理三平级 Tab + 弹窗修复正常');
   });
 });

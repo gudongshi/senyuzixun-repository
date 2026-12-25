@@ -114,13 +114,18 @@ export default function SiteContentManager({
   open,
   onClose,
   embedded = false,
+  embeddedTab,
 }: {
   open: boolean;
   onClose: () => void;
   embedded?: boolean;
+  /** v20.31.4：内嵌模式下由 SiteHubManager 顶层 Tab 受控（news / cases） */
+  embeddedTab?: TabKey;
 }) {
   // ---- Tab 状态 ----
-  const [tab, setTab] = useState<TabKey>('news');
+  // v20.31.4：embedded + embeddedTab 时 tab 由 props 受控，内部二级 Tab 栏隐藏
+  const [internalTab, setInternalTab] = useState<TabKey>('news');
+  const tab: TabKey = embedded && embeddedTab ? embeddedTab : internalTab;
 
   // ---- 新闻状态 ----
   const [newsList, setNewsList] = useState<NewsItem[]>([]);
@@ -401,11 +406,14 @@ export default function SiteContentManager({
   // ==========================================================
   if (!open) return null;
 
-  // ── 内嵌模式（在 SiteHubManager 中渲染）──
-  if (embedded) {
-    return (
+  // v20.31.4：内嵌 / 模态统一为同一个 return，三个弹窗始终渲染（修复 embedded 模式弹窗缺失）
+  return (
+    <>
+      {/* ── 内嵌模式（在 SiteHubManager 中渲染）── */}
+      {embedded && (
       <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm">
-        {/* Tabs */}
+        {/* Tabs（v20.31.4：由顶层 Tab 受控时隐藏内部二级 Tab 栏） */}
+        {!embeddedTab && (
         <div className="flex border-b border-slate-200 px-4">
           {([
             { key: 'news' as TabKey, label: '📰 新闻管理', icon: Newspaper },
@@ -413,7 +421,7 @@ export default function SiteContentManager({
           ]).map(t => (
             <button
               key={t.key}
-              onClick={() => setTab(t.key)}
+              onClick={() => setInternalTab(t.key)}
               className={`flex items-center gap-2 px-5 py-3 text-sm font-medium transition-colors border-b-2 -mb-[1px] ${
                 tab === t.key
                   ? 'border-slate-800 text-slate-800'
@@ -425,6 +433,7 @@ export default function SiteContentManager({
             </button>
           ))}
         </div>
+        )}
 
         {/* Body */}
         <div className="p-4 space-y-4">
@@ -547,12 +556,12 @@ export default function SiteContentManager({
           )}
         </div>
       </div>
-    );
-  }
+      )}
 
-  return (
-    <>
-      {/* Overlay */}
+      {/* ── 模态模式（非内嵌）── */}
+      {!embedded && (
+        <>
+          {/* Overlay */}
       <div
         className="fixed inset-0 bg-black/70 backdrop-blur-sm z-40"
         onClick={onClose}
@@ -588,7 +597,7 @@ export default function SiteContentManager({
             ]).map(t => (
               <button
                 key={t.key}
-                onClick={() => setTab(t.key)}
+                onClick={() => setInternalTab(t.key)}
                 className={`flex items-center gap-2 px-5 py-3 text-sm font-medium transition-colors border-b-2 -mb-[1px] ${
                   tab === t.key
                     ? 'border-purple-400 text-purple-300'
@@ -723,6 +732,8 @@ export default function SiteContentManager({
           </div>
         </div>
       </div>
+        </>
+      )}
 
       {/* ========================================================== */}
       {/* 新增/编辑弹窗 */}
@@ -731,7 +742,7 @@ export default function SiteContentManager({
         <>
           <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[110]" onClick={() => setFormOpen(false)} />
           <div className="fixed inset-0 z-[120] flex items-start justify-center pt-16 overflow-y-auto">
-            <div className="relative w-full max-w-2xl mx-4 bg-gradient-to-b from-slate-800 to-slate-900 border border-purple-500/30 rounded-2xl shadow-2xl overflow-hidden">
+            <div data-testid="site-content-form-modal" className="relative w-full max-w-2xl mx-4 bg-gradient-to-b from-slate-800 to-slate-900 border border-purple-500/30 rounded-2xl shadow-2xl overflow-hidden">
               <div className="flex items-center justify-between px-6 py-4 border-b border-slate-700/50">
                 <h4 className="text-slate-200 font-semibold">
                   {formMode === 'create' ? '新增' : '编辑'}{tab === 'news' ? '新闻' : '案例'}
@@ -878,7 +889,7 @@ export default function SiteContentManager({
         <>
           <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-[110]" onClick={() => setPreviewItem(null)} />
           <div className="fixed inset-0 z-[120] flex items-start justify-center pt-10 overflow-y-auto">
-            <div className="relative w-full max-w-3xl mx-4 bg-gradient-to-b from-slate-800 to-slate-900 border border-cyan-500/30 rounded-2xl shadow-2xl overflow-hidden">
+            <div data-testid="site-content-preview-modal" className="relative w-full max-w-3xl mx-4 bg-gradient-to-b from-slate-800 to-slate-900 border border-cyan-500/30 rounded-2xl shadow-2xl overflow-hidden">
               <div className="flex items-center justify-between px-6 py-4 border-b border-slate-700/50">
                 <h4 className="text-slate-200 font-semibold">预览{previewType === 'news' ? '新闻' : '案例'}</h4>
                 <button onClick={() => setPreviewItem(null)} className="text-slate-500 hover:text-slate-300">
@@ -919,7 +930,7 @@ export default function SiteContentManager({
         <>
           <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[110]" onClick={() => setDeleteTarget(null)} />
           <div className="fixed inset-0 z-[120] flex items-center justify-center">
-            <div className="bg-slate-800 border border-red-500/30 rounded-2xl p-6 w-full max-w-sm mx-4 shadow-2xl">
+            <div data-testid="site-content-delete-modal" className="bg-slate-800 border border-red-500/30 rounded-2xl p-6 w-full max-w-sm mx-4 shadow-2xl">
               <h4 className="text-slate-200 font-semibold mb-2">确认删除</h4>
               <p className="text-slate-400 text-sm mb-6">
                 确定要删除「{deleteTarget.title}」吗？此操作不可撤销。

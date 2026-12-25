@@ -1,22 +1,23 @@
 ﻿import { useState } from 'react';
-import { Newspaper, Globe } from 'lucide-react';
+import { Newspaper, Briefcase, Globe } from 'lucide-react';
 import SiteContentManager from '../SiteContentManager';
 import SiteCMSManager from '../site/SiteCMSManager';
 
 // ============================================================
-// 官网管理总入口 — 合并"官网内容管理"+"官网全站管理"
-// 通过内部 Tab 切换，嵌入页面渲染（非模态）
+// 官网管理总入口 — 新闻管理 / 案例管理 / 全站管理 三个平级 Tab
+// v20.31.4：两层 Tab 整合为三个平级 Tab，嵌入页面渲染（非模态）
 // ============================================================
 
 const HUB_TABS = [
-  { key: 'content' as const, label: '📰 新闻/案例', icon: Newspaper },
-  { key: 'cms'     as const, label: '⚙️ 全站管理', icon: Globe },
+  { key: 'news'  as const, label: '📰 新闻管理', icon: Newspaper },
+  { key: 'cases' as const, label: '🏗️ 案例管理', icon: Briefcase },
+  { key: 'cms'   as const, label: '⚙️ 全站管理', icon: Globe },
 ];
 
 type HubTab = typeof HUB_TABS[number]['key'];
 
 export default function SiteHubManager() {
-  const [tab, setTab] = useState<HubTab>('content');
+  const [tab, setTab] = useState<HubTab>('news');
 
   return (
     <div className="flex flex-col h-full">
@@ -36,6 +37,7 @@ export default function SiteHubManager() {
         {HUB_TABS.map(t => (
           <button
             key={t.key}
+            data-testid={`site-hub-tab-${t.key}`}
             onClick={() => setTab(t.key)}
             className={`flex items-center gap-2 px-4 py-3 text-sm font-medium transition-colors border-b-2 -mb-[1px] ${
               tab === t.key
@@ -51,12 +53,26 @@ export default function SiteHubManager() {
 
       {/* 内容区 */}
       <div className="flex-1 overflow-y-auto">
-        {tab === 'content' && (
+        {/* v20.31.4：key={tab} 强制重挂载，切换顶层 Tab 时重置弹窗/搜索等内部状态 */}
+        {tab === 'news' && (
           <div className="p-4">
             <SiteContentManager
+              key="news"
               open={true}
               onClose={() => {}}
               embedded
+              embeddedTab="news"
+            />
+          </div>
+        )}
+        {tab === 'cases' && (
+          <div className="p-4">
+            <SiteContentManager
+              key="cases"
+              open={true}
+              onClose={() => {}}
+              embedded
+              embeddedTab="cases"
             />
           </div>
         )}

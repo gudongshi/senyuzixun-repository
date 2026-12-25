@@ -35,8 +35,6 @@ import ContractLedger from './ContractLedger';
 import ErrorBoundary from '../components/ErrorBoundary';
 import TaskDetailDrawer from '../components/TaskDetailDrawer';
 import StaffQualificationManager from '../components/StaffQualificationManager';
-import SiteContentManager from '../components/SiteContentManager';
-import SiteCMSManager from '../components/site/SiteCMSManager';
 import UserPermissions from './UserPermissions';
 import CompanySettings from '../components/CompanySettings';
 import ProjectWbsTree from '../components/wbs/ProjectWbsTree';
