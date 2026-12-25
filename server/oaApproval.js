@@ -339,47 +339,6 @@ function serializeRequest(row, userMap) {
   };
 }
 
-function mapLegacyItem(row) {
-  const attachments = Array.isArray(row.oa_attachments) ? row.oa_attachments : [];
-  const businessType = TYPE_TO_BUSINESS[row.type] || 'other';
-  const currentApproverId = row.current_approver_id
-    ? String(row.current_approver_id)
-    : null;
-
-  return {
-    id: row.id,
-    source: 'legacy',
-    flow_id: null,
-    business_type: businessType,
-    business_id: null,
-    applicant_id: row.applicant_id,
-    applicant_name: row.applicant_name || '',
-    current_step_index: 0,
-    current_approver_id: currentApproverId,
-    currentApprover: currentApproverId
-      ? { id: currentApproverId, name: '' }
-      : null,
-    currentApproverName: '',
-    status: row.status || 'pending',
-    payload: {
-      title: row.title,
-      type: row.type,
-      content: row.content || '',
-      attachmentIds: attachments.map((att) => Number(att.id)).filter(Number.isInteger),
-      attachments,
-    },
-    reject_reason: null,
-    created_at: row.created_at,
-    updated_at: row.created_at,
-    title: row.title || '',
-    type: row.type || BUSINESS_TO_TYPE[businessType],
-    content: row.content || '',
-    attachments,
-    oa_attachments: attachments,
-    totalSteps: 1,
-  };
-}
-
 async function loadAttachments(client, ids, actor) {
   const numericIds = [...new Set(
     (Array.isArray(ids) ? ids : [])
@@ -2566,7 +2525,7 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
   });
 
   /* ------------------------------------------------------------------ */
-  /* 3. 列表（含 legacy 旧表数据合并）                                   */
+  /* 3. 列表（仅新引擎 approval_requests）                               */
   /* ------------------------------------------------------------------ */
   router.get('/oa/approval-requests', authMiddleware, requireNonGuest, requireAdminClient, async (req, res) => {
     try {
@@ -2579,8 +2538,6 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
       const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 20));
       const from = (page - 1) * limit;
       const to = from + limit - 1;
-
-      const legacyItems = await fetchLegacyItems(supabaseAdmin, tab, actor);
 
       if (tab === 'cc') {
         const ccFrom = from;
@@ -2651,10 +2608,7 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
         query = query.eq('current_approver_id', actor.id).eq('status', 'pending');
       }
 
-      const desiredFrom = page === 1 ? 0 : from;
-      const desiredTo = page === 1 ? Math.max(to, limit + legacyItems.length - 1) : to;
-
-      const { data: rows, error, count } = await query.range(desiredFrom, desiredTo);
+      const { data: rows, error, count } = await query.range(from, to);
       if (error) {
         if (isMissingEngineError(error)) return sendEngineNotInitialized(res);
         throw error;
@@ -2668,22 +2622,14 @@ function createOaApprovalRouter({ supabaseAdmin, authMiddleware, broadcastApprov
         requestRows.map((row) => row.current_approver_id),
       );
 
-      let engineItems = requestRows.map((row) => {
+      const pageItems = requestRows.map((row) => {
         const summary = stepInfo.get(Number(row.id)) || { totalSteps: 0 };
         return {
           ...serializeRequest(row, userMap),
           totalSteps: summary.totalSteps,
         };
       });
-
-      if (page === 1) {
-        engineItems = [...engineItems, ...legacyItems].sort(
-          (a, b) => (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0),
-        );
-      }
-
-      const pageItems = page === 1 ? engineItems.slice(0, limit) : engineItems.slice(0, limit);
-      const total = (count || 0) + legacyItems.length;
+      const total = count || 0;
 
       return res.json({
         success: true,
@@ -3066,28 +3012,6 @@ async function fetchStepSummaries(client, requestIds) {
     result.set(key, { totalSteps: steps.length });
   }
   return result;
-}
-
-async function fetchLegacyItems(client, tab, actor) {
-  if (tab === 'cc' || actor.legacyIds.length === 0) return [];
-
-  let query = client
-    .from('oa_approvals')
-    .select('*, oa_attachments(id, file_name, oss_key, file_size)')
-    .order('created_at', { ascending: false });
-
-  if (tab === 'mine') {
-    query = query.in('applicant_id', actor.legacyIds);
-  } else {
-    query = query.eq('status', 'pending').in('current_approver_id', actor.legacyIds);
-  }
-
-  const { data, error } = await query;
-  if (error) {
-    console.warn('⚠️ [OA-Approval] 查询旧版审批失败:', error.message);
-    return [];
-  }
-  return (data || []).map((row) => mapLegacyItem(row));
 }
 
 module.exports = { createOaApprovalRouter };

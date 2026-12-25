@@ -44,7 +44,7 @@ type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'returned' | 'cancel
 
 interface OAApproval {
   id: number;
-  source?: 'engine' | 'legacy';
+  source?: 'engine';
   flow_id?: number | null;
   title: string;
   type: string;
@@ -1034,27 +1034,6 @@ function ApproverSelectionBlock({
   );
 }
 
-function buildLegacySteps(item: OAApproval): ApprovalStep[] {
-  const stepStatus = item.status === 'approved'
-    ? 'approved'
-    : item.status === 'rejected'
-      ? 'rejected'
-      : item.status === 'pending'
-        ? 'pending'
-        : 'cancelled';
-  return [{
-    id: -Math.abs(Number(item.id) || 1),
-    request_id: item.id,
-    step_index: 0,
-    approver_id: item.current_approver_id || '',
-    approver_name: item.currentApproverName || item.current_approver_id || '历史审批人',
-    action: item.status === 'approved' ? 'approve' : item.status === 'rejected' ? 'reject' : null,
-    acted_at: null,
-    comment: null,
-    status: stepStatus,
-  }];
-}
-
 // ============================================================
 // 组件
 // ============================================================
@@ -1281,36 +1260,8 @@ export default function OAApproval() {
   }, [loadFlowDefs]);
 
   // ════════════════════════════════════════════════════════
-  // 加载列表：新引擎 API；若引擎 SQL 尚未初始化则回退旧接口
+  // 加载列表：仅新引擎 API（v20.31.3 legacy 旧表回退已下线）
   // ════════════════════════════════════════════════════════
-  const loadLegacyFallback = useCallback(async () => {
-    if (tab === 'cc') {
-      setApprovals([]);
-      return;
-    }
-    try {
-      const resp = await fetch(`/api/oa/approvals?tab=${tab}`);
-      const json = await resp.json();
-      if (resp.ok && json.success) {
-        const items: OAApproval[] = (json.data || []).map((row: any) => ({
-          ...row,
-          source: 'legacy',
-          title: row.title || '',
-          type: row.type || '',
-          content: row.content || '',
-          attachments: row.oa_attachments || [],
-          totalSteps: 1,
-        }));
-        setApprovals(items);
-        setPagination({ page: 1, limit, total: items.length, totalPages: 1 });
-      } else {
-        setApprovals([]);
-      }
-    } catch {
-      setApprovals([]);
-    }
-  }, [tab, limit]);
-
   const loadApprovals = useCallback(async () => {
     setLoading(true);
     try {
@@ -1324,8 +1275,6 @@ export default function OAApproval() {
           total: (json.data || []).length,
           totalPages: 1,
         });
-      } else if (json.code === 'ENGINE_NOT_INITIALIZED') {
-        await loadLegacyFallback();
       } else {
         toast.error('加载失败: ' + (json.error || '未知错误'));
       }
@@ -1334,7 +1283,7 @@ export default function OAApproval() {
     } finally {
       setLoading(false);
     }
-  }, [tab, page, limit, loadLegacyFallback]);
+  }, [tab, page, limit]);
 
   useEffect(() => { loadApprovals(); }, [loadApprovals]);
 
@@ -1532,12 +1481,6 @@ export default function OAApproval() {
   /** 点击流程卡片：直接进入该流程的表单视图（页内切换，不弹窗） */
   const handlePickFlowCard = (flow: FlowDefLite) => {
     handleSelectFlow(String(flow.id));
-    setCreateView('form');
-  };
-
-  /** 旧版快速发起（不使用模板） */
-  const handlePickLegacyQuick = () => {
-    handleSelectFlow('');
     setCreateView('form');
   };
 
@@ -1872,8 +1815,7 @@ export default function OAApproval() {
     if (!actionDialog) return;
     const { mode, item } = actionDialog;
     const comment = actionComment.trim();
-    const isLegacy = item.source === 'legacy';
-    const requiresReason = mode !== 'approve' && !isLegacy;
+    const requiresReason = mode !== 'approve';
     if (requiresReason && !comment) {
       toast.error(mode === 'reject' ? '驳回必须填写原因' : '退回修改必须填写原因');
       return;
@@ -1881,17 +1823,11 @@ export default function OAApproval() {
 
     setActionSubmitting(true);
     try {
-      let resp: Response;
-      if (isLegacy) {
-        const legacyPath = mode === 'approve' ? 'approve' : 'reject';
-        resp = await fetch(`/api/oa/approvals/${item.id}/${legacyPath}`, { method: 'PUT' });
-      } else {
-        resp = await fetch(`/api/oa/approval-requests/${item.id}/${mode}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ comment, reason: comment }),
-        });
-      }
+      const resp = await fetch(`/api/oa/approval-requests/${item.id}/${mode}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ comment, reason: comment }),
+      });
       const json = await resp.json();
       if (resp.ok && json.success) {
         toast.success(json.data?.message || (mode === 'approve' ? '已通过' : mode === 'reject' ? '已驳回' : '已退回修改'));
@@ -1909,7 +1845,7 @@ export default function OAApproval() {
   };
 
   // ════════════════════════════════════════════════════════
-  // 撤回（新引擎）/ 删除（旧版接口）
+  // 撤回（新引擎）
   // ════════════════════════════════════════════════════════
   const handleCancel = async (item: OAApproval) => {
     if (processing) return;
@@ -1931,26 +1867,6 @@ export default function OAApproval() {
     }
   };
 
-  const handleDeleteLegacy = async (item: OAApproval) => {
-    if (processing) return;
-    if (!window.confirm('确定要删除该历史审批记录吗？该操作不可逆。')) return;
-    setProcessing(true);
-    try {
-      const resp = await fetch(`/api/oa/approvals/${item.id}`, { method: 'DELETE' });
-      const json = await resp.json();
-      if (resp.ok && json.success) {
-        toast.success('审批记录已删除');
-        loadApprovals();
-      } else {
-        toast.error('删除失败: ' + (json.error || '未知错误'));
-      }
-    } catch (err: any) {
-      toast.error('删除异常: ' + (err.message || '无法连接服务器'));
-    } finally {
-      setProcessing(false);
-    }
-  };
-
   // ════════════════════════════════════════════════════════
   // 抄送已读
   // ════════════════════════════════════════════════════════
@@ -1961,11 +1877,11 @@ export default function OAApproval() {
       const json = await resp.json();
       if (resp.ok && json.success) {
         setApprovals(prev => prev.map(a => (
-          a.id === item.id && a.source === item.source
+          a.id === item.id
             ? { ...a, ccReadAt: json.data?.read_at || new Date().toISOString() }
             : a
         )));
-        if (detailItem && detailItem.id === item.id && detailItem.source === item.source) {
+        if (detailItem && detailItem.id === item.id) {
           setDetailItem(prev => (prev ? { ...prev, ccReadAt: json.data?.read_at || new Date().toISOString() } : prev));
         }
       }
@@ -1982,22 +1898,14 @@ export default function OAApproval() {
     setDetailData(null);
     setDetailLoading(true);
     try {
-      if (item.source === 'legacy') {
-        setDetailData({
-          request: item,
-          steps: buildLegacySteps(item),
-          cc: [],
-        });
-      } else {
-        const resp = await fetch(`/api/oa/approval-requests/${item.id}`);
-        const json = await resp.json();
-        if (!resp.ok || !json.success) {
-          throw new Error(json.error || '加载详情失败');
-        }
-        setDetailData(json.data);
-        if (tab === 'cc' && item.ccId && !item.ccReadAt) {
-          await markCcRead(item);
-        }
+      const resp = await fetch(`/api/oa/approval-requests/${item.id}`);
+      const json = await resp.json();
+      if (!resp.ok || !json.success) {
+        throw new Error(json.error || '加载详情失败');
+      }
+      setDetailData(json.data);
+      if (tab === 'cc' && item.ccId && !item.ccReadAt) {
+        await markCcRead(item);
       }
     } catch (err: any) {
       toast.error(err?.message || '加载审批详情失败');
@@ -2031,7 +1939,7 @@ export default function OAApproval() {
             <p className="text-xs text-slate-500 mt-0.5">通用审批流引擎 · 多级审批 · 附件存阿里云 OSS</p>
           </div>
           <div className="ml-auto">
-            <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-600 font-mono font-medium border border-emerald-100">v20.31.2</span>
+            <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-600 font-mono font-medium border border-emerald-100">v20.31.3</span>
           </div>
         </div>
       </div>
@@ -2192,21 +2100,6 @@ export default function OAApproval() {
                     </div>
                   </section>
                 ))}
-
-                {/* 旧版快速发起入口（不使用模板） */}
-                <button
-                  type="button"
-                  data-testid="oa-flow-card-legacy-quick"
-                  onClick={handlePickLegacyQuick}
-                  className="w-full mt-2 text-left p-4 rounded-xl border border-dashed border-slate-300
-                             hover:border-emerald-300 hover:bg-emerald-50/20 transition-all flex items-center gap-3"
-                >
-                  <div className="size-10 shrink-0 rounded-xl bg-slate-50 flex items-center justify-center text-xl">📝</div>
-                  <div className="min-w-0 flex-1">
-                    <div className="text-sm font-semibold text-slate-700">旧版快速发起</div>
-                    <p className="text-xs text-slate-400 mt-1">不使用审批流模板，直接填写标题 / 类型 / 说明 / 附件</p>
-                  </div>
-                </button>
               </>
             )}
           </div>
@@ -2231,7 +2124,6 @@ export default function OAApproval() {
             <div className="divide-y divide-slate-100">
               {approvals.map(item => {
                 const itemAttachments = item.attachments || item.oa_attachments || [];
-                const isLegacy = item.source === 'legacy';
                 const rowKey = `${item.source || 'engine'}-${item.id}`;
                 return (
                   <div key={rowKey} data-testid={`oa-item-${rowKey}`} className="p-5 hover:bg-slate-50/50 transition-colors">
@@ -2246,11 +2138,6 @@ export default function OAApproval() {
                           >
                             {item.title}
                           </button>
-                          {isLegacy && (
-                            <span className="inline-block px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-500 border border-slate-200">
-                              旧版
-                            </span>
-                          )}
                           <span className="inline-block px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600 border border-slate-200">
                             {item.type}
                           </span>
@@ -2273,7 +2160,7 @@ export default function OAApproval() {
                               当前审批人：{item.currentApproverName || item.currentApprover?.name || item.current_approver_id}
                             </span>
                           )}
-                          {typeof item.totalSteps === 'number' && item.totalSteps > 0 && !isLegacy && (
+                          {typeof item.totalSteps === 'number' && item.totalSteps > 0 && (
                             <span>第 {(item.current_step_index ?? 0) + 1} / {item.totalSteps} 级</span>
                           )}
                         </div>
@@ -2345,38 +2232,24 @@ export default function OAApproval() {
                               <Ban size={13} />
                               驳回
                             </button>
-                            {!isLegacy && (
-                              <button
-                                type="button"
-                                onClick={() => openActionDialog('return', item)}
-                                disabled={processing}
-                                className="px-3 py-1.5 rounded-lg bg-orange-50 text-orange-600 text-xs font-medium
-                                           hover:bg-orange-100 border border-orange-200 transition-colors
-                                           flex items-center gap-1.5 disabled:opacity-50"
-                              >
-                                <Undo2 size={13} />
-                                退回修改
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              onClick={() => openActionDialog('return', item)}
+                              disabled={processing}
+                              className="px-3 py-1.5 rounded-lg bg-orange-50 text-orange-600 text-xs font-medium
+                                         hover:bg-orange-100 border border-orange-200 transition-colors
+                                         flex items-center gap-1.5 disabled:opacity-50"
+                            >
+                              <Undo2 size={13} />
+                              退回修改
+                            </button>
                           </>
                         )}
 
                         {/* 我发起的 */}
                         {tab === 'mine' && (
                           <>
-                            {isLegacy ? (
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteLegacy(item)}
-                                disabled={processing}
-                                className="px-3 py-1.5 rounded-lg bg-red-50 text-red-500 text-xs font-medium
-                                           hover:bg-red-100 border border-red-200 transition-colors
-                                           flex items-center gap-1.5 disabled:opacity-50"
-                              >
-                                <Trash2 size={13} />
-                                删除
-                              </button>
-                            ) : item.status === 'pending' ? (
+                            {item.status === 'pending' ? (
                               <button
                                 type="button"
                                 data-testid="oa-action-cancel"
@@ -2942,9 +2815,6 @@ export default function OAApproval() {
                         {detailData.request.type}
                       </span>
                       {statusBadge(detailData.request.status)}
-                      {detailData.request.source === 'legacy' && (
-                        <span className="px-1.5 py-0.5 rounded text-[10px] bg-slate-100 text-slate-500 border border-slate-200">旧版</span>
-                      )}
                     </div>
                     <div className="text-xs text-slate-500 space-y-1">
                       <p>发起人：{detailData.request.applicant_name || detailData.request.applicant_id}</p>
@@ -3172,7 +3042,6 @@ export default function OAApproval() {
 
                   {/* v20.21.0：退回态详情抽屉提供修改重提入口（支持动态表单与审批人） */}
                   {detailData.request.status === 'returned'
-                    && detailData.request.source !== 'legacy'
                     && (
                       String(authUser?.id ?? '') === String(detailData.request.applicant_id || '')
                       || tab === 'mine'

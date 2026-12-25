@@ -11228,34 +11228,15 @@ app.post('/api/oa/approvals', authMiddleware, requireNonGuest, async (req, res) 
   }
 });
 
-// GET /api/oa/approvals — 获取审批列表
+// GET /api/oa/approvals — 旧版审批列表接口（v20.31.3 下线：保留空列表兼容旧客户端）
 app.get('/api/oa/approvals', authMiddleware, requireNonGuest, async (req, res) => {
-  try {
-    const client = supabaseAdmin || supabase;
-    const { tab } = req.query;
-    const userId = req.user?.userId || '';
-
-    let query = client
-      .from('oa_approvals')
-      .select('*, oa_attachments(id, file_name, oss_key, file_size)')
-      .order('created_at', { ascending: false });
-
-    if (tab === 'mine') {
-      query = query.eq('applicant_id', userId);
-    } else if (tab === 'pending') {
-      query = query.eq('status', 'pending');
-    }
-
-    const { data, error } = await query;
-    if (error) {
-      return res.status(500).json({ success: false, error: error.message });
-    }
-
-    res.json({ success: true, data: data || [] });
-  } catch (err) {
-    console.error('❌ [OA] 查询审批列表异常:', err.message);
-    res.status(500).json({ success: false, error: '查询审批列表失败' });
-  }
+  console.log('ℹ️ [OA] 旧版列表接口 /api/oa/approvals 已下线，返回空列表；请使用 /api/oa/approval-requests');
+  res.json({
+    success: true,
+    data: [],
+    deprecated: true,
+    message: '旧版审批列表接口已下线，请使用 /api/oa/approval-requests',
+  });
 });
 
 // PUT /api/oa/approvals/:id/approve — 通过审批
