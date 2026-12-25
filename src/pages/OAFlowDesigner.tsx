@@ -23,6 +23,7 @@ import {
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { useAuthUser } from '../components/AuthGate';
+import FormSchemaPreview from '../components/oa/FormSchemaPreview';
 import { useAppNavigation } from '../contexts/AppNavigationContext';
 import {
   allowedOpsForFieldType,
@@ -2140,93 +2141,101 @@ export default function OAFlowDesigner() {
 
         {/* Tab 2 表单设计 */}
         {editorTab === 2 && (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-sm font-semibold text-slate-800">表单字段设计</h3>
-                <p className="text-[11px] text-slate-400 mt-0.5">form_schema 为空时，发起审批将使用旧版 title / type / content 默认表单</p>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+            {/* 左栏：字段设计器 */}
+            <div className="space-y-4 min-w-0">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-800">表单字段设计</h3>
+                  <p className="text-[11px] text-slate-400 mt-0.5">form_schema 为空时，发起审批将使用旧版 title / type / content 默认表单</p>
+                </div>
+                <button
+                  type="button"
+                  data-testid="oa-flow-add-field"
+                  onClick={openAddField}
+                  className="px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-medium hover:bg-emerald-500 inline-flex items-center gap-1.5"
+                >
+                  <Plus size={14} /> 添加字段
+                </button>
               </div>
-              <button
-                type="button"
-                data-testid="oa-flow-add-field"
-                onClick={openAddField}
-                className="px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-medium hover:bg-emerald-500 inline-flex items-center gap-1.5"
-              >
-                <Plus size={14} /> 添加字段
-              </button>
-            </div>
 
-            {/* v20.18.0：排版提示 */}
-            <div className="rounded-xl border border-sky-100 bg-sky-50/60 px-4 py-3 text-[11px] text-sky-700 leading-relaxed">
-              列表形式按字段顺序排列，实际渲染时按列宽（colSpan）布局；6 为整行，3 为半行，2 为一行三列，1 为一行六列
-            </div>
-
-            {formFields.length === 0 ? (
-              <div className="bg-white rounded-2xl border border-dashed border-slate-300 py-14 text-center text-slate-400 text-sm">
-                暂未配置表单字段，发起审批时将使用旧版默认表单
+              {/* v20.18.0：排版提示 */}
+              <div className="rounded-xl border border-sky-100 bg-sky-50/60 px-4 py-3 text-[11px] text-sky-700 leading-relaxed">
+                列表形式按字段顺序排列，实际渲染时按列宽（colSpan）布局；6 为整行，3 为半行，2 为一行三列，1 为一行六列
               </div>
-            ) : (
-              <div className="space-y-2">
-                {formFields.map((field, index) => (
-                  <div key={`${field.key}-${index}`} data-testid={`oa-field-row-${field.key}`} className="bg-white rounded-xl border border-slate-200 px-4 py-3 flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <span className="size-8 shrink-0 rounded-lg bg-slate-100 text-slate-500 text-xs font-bold flex items-center justify-center">
-                        {FIELD_TYPES.find((t) => t.value === field.type)?.icon || '•'}
-                      </span>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-sm font-medium text-slate-800">{field.title}</span>
-                          <code className="text-[11px] text-slate-400 bg-slate-100 px-1.5 py-0.5 rounded">{field.key}</code>
-                          <span className="text-[11px] text-slate-500">{FIELD_TYPE_LABEL[field.type] || field.type}</span>
-                          <span
-                            data-testid={`oa-field-colspan-${field.key}`}
-                            className="text-[10px] px-1.5 py-0.5 rounded bg-sky-50 text-sky-600 border border-sky-100"
-                          >
-                            列宽：{normalizeColSpan(field.colSpan)}
-                          </span>
-                          {field.type === 'table' && (
+
+              {formFields.length === 0 ? (
+                <div className="bg-white rounded-2xl border border-dashed border-slate-300 py-14 text-center text-slate-400 text-sm">
+                  暂未配置表单字段，发起审批时将使用旧版默认表单
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {formFields.map((field, index) => (
+                    <div key={`${field.key}-${index}`} data-testid={`oa-field-row-${field.key}`} className="bg-white rounded-xl border border-slate-200 px-4 py-3 flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="size-8 shrink-0 rounded-lg bg-slate-100 text-slate-500 text-xs font-bold flex items-center justify-center">
+                          {FIELD_TYPES.find((t) => t.value === field.type)?.icon || '•'}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-sm font-medium text-slate-800">{field.title}</span>
+                            <code className="text-[11px] text-slate-400 bg-slate-100 px-1.5 py-0.5 rounded">{field.key}</code>
+                            <span className="text-[11px] text-slate-500">{FIELD_TYPE_LABEL[field.type] || field.type}</span>
                             <span
-                              data-testid={`oa-field-columns-count-${field.key}`}
-                              className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-100"
+                              data-testid={`oa-field-colspan-${field.key}`}
+                              className="text-[10px] px-1.5 py-0.5 rounded bg-sky-50 text-sky-600 border border-sky-100"
                             >
-                              {Array.isArray(field.columns) ? field.columns.length : 0} 列
+                              列宽：{normalizeColSpan(field.colSpan)}
                             </span>
+                            {field.type === 'table' && (
+                              <span
+                                data-testid={`oa-field-columns-count-${field.key}`}
+                                className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-100"
+                              >
+                                {Array.isArray(field.columns) ? field.columns.length : 0} 列
+                              </span>
+                            )}
+                            {field.required && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-50 text-red-500 border border-red-100">必填</span>
+                            )}
+                          </div>
+                          {OPTIONS_FIELD_TYPES.includes(field.type) && Array.isArray(field.options) && field.options.length > 0 && (
+                            <p className="text-[11px] text-slate-400 mt-1">选项：{field.options.join(' / ')}</p>
                           )}
-                          {field.required && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-50 text-red-500 border border-red-100">必填</span>
+                          {field.type === 'description' && field.placeholder && (
+                            <p className="text-[11px] text-slate-400 mt-1">说明：{field.placeholder}</p>
+                          )}
+                          {field.type === 'table' && Array.isArray(field.columns) && field.columns.length > 0 && (
+                            <p className="text-[11px] text-slate-400 mt-1">
+                              列：{field.columns.map((col) => `${col.title}(${FIELD_TYPE_LABEL[col.type] || col.type}${col.required ? '·必填' : ''})`).join(' / ')}
+                            </p>
                           )}
                         </div>
-                        {OPTIONS_FIELD_TYPES.includes(field.type) && Array.isArray(field.options) && field.options.length > 0 && (
-                          <p className="text-[11px] text-slate-400 mt-1">选项：{field.options.join(' / ')}</p>
-                        )}
-                        {field.type === 'description' && field.placeholder && (
-                          <p className="text-[11px] text-slate-400 mt-1">说明：{field.placeholder}</p>
-                        )}
-                        {field.type === 'table' && Array.isArray(field.columns) && field.columns.length > 0 && (
-                          <p className="text-[11px] text-slate-400 mt-1">
-                            列：{field.columns.map((col) => `${col.title}(${FIELD_TYPE_LABEL[col.type] || col.type}${col.required ? '·必填' : ''})`).join(' / ')}
-                          </p>
-                        )}
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button type="button" onClick={() => moveField(index, -1)} disabled={index === 0} className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 disabled:opacity-30" title="上移">
+                          <ArrowUp size={14} />
+                        </button>
+                        <button type="button" onClick={() => moveField(index, 1)} disabled={index === formFields.length - 1} className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 disabled:opacity-30" title="下移">
+                          <ArrowDown size={14} />
+                        </button>
+                        <button type="button" onClick={() => openEditField(index)} className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100" title="编辑">
+                          <Edit size={14} />
+                        </button>
+                        <button type="button" onClick={() => removeField(index)} className="p-1.5 rounded-lg text-red-400 hover:bg-red-50" title="删除">
+                          <Trash2 size={14} />
+                        </button>
                       </div>
                     </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button type="button" onClick={() => moveField(index, -1)} disabled={index === 0} className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 disabled:opacity-30" title="上移">
-                        <ArrowUp size={14} />
-                      </button>
-                      <button type="button" onClick={() => moveField(index, 1)} disabled={index === formFields.length - 1} className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 disabled:opacity-30" title="下移">
-                        <ArrowDown size={14} />
-                      </button>
-                      <button type="button" onClick={() => openEditField(index)} className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100" title="编辑">
-                        <Edit size={14} />
-                      </button>
-                      <button type="button" onClick={() => removeField(index)} className="p-1.5 rounded-lg text-red-400 hover:bg-red-50" title="删除">
-                        <Trash2 size={14} />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* 右栏：实时预览（v20.31.8） */}
+            <div className="min-w-0 lg:sticky lg:top-4">
+              <FormSchemaPreview schema={formFields} />
+            </div>
           </div>
         )}
 

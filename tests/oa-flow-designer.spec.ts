@@ -1347,4 +1347,120 @@ test.describe('审批流模板设计器 Phase A', () => {
       await hardDeleteFlow(request, Number(original.id));
     }
   });
+
+  // ============================================================
+  // v20.31.8：表单设计 Tab 实时预览（电脑端/手机端切换 + 只读）
+  // ============================================================
+  test('v20.31.8 表单设计实时预览：colSpan 布局 / 手机端单列 / 明细表格 / 删除同步', async ({ page }) => {
+    await page.context().addCookies([
+      { name: 'token', value: signJwt(ADMIN), domain: 'localhost', path: '/' },
+    ]);
+    await page.route('**/api/dingtalk/me', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          user: {
+            id: ADMIN.id,
+            userId: ADMIN.userId,
+            user_id: ADMIN.userId,
+            name: ADMIN.name,
+            role: 'super_admin',
+          },
+        }),
+      })
+    );
+    await page.route(/\/api\/oa\/approval-flow-defs\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [],
+          pagination: { page: 1, limit: 20, total: 0, totalPages: 1 },
+        }),
+      })
+    );
+    await page.route(/\/api\/oa\/approvers/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: [{ id: 4, name: '张新', department: '财务部', position: '经理' }] }),
+      })
+    );
+    await page.route(/\/api\/oa\/approval-roles$/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: [] }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await expandSidebarGroup(page, 'system');
+    await page.click('text=⚙️ 审批流设计');
+    await page.getByTestId('oa-flow-new').click();
+    await page.getByTestId('oa-flow-tab-2').click();
+
+    // 1) 预览面板可见，初始为空
+    const previewPanel = page.getByTestId('oa-form-preview-panel');
+    await expect(previewPanel).toBeVisible();
+    await expect(page.getByTestId('oa-form-preview-mode-desktop')).toBeVisible();
+    await expect(page.getByTestId('oa-form-preview-mode-mobile')).toBeVisible();
+    await expect(page.getByTestId('oa-form-preview-empty')).toBeVisible();
+
+    // 2) 添加 text 字段 colSpan=3 → 预览占 3 列（只读）
+    await page.getByTestId('oa-flow-add-field').click();
+    await page.getByRole('button', { name: '单行文本' }).click();
+    await page.getByPlaceholder('例如：报销金额').fill('项目名称');
+    await page.getByPlaceholder('例如：amount').fill('project_name');
+    await page.getByTestId('oa-field-colspan').selectOption('3');
+    await page.getByPlaceholder('选填').fill('请输入项目名称');
+    await page.getByTestId('oa-field-save').click();
+
+    const textPreview = page.getByTestId('oa-form-preview-field-project_name');
+    await expect(textPreview).toBeVisible();
+    await expect(textPreview).toHaveAttribute('data-col-span', '3');
+    expect(await textPreview.evaluate((el) => (el as HTMLElement).style.gridColumn)).toContain('span 3');
+    await expect(textPreview.locator('input')).toBeDisabled();
+    await expect(textPreview.locator('input')).toHaveAttribute('placeholder', '请输入项目名称');
+    await page.screenshot({ path: 'test-results/mcp-v20.31.8/e2e-preview-desktop.png' });
+
+    // 3) 切换手机端 → 预览变单列（colSpan 强制 6）
+    await page.getByTestId('oa-form-preview-mode-mobile').click();
+    await expect(previewPanel).toHaveAttribute('data-device', 'mobile');
+    await expect(textPreview).toHaveAttribute('data-col-span', '6');
+    expect(await textPreview.evaluate((el) => (el as HTMLElement).style.gridColumn)).toContain('span 6');
+    await page.screenshot({ path: 'test-results/mcp-v20.31.8/e2e-preview-mobile.png' });
+    await page.getByTestId('oa-form-preview-mode-desktop').click();
+    await expect(textPreview).toHaveAttribute('data-col-span', '3');
+
+    // 4) 添加 table 字段 → 预览出现表头 + 一行空行 + 添加一行按钮（只读）
+    await page.getByTestId('oa-flow-add-field').click();
+    await page.getByRole('button', { name: '明细表格' }).click();
+    await page.getByPlaceholder('例如：报销金额').fill('费用明细');
+    await page.getByPlaceholder('例如：amount').fill('items');
+    await page.getByTestId('oa-table-col-title-0').fill('项目');
+    await page.getByTestId('oa-field-save').click();
+
+    const tablePreview = page.getByTestId('oa-form-preview-table-items');
+    await expect(page.getByTestId('oa-form-preview-field-items')).toBeVisible();
+    await expect(tablePreview).toBeVisible();
+    await expect(tablePreview.locator('thead')).toContainText('项目');
+    await expect(tablePreview.locator('tbody tr')).toHaveCount(1);
+    const addRowBtn = tablePreview.getByRole('button', { name: /添加一行/ });
+    await expect(addRowBtn).toBeVisible();
+    await expect(addRowBtn).toBeDisabled();
+    await page.screenshot({ path: 'test-results/mcp-v20.31.8/e2e-preview-table.png' });
+
+    // 5) 删除字段 → 预览同步消失
+    await page.getByTestId('oa-field-row-project_name').getByTitle('删除').click();
+    await expect(page.getByTestId('oa-form-preview-field-project_name')).toHaveCount(0);
+    await expect(page.getByTestId('oa-form-preview-field-items')).toBeVisible();
+    await page.screenshot({ path: 'test-results/mcp-v20.31.8/e2e-preview-after-delete.png' });
+
+    console.log('✅ 审批流表单设计实时预览 E2E 通过');
+  });
 });
