@@ -4,6 +4,7 @@ import {
   Plus, Edit, Trash2, X, Loader2, Search,
   Newspaper, Briefcase, Eye, Upload, ImageIcon,
 } from 'lucide-react';
+import DOMPurify from 'dompurify';
 import { supabase } from '../lib/supabase';
 
 // ============================================================
@@ -45,6 +46,27 @@ interface CaseForm {
 
 const EMPTY_NEWS: NewsForm = { title: '', cover_image: '', content: '' };
 const EMPTY_CASE: CaseForm = { title: '', cover_image: '', content: '', tags: '' };
+
+// ============================================================
+// v20.31.5：历史官网 HTML 正文识别 + 白名单清洗配置
+// 老数据（site_news / site_cases）content 为原官网 HTML；
+// 新增数据为纯文本，预览时按是否含 HTML 标签分别渲染。
+// ============================================================
+function isHtmlContent(content: string): boolean {
+  if (!content) return false;
+  return /<(p|div|span|img|h[1-6]|ul|ol|li|a|br|table|strong|em|b|i|u|dl|dt|dd)\b/i.test(content);
+}
+
+const SITE_HTML_ALLOWED_TAGS = [
+  'p', 'br', 'span', 'strong', 'em', 'b', 'i', 'u', 'div',
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'ul', 'ol', 'li', 'blockquote', 'img', 'a',
+  'table', 'thead', 'tbody', 'tr', 'td', 'th', 'dl', 'dt', 'dd',
+];
+
+const SITE_HTML_ALLOWED_ATTRS = [
+  'src', 'alt', 'title', 'href', 'class', 'style', 'width', 'height', 'align',
+];
 
 // ============================================================
 // 图片压缩（Canvas，最大宽度 1200px，JPEG quality 0.85）
@@ -489,6 +511,7 @@ export default function SiteContentManager({
               {(tab === 'news' ? filteredNews : filteredCases).map((item: any) => (
                 <div
                   key={item.id}
+                  data-testid={`site-content-item-${item.id}`}
                   className="bg-slate-50 border border-slate-200 rounded-xl p-4 hover:border-slate-300 hover:shadow-sm transition-all"
                 >
                   <div className="flex items-start justify-between gap-4">
@@ -664,6 +687,7 @@ export default function SiteContentManager({
                 {(tab === 'news' ? filteredNews : filteredCases).map((item: any) => (
                   <div
                     key={item.id}
+                    data-testid={`site-content-item-${item.id}`}
                     className="bg-slate-800/60 border border-slate-700/50 rounded-xl p-4 hover:border-purple-500/20 transition-colors"
                   >
                     <div className="flex items-start justify-between gap-4">
@@ -846,6 +870,15 @@ export default function SiteContentManager({
                 {/* 正文 */}
                 <div>
                   <label className="block text-sm text-slate-400 mb-1.5">正文</label>
+                  {isHtmlContent(tab === 'news' ? newsForm.content : caseForm.content) && (
+                    <div
+                      data-testid="site-content-html-hint"
+                      className="mb-2 flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-300"
+                    >
+                      <span>⚠️</span>
+                      <span>当前正文为历史 HTML 源码。请谨慎修改标签结构；新增内容建议输入纯文本。</span>
+                    </div>
+                  )}
                   <textarea
                     value={tab === 'news' ? newsForm.content : caseForm.content}
                     onChange={e => tab === 'news'
@@ -913,9 +946,29 @@ export default function SiteContentManager({
                   )}
                 </div>
                 <div className="border-t border-slate-700/50 pt-4">
-                  <p className="text-slate-300 text-sm leading-relaxed whitespace-pre-wrap">
-                    {previewItem.content || '(无正文内容)'}
-                  </p>
+                  {previewItem.content ? (
+                    isHtmlContent(previewItem.content) ? (
+                      <div
+                        data-testid="site-content-preview-html"
+                        className={`news-content text-slate-300 text-sm leading-relaxed${previewType === 'cases' ? ' case-content' : ''}`}
+                        dangerouslySetInnerHTML={{
+                          __html: DOMPurify.sanitize(previewItem.content, {
+                            ALLOWED_TAGS: SITE_HTML_ALLOWED_TAGS,
+                            ALLOWED_ATTR: SITE_HTML_ALLOWED_ATTRS,
+                          }),
+                        }}
+                      />
+                    ) : (
+                      <p
+                        data-testid="site-content-preview-text"
+                        className="text-slate-300 text-sm leading-relaxed whitespace-pre-wrap"
+                      >
+                        {previewItem.content}
+                      </p>
+                    )
+                  ) : (
+                    <p className="text-slate-500 text-sm">(无正文内容)</p>
+                  )}
                 </div>
               </div>
             </div>

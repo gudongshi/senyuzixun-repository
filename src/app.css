@@ -391,3 +391,149 @@
     animation: none;
   }
 }
+
+/* ============================================================
+   v20.31.5：官网管理预览弹窗 — 历史 HTML 正文渲染样式（深色主题）
+   ============================================================ */
+.news-content {
+  color: #cbd5e1; /* slate-300 */
+  line-height: 1.8;
+  font-size: 0.875rem;
+  word-break: break-word;
+}
+
+.news-content h1,
+.news-content h2,
+.news-content h3,
+.news-content h4,
+.news-content h5,
+.news-content h6 {
+  color: #f1f5f9; /* slate-100 */
+  font-weight: 600;
+  line-height: 1.35;
+  margin: 1.25rem 0 0.75rem;
+}
+
+.news-content h1 { font-size: 1.5rem; }
+.news-content h2 { font-size: 1.35rem; }
+.news-content h3 { font-size: 1.2rem; }
+.news-content h4 { font-size: 1.05rem; }
+
+.news-content p {
+  margin-bottom: 0.75rem;
+  line-height: 1.8;
+}
+
+.news-content strong {
+  color: #f1f5f9;
+}
+
+.news-content a {
+  color: #fbbf24; /* amber-400 */
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.news-content blockquote {
+  border-left: 3px solid rgba(245, 158, 11, 0.5);
+  padding-left: 1rem;
+  margin: 1rem 0;
+  color: #94a3b8;
+  font-style: italic;
+}
+
+.news-content ul,
+.news-content ol {
+  margin-bottom: 0.75rem;
+  padding-left: 1.5rem;
+}
+
+.news-content ul > li { list-style-type: disc; }
+.news-content ol > li { list-style-type: decimal; }
+.news-content li { margin-bottom: 0.35rem; }
+
+.news-content img {
+  display: block;
+  margin: 1rem auto;
+  max-width: 100%;
+  height: auto;
+  border-radius: 8px;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.25);
+}
+
+.news-content table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1rem 0;
+  font-size: 0.825rem;
+}
+
+.news-content th,
+.news-content td {
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+}
+
+.news-content th {
+  background: rgba(245, 158, 11, 0.1);
+  color: #fbbf24;
+  font-weight: 600;
+}
+
+/* 案例正文（case-params 参数网格） */
+.case-content .case-params {
+  margin-bottom: 1rem;
+}
+
+.case-content .param-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.5rem;
+}
+
+@media (max-width: 480px) {
+  .case-content .param-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.case-content .param-row {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 8px;
+  background: rgba(51, 65, 85, 0.6); /* slate-700/60 */
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.case-content .param-row dt {
+  flex-shrink: 0;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #fbbf24; /* amber-400 */
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.case-content .param-row dt::after {
+  content: "：";
+}
+
+.case-content .param-row dd {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: #e2e8f0; /* slate-200 */
+  word-break: break-word;
+}
+
+.case-content h3 {
+  color: #f1f5f9;
+  font-weight: 600;
+  margin: 1rem 0 0.5rem;
+}
+
+.case-content p {
+  margin-bottom: 0.75rem;
+}

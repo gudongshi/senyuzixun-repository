@@ -3591,8 +3591,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByTestId('nav-group-system')).toContainText('审批流设计');
     await page.getByTestId('nav-group-toggle-system').click();
 
-    // v20.31.4 版本号
-    await expect(page.getByText('System v20.31.4')).toBeVisible();
+    // v20.31.5 版本号
+    await expect(page.getByText('System v20.31.5')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
@@ -6354,5 +6354,144 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await page.screenshot({ path: 'test-results/mcp-v20.31.4/e2e-site-hub-cms.png', fullPage: true });
 
     console.log('✅ 冒烟测试通过：官网管理三平级 Tab + 弹窗修复正常');
+  });
+
+  // ============================================================
+  // v20.31.5：官网管理预览 — 历史 HTML 正文安全渲染 + 纯文本兼容 + 编辑提示
+  // ============================================================
+  test('官网管理 → 预览历史 HTML 正文渲染（白名单清洗）+ 纯文本正常 + 编辑提示', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+
+    const htmlNews = {
+      id: 9101,
+      title: 'E2E 老新闻 HTML 正文',
+      cover_image: '',
+      content: '<div class="artview_detail" setsid="article999"><p>E2E <strong>富文本</strong> 段落</p><p><img src="/news-images/news1_img0.jpg" width="567" height="378"></p><script>window.__xss=1</script><img src="x" onerror="window.__xss=2"></div>',
+      created_at: '2024-05-30T00:00:00.000Z',
+      updated_at: '2024-05-30T00:00:00.000Z',
+    };
+    const textNews = {
+      id: 9102,
+      title: 'E2E 新新闻纯文本正文',
+      cover_image: '',
+      content: '第一行纯文本\n第二行纯文本',
+      created_at: '2026-12-01T00:00:00.000Z',
+      updated_at: '2026-12-01T00:00:00.000Z',
+    };
+    const htmlCase = {
+      id: 9103,
+      title: 'E2E 案例 HTML 正文',
+      cover_image: '',
+      content: '<div class="case-params"><div class="param-grid"><div class="param-row"><dt>服务范围</dt><dd>项目管理</dd></div></div></div>',
+      tags: '监理',
+      created_at: '2026-12-01T00:00:00.000Z',
+      updated_at: '2026-12-01T00:00:00.000Z',
+    };
+    await page.route(/\/api\/site\/news\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: [htmlNews, textNews], total: 2, page: 1, limit: 10 }),
+      })
+    );
+    await page.route(/\/api\/site\/cases\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: [htmlCase], total: 1, page: 1, limit: 10 }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await expandSidebarGroup(page, 'business');
+    await page.getByTestId('nav-item-siteHub').click();
+
+    const previewModal = page.getByTestId('site-content-preview-modal');
+    const formModal = page.getByTestId('site-content-form-modal');
+
+    // 1) 老新闻（HTML content）→ 预览应渲染为真实 DOM，而不是源码文本
+    await page.getByTestId('site-content-item-9101').waitFor({ state: 'visible', timeout: 10000 });
+    await page.getByTestId('site-content-item-9101').getByRole('button', { name: '预览' }).click();
+    await expect(previewModal).toBeVisible();
+
+    const htmlBody = previewModal.getByTestId('site-content-preview-html');
+    await expect(htmlBody).toBeVisible();
+    await expect(htmlBody.locator('strong')).toContainText('富文本');
+    await expect(htmlBody.locator('p')).toHaveCount(2);
+    const previewImg = htmlBody.locator('img[src="/news-images/news1_img0.jpg"]');
+    await expect(previewImg).toHaveCount(1);
+    // 图片真实加载成功（/news-images/ 已同步到 public）
+    await expect.poll(
+      () => previewImg.evaluate((el: any) => el.naturalWidth),
+      { timeout: 10000 }
+    ).toBeGreaterThan(0);
+
+    // 不显示 HTML 源码
+    const htmlPreviewText = await previewModal.innerText();
+    expect(htmlPreviewText).not.toContain('<div class="artview_detail"');
+    expect(htmlPreviewText).not.toContain('<p>');
+    expect(htmlPreviewText).toContain('E2E 富文本 段落');
+
+    // XSS 白名单清洗：script / onerror 事件属性必须被移除
+    await expect(htmlBody.locator('script')).toHaveCount(0);
+    await expect(htmlBody.locator('[onerror]')).toHaveCount(0);
+    expect(await page.evaluate(() => (window as any).__xss)).toBeUndefined();
+
+    await page.screenshot({ path: 'test-results/mcp-v20.31.5/e2e-preview-html.png' });
+    await previewModal.locator('button').first().click();
+    await expect(previewModal).toHaveCount(0);
+
+    // 2) 新新闻（纯文本 content）→ 预览按纯文本显示，不渲染 HTML 分支
+    await page.getByTestId('site-content-item-9102').getByRole('button', { name: '预览' }).click();
+    await expect(previewModal).toBeVisible();
+    const textBody = previewModal.getByTestId('site-content-preview-text');
+    await expect(textBody).toBeVisible();
+    await expect(textBody).toHaveClass(/whitespace-pre-wrap/);
+    await expect(previewModal.getByTestId('site-content-preview-html')).toHaveCount(0);
+    await expect(textBody).toContainText('第一行纯文本');
+    await expect(textBody).toContainText('第二行纯文本');
+    expect(await textBody.innerText()).toContain('\n');
+    expect(await previewModal.innerText()).not.toContain('<p>');
+    await page.screenshot({ path: 'test-results/mcp-v20.31.5/e2e-preview-plaintext.png' });
+    await previewModal.locator('button').first().click();
+    await expect(previewModal).toHaveCount(0);
+
+    // 3) 编辑老新闻（HTML）→ 表单显示历史 HTML 提示 + textarea 保留原文
+    await page.getByTestId('site-content-item-9101').getByRole('button', { name: '编辑' }).click();
+    await expect(formModal).toBeVisible();
+    await expect(formModal.getByTestId('site-content-html-hint')).toBeVisible();
+    await expect(formModal.getByTestId('site-content-html-hint')).toContainText('当前正文为历史 HTML 源码');
+    await expect(formModal.locator('textarea')).toHaveValue(htmlNews.content);
+    await page.screenshot({ path: 'test-results/mcp-v20.31.5/e2e-edit-html-hint.png' });
+    await formModal.getByRole('button', { name: '取消' }).click();
+    await expect(formModal).toHaveCount(0);
+
+    // 4) 编辑新新闻（纯文本）→ 不显示历史 HTML 提示
+    await page.getByTestId('site-content-item-9102').getByRole('button', { name: '编辑' }).click();
+    await expect(formModal).toBeVisible();
+    await expect(formModal.getByTestId('site-content-html-hint')).toHaveCount(0);
+    await expect(formModal.locator('textarea')).toHaveValue(textNews.content);
+    await formModal.getByRole('button', { name: '取消' }).click();
+    await expect(formModal).toHaveCount(0);
+
+    // 5) 案例 HTML 正文同样走清洗渲染分支（带 case-content 样式类）
+    await page.getByTestId('site-hub-tab-cases').click();
+    await page.getByTestId('site-content-item-9103').waitFor({ state: 'visible', timeout: 10000 });
+    await page.getByTestId('site-content-item-9103').getByRole('button', { name: '预览' }).click();
+    await expect(previewModal).toBeVisible();
+    const caseBody = previewModal.getByTestId('site-content-preview-html');
+    await expect(caseBody).toBeVisible();
+    await expect(caseBody).toHaveClass(/case-content/);
+    await expect(caseBody.locator('dt')).toContainText('服务范围');
+    await expect(caseBody.locator('dd')).toContainText('项目管理');
+    expect(await previewModal.innerText()).not.toContain('<div class="case-params"');
+    await page.screenshot({ path: 'test-results/mcp-v20.31.5/e2e-preview-case-html.png' });
+    await previewModal.locator('button').first().click();
+    await expect(previewModal).toHaveCount(0);
+
+    console.log('✅ 冒烟测试通过：官网管理预览 HTML 清洗渲染 + 纯文本 + 编辑提示正常');
   });
 });

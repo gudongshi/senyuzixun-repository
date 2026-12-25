@@ -1,7 +1,7 @@
 {
   "name": "senyu-dashboard",
   "private": true,
-  "version": "20.31.4",
+  "version": "20.31.5",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -50,6 +50,7 @@
     "cmdk": "^1.1.1",
     "date-fns": "^4.1.0",
     "docx": "^9.16.2",
+    "dompurify": "^3.5.2",
     "echarts": "^5.4.3",
     "embla-carousel-react": "^8.6.0",
     "file-saver": "^2.0.5",
