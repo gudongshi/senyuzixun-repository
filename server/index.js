@@ -7535,6 +7535,182 @@ app.get('/api/dingtalk/contacts', authMiddleware, requireNonGuest, async (req, r
 // 钉钉视频会议管理接口
 // ============================================================
 
+// v20.31.7：会议安全加固（归属校验 / in-flight 去重 / 最小刷新间隔 / 缓存 TTL）
+const MEETING_REFRESH_MIN_INTERVAL_MS = 20000;
+const MEETING_CACHE_TTL_MS = 48 * 60 * 60 * 1000;
+const MEETING_CACHE_PREFIX = 'meeting_';
+const meetingRefreshInFlight = new Map(); // meetingId -> Promise
+const meetingRefreshAt = new Map(); // meetingId -> timestamp(ms)
+
+function parseMeetingCacheValue(rawValue) {
+  if (!rawValue) return null;
+  if (typeof rawValue === 'string') {
+    try {
+      return JSON.parse(rawValue);
+    } catch {
+      return null;
+    }
+  }
+  return rawValue;
+}
+
+function isMeetingCacheExpired(cacheValue, updatedAt) {
+  const createdRaw = cacheValue?.createdAt || updatedAt;
+  const createdMs = createdRaw ? Date.parse(createdRaw) : NaN;
+  if (!Number.isFinite(createdMs)) return false;
+  return Date.now() - createdMs > MEETING_CACHE_TTL_MS;
+}
+
+async function loadMeetingCache(meetingId) {
+  const key = `${MEETING_CACHE_PREFIX}${meetingId}`;
+  const { data: cacheData, error } = await supabase
+    .from('system_config')
+    .select('value, updated_at')
+    .eq('key', key)
+    .maybeSingle();
+  if (error) throw error;
+  if (!cacheData) return { status: 'missing', value: null };
+  const value = parseMeetingCacheValue(cacheData.value);
+  if (!value) return { status: 'missing', value: null };
+  if (isMeetingCacheExpired(value, cacheData.updated_at)) {
+    // 惰性清理过期缓存（定时清理任务之外的兜底）
+    try {
+      await supabase.from('system_config').delete().eq('key', key);
+    } catch (err) {
+      console.warn(`⚠️ 删除过期会议缓存失败: meetingId=${meetingId}, ${err.message}`);
+    }
+    meetingRefreshAt.delete(meetingId);
+    return { status: 'expired', value: null };
+  }
+  return { status: 'ok', value };
+}
+
+async function refreshMeetingCache(meetingId, cachedInfo) {
+  const accessToken = await getDingTalkAccessToken();
+  if (!accessToken) {
+    console.warn(`⚠️ 异步刷新会议状态失败: meetingId=${meetingId}, 无法获取钉钉 Access Token`);
+    return;
+  }
+  const dingInfo = await getDingTalkMeetingInfo(accessToken, meetingId);
+  const updatedValue = {
+    ...(cachedInfo || {}),
+    meetingId,
+    status: dingInfo.status || 'active',
+    participantCount: dingInfo.participantCount || 0,
+    joinUrl: dingInfo.joinUrl || cachedInfo?.joinUrl || '',
+    meetingCode: dingInfo.meetingCode || cachedInfo?.meetingCode || '',
+    lastRefreshedAt: new Date().toISOString(),
+  };
+  await supabase
+    .from('system_config')
+    .upsert({
+      key: `${MEETING_CACHE_PREFIX}${meetingId}`,
+      value: updatedValue,
+      updated_at: new Date().toISOString(),
+    });
+  console.log(`✅ 会议缓存已异步刷新: meetingId=${meetingId}`);
+}
+
+// 异步刷新钉钉最新状态：in-flight 去重 + 最小刷新间隔（不阻塞响应）
+function scheduleMeetingCacheRefresh(meetingId, cachedInfo) {
+  if (!meetingId) return false;
+  if (meetingRefreshInFlight.has(meetingId)) {
+    console.log(`📋 会议状态刷新进行中，复用 in-flight 请求: meetingId=${meetingId}`);
+    return false;
+  }
+  const now = Date.now();
+  const lastInMemory = meetingRefreshAt.get(meetingId) || 0;
+  const lastPersistedRaw = cachedInfo?.lastRefreshedAt ? Date.parse(cachedInfo.lastRefreshedAt) : 0;
+  const lastPersisted = Number.isFinite(lastPersistedRaw) ? lastPersistedRaw : 0;
+  const lastRefresh = Math.max(lastInMemory, lastPersisted);
+  if (now - lastRefresh < MEETING_REFRESH_MIN_INTERVAL_MS) {
+    console.log(`📋 会议状态刷新节流（<${MEETING_REFRESH_MIN_INTERVAL_MS / 1000}s）: meetingId=${meetingId}`);
+    return false;
+  }
+  meetingRefreshAt.set(meetingId, now);
+  const task = refreshMeetingCache(meetingId, cachedInfo)
+    .catch(err => {
+      console.warn(`⚠️ 异步刷新会议状态失败: meetingId=${meetingId}, error=${err.message}`);
+    })
+    .finally(() => {
+      meetingRefreshInFlight.delete(meetingId);
+    });
+  meetingRefreshInFlight.set(meetingId, task);
+  return true;
+}
+
+function getMeetingRequesterIds(user) {
+  return [user?.openId, user?.userId, user?.user_id]
+    .filter((v) => v !== undefined && v !== null && String(v).trim() !== '')
+    .map((v) => String(v));
+}
+
+function isMeetingCreator(user, cacheValue) {
+  const creator = cacheValue?.openId ? String(cacheValue.openId) : '';
+  if (!creator) return false;
+  return getMeetingRequesterIds(user).includes(creator);
+}
+
+// 会议访问权限：创建者 / 项目负责人 / super_admin
+// canViewLink：仅创建者与 super_admin 可获取 joinUrl / meetingCode（项目负责人仅见状态与人数）
+async function resolveMeetingAccess(user, cacheValue) {
+  const isAdmin = user?.role === 'super_admin';
+  const isCreator = isMeetingCreator(user, cacheValue);
+  if (isAdmin || isCreator) {
+    return { allowed: true, canViewLink: true, isCreator, isAdmin };
+  }
+
+  const projectId = cacheValue?.projectId;
+  const userName = String(user?.name || '').trim();
+  if (projectId && userName) {
+    try {
+      const { data: project, error } = await supabase
+        .from('projects')
+        .select('项目负责人, 实际项目负责人')
+        .eq('id', projectId)
+        .maybeSingle();
+      if (!error && project) {
+        const leader = String(project['项目负责人'] || '');
+        const actualLeader = String(project['实际项目负责人'] || '');
+        if (leader.includes(userName) || actualLeader.includes(userName)) {
+          return { allowed: true, canViewLink: false, isCreator: false, isAdmin: false };
+        }
+      }
+    } catch (err) {
+      console.warn(`⚠️ 会议归属校验查询项目负责人失败: projectId=${projectId}, error=${err.message}`);
+    }
+  }
+  return { allowed: false, canViewLink: false, isCreator: false, isAdmin: false };
+}
+
+async function cleanupExpiredMeetings() {
+  try {
+    const { data, error } = await supabase
+      .from('system_config')
+      .select('key, value, updated_at')
+      .like('key', `${MEETING_CACHE_PREFIX}%`);
+    if (error) throw error;
+    const expiredKeys = (data || [])
+      .filter((row) => isMeetingCacheExpired(parseMeetingCacheValue(row.value), row.updated_at))
+      .map((row) => row.key);
+    if (expiredKeys.length === 0) {
+      console.log('🧹 [Meeting] 过期会议缓存清理: 0 条');
+      return { deleted: 0 };
+    }
+    const { error: delError } = await supabase
+      .from('system_config')
+      .delete()
+      .in('key', expiredKeys);
+    if (delError) throw delError;
+    expiredKeys.forEach((key) => meetingRefreshAt.delete(key.slice(MEETING_CACHE_PREFIX.length)));
+    console.log(`🧹 [Meeting] 过期会议缓存清理: ${expiredKeys.length} 条`);
+    return { deleted: expiredKeys.length };
+  } catch (err) {
+    console.error('❌ [Meeting] 清理过期会议缓存失败:', err.message);
+    return { deleted: 0, error: err.message };
+  }
+}
+
 // 1. 创建视频会议
 app.post('/api/meeting/create', authMiddleware, requireNonGuest, async (req, res) => {
   try {
@@ -7647,91 +7823,53 @@ app.get('/api/meeting/status/:id', authMiddleware, requireNonGuest, async (req, 
     const meetingId = req.params.id;
     console.log(`📋 GET /api/meeting/status/${meetingId} - 查询会议状态`);
 
-    // 优先检查本地缓存
-    let cachedInfo = null;
+    let cacheState;
     try {
-      const { data: cacheData } = await supabase
-        .from('system_config')
-        .select('value')
-        .eq('key', `meeting_${meetingId}`)
-        .maybeSingle();
-      if (cacheData && cacheData.value) {
-        cachedInfo = cacheData.value;
-        console.log(`📋 会议状态命中缓存: meetingId=${meetingId}, status=${cachedInfo.status}`);
-      }
+      cacheState = await loadMeetingCache(meetingId);
     } catch (cacheErr) {
       console.warn(`⚠️ 读取会议缓存失败: ${cacheErr.message}`);
+      return res.status(500).json({ success: false, error: '读取会议缓存失败' });
     }
 
-    // 异步刷新钉钉最新状态（不阻塞响应）
-    getDingTalkAccessToken().then(accessToken => {
-      if (!accessToken) return;
-      return getDingTalkMeetingInfo(accessToken, meetingId).then(async (dingInfo) => {
-        const updatedValue = {
-          ...(cachedInfo || {}),
-          meetingId,
-          status: dingInfo.status || 'active',
-          participantCount: dingInfo.participantCount || 0,
-          joinUrl: dingInfo.joinUrl || cachedInfo?.joinUrl || '',
-          meetingCode: dingInfo.meetingCode || cachedInfo?.meetingCode || '',
-          lastRefreshedAt: new Date().toISOString(),
-        };
-        await supabase
-          .from('system_config')
-          .upsert({
-            key: `meeting_${meetingId}`,
-            value: updatedValue,
-            updated_at: new Date().toISOString(),
-          });
-        console.log(`✅ 会议缓存已异步刷新: meetingId=${meetingId}`);
-      }).catch(err => {
-        console.warn(`⚠️ 异步刷新会议状态失败: meetingId=${meetingId}, error=${err.message}`);
-      });
-    }).catch(err => {
-      console.warn(`⚠️ 异步刷新时获取 Token 失败: ${err.message}`);
-    });
+    if (cacheState.status !== 'ok') {
+      console.log(`📋 会议缓存不存在或已过期: meetingId=${meetingId}, state=${cacheState.status}`);
+      return res.status(404).json({ success: false, error: '会议不存在或已过期', code: 'MEETING_NOT_FOUND' });
+    }
+    const cachedInfo = cacheState.value;
+    console.log(`📋 会议状态命中缓存: meetingId=${meetingId}, status=${cachedInfo.status}`);
 
-    // 优先返回缓存状态
-    if (cachedInfo) {
+    // v20.31.7：归属校验（创建者 / 项目负责人 / super_admin）
+    const access = await resolveMeetingAccess(req.user, cachedInfo);
+    if (!access.allowed) {
+      console.warn(`⛔ 无权限访问会议: meetingId=${meetingId}, user=${req.user?.name || req.user?.openId || 'unknown'}`);
+      return res.status(403).json({ success: false, error: '无权限访问该会议', code: 'MEETING_FORBIDDEN' });
+    }
+
+    // 异步刷新钉钉最新状态（in-flight 去重 + 最小刷新间隔，不阻塞响应）
+    scheduleMeetingCacheRefresh(meetingId, cachedInfo);
+
+    // 非创建者（项目负责人）：只返回状态与参会人数，不返回 joinUrl / meetingCode
+    if (!access.canViewLink) {
       return res.json({
         success: true,
         data: {
           meetingId,
-          joinUrl: cachedInfo.joinUrl || '',
-          meetingCode: cachedInfo.meetingCode || '',
           status: cachedInfo.status || 'active',
           participantCount: cachedInfo.participantCount || 0,
-          startTime: cachedInfo.startTime || '',
-          endTime: cachedInfo.endTime || '',
         },
       });
     }
 
-    // 无缓存时实时查询钉钉
-    const accessToken = await getDingTalkAccessToken();
-    if (!accessToken) {
-      return res.status(500).json({ success: false, error: '钉钉认证失败，请稍后重试' });
-    }
-
-    let dingInfo;
-    try {
-      dingInfo = await getDingTalkMeetingInfo(accessToken, meetingId);
-    } catch (dingErr) {
-      const errMsg = dingErr.response?.data || dingErr.message;
-      console.error(`❌ 钉钉查询会议 API 失败: ${JSON.stringify(errMsg).slice(0, 500)}`);
-      return res.status(502).json({ success: false, error: `钉钉会议查询失败: ${dingErr.response?.data?.message || dingErr.message}` });
-    }
-
-    res.json({
+    return res.json({
       success: true,
       data: {
         meetingId,
-        joinUrl: dingInfo.joinUrl || '',
-        meetingCode: dingInfo.meetingCode || '',
-        status: dingInfo.status || 'active',
-        participantCount: dingInfo.participantCount || 0,
-        startTime: dingInfo.startTime || '',
-        endTime: dingInfo.endTime || '',
+        joinUrl: cachedInfo.joinUrl || '',
+        meetingCode: cachedInfo.meetingCode || '',
+        status: cachedInfo.status || 'active',
+        participantCount: cachedInfo.participantCount || 0,
+        startTime: cachedInfo.startTime || '',
+        endTime: cachedInfo.endTime || '',
       },
     });
   } catch (err) {
@@ -7745,6 +7883,27 @@ app.post('/api/meeting/close/:id', authMiddleware, requireNonGuest, async (req, 
   try {
     const meetingId = req.params.id;
     console.log(`📋 POST /api/meeting/close/${meetingId} - 关闭视频会议`);
+
+    let cacheState;
+    try {
+      cacheState = await loadMeetingCache(meetingId);
+    } catch (cacheErr) {
+      console.warn(`⚠️ 读取会议缓存失败: ${cacheErr.message}`);
+      return res.status(500).json({ success: false, error: '读取会议缓存失败' });
+    }
+
+    if (cacheState.status !== 'ok') {
+      console.log(`📋 会议缓存不存在或已过期: meetingId=${meetingId}, state=${cacheState.status}`);
+      return res.status(404).json({ success: false, error: '会议不存在或已过期', code: 'MEETING_NOT_FOUND' });
+    }
+    const cachedInfo = cacheState.value;
+
+    // v20.31.7：归属校验（创建者 / 项目负责人 / super_admin）
+    const access = await resolveMeetingAccess(req.user, cachedInfo);
+    if (!access.allowed) {
+      console.warn(`⛔ 无权限关闭会议: meetingId=${meetingId}, user=${req.user?.name || req.user?.openId || 'unknown'}`);
+      return res.status(403).json({ success: false, error: '无权限访问该会议', code: 'MEETING_FORBIDDEN' });
+    }
 
     const accessToken = await getDingTalkAccessToken();
     if (!accessToken) {
@@ -7775,14 +7934,8 @@ app.post('/api/meeting/close/:id', authMiddleware, requireNonGuest, async (req, 
 
     // 更新本地缓存状态为已关闭
     try {
-      const { data: cacheData } = await supabase
-        .from('system_config')
-        .select('value')
-        .eq('key', `meeting_${meetingId}`)
-        .maybeSingle();
-
       const updatedValue = {
-        ...(cacheData?.value || {}),
+        ...(cachedInfo || {}),
         meetingId,
         status: 'closed',
         closedAt: new Date().toISOString(),
@@ -7791,7 +7944,7 @@ app.post('/api/meeting/close/:id', authMiddleware, requireNonGuest, async (req, 
       await supabase
         .from('system_config')
         .upsert({
-          key: `meeting_${meetingId}`,
+          key: `${MEETING_CACHE_PREFIX}${meetingId}`,
           value: updatedValue,
           updated_at: new Date().toISOString(),
         });
@@ -13954,6 +14107,18 @@ cron.schedule('0 2 * * *', async () => {
   console.log('⏰ 定时任务启动：全量同步项目数据到钉钉 AI 表格');
   await syncAllProjectsToAITable();
 });
+
+// ============================================================
+// v20.31.7：每天北京时间 03:15 清理过期会议缓存（TTL 48 小时）
+// ============================================================
+cron.schedule(
+  '15 3 * * *',
+  async () => {
+    console.log('⏰ 定时任务启动：清理过期会议缓存');
+    await cleanupExpiredMeetings();
+  },
+  { scheduled: true, timezone: 'Asia/Shanghai' },
+);
 
 // ══════════════════════════════════════════════════════════════
 // v16.8.4: 全局错误处理器（必须放在所有路由之后）

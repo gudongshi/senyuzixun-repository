@@ -735,16 +735,6 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
   const [meetingTitle, setMeetingTitle] = useState('');
   const [meetingDuration, setMeetingDuration] = useState(60);
 
-  // ---- 连线现场模式切换 ----
-  const [liveMode, setLiveMode] = useState<'meeting' | 'stream'>('meeting');
-  const [streamStatus, setStreamStatus] = useState<'idle' | 'loading' | 'playing' | 'disconnected'>('idle');
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [isMuted, setIsMuted] = useState(false);
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const flvPlayerRef = useRef<any>(null);
-  const disconnectTimerRef = useRef<NodeJS.Timeout | null>(null);
-  const userPausedRef = useRef(false);
-
   // ---- 任务效能组织切换 ----
   const [rankingOrganization, setRankingOrganization] = useState<'森宇' | '风控中心'>('森宇');
 
@@ -1766,95 +1756,13 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
   // ============================================================
   // 会议管理（连线现场）处理函数
   // ============================================================
-
-  // flv.js 播放器初始化/销毁（现场视频流模式）
-  useEffect(() => {
-    if (liveMode === 'stream' && !flvPlayerRef.current && videoRef.current) {
-      console.log('📋 初始化 flv.js 播放器...');
-      import('flv.js').then(flvjs => {
-        if (flvjs.default.isSupported()) {
-          console.log('✅ flv.js 已支持，创建播放器');
-          const player = flvjs.default.createPlayer({
-            type: 'flv',
-            url: 'https://play.senyuzixun.com/live/site.flv?auth_key=1786065914-0-0-703a9996907763ab722bbe8fcf7a5a52',
-            isLive: true,
-            enableWorker: true,
-            enableStashBuffer: true,
-            stashInitialSize: 32,
-            lazyLoad: true,
-            lazyLoadMaxDuration: 0.5,
-            deferLoadAfterSourceOpen: false,
-            autoCleanupSourceBuffer: true,
-          });
-          player.attachMediaElement(videoRef.current!);
-          player.load();
-          player.play(); // 确保自动播放
-          flvPlayerRef.current = player;
-          setStreamStatus('loading');
-          setIsPlaying(true); // 默认自动播放
-          console.log('📋 flv.js 播放器开始加载...');
-          player.on('statistics_info', () => {
-            console.log('✅ 视频流数据到达');
-            setStreamStatus('playing');
-            // 仅在用户未手动暂停时才更新为播放状态
-            if (!userPausedRef.current) {
-              setIsPlaying(true);
-            }
-            // 延长超时时间至 10 秒，避免短时波动误判断流
-            if (disconnectTimerRef.current) {
-              clearTimeout(disconnectTimerRef.current);
-            }
-            disconnectTimerRef.current = setTimeout(() => {
-              console.warn('⚠️ 10秒未收到流数据，判定为断流');
-              setStreamStatus('disconnected');
-              setIsPlaying(false);
-              userPausedRef.current = false; // 断流后重置标志
-              // 注意：不主动 pause()，只标记状态，让用户通过 UI 控制
-            }, 10000);
-          });
-          player.on('error', () => {
-            console.error('❌ flv.js 播放器错误');
-            if (disconnectTimerRef.current) {
-              clearTimeout(disconnectTimerRef.current);
-              disconnectTimerRef.current = null;
-            }
-            setStreamStatus('disconnected');
-            setIsPlaying(false);
-            userPausedRef.current = false; // 错误后重置标志
-            // 注意：不主动 pause()，只标记状态，让用户通过 UI 控制
-          });
-        } else {
-          console.warn('⚠️ flv.js 不被当前浏览器支持');
-        }
-      }).catch(err => {
-        console.error('❌ flv.js 动态导入失败:', err.message);
-      });
-    }
-
-    return () => {
-      if (disconnectTimerRef.current) {
-        clearTimeout(disconnectTimerRef.current);
-        disconnectTimerRef.current = null;
-      }
-      if (flvPlayerRef.current) {
-        console.log('📋 销毁 flv.js 播放器');
-        flvPlayerRef.current.pause();
-        flvPlayerRef.current.destroy();
-        flvPlayerRef.current = null;
-        setStreamStatus('idle');
-        setIsPlaying(false);
-      }
-    };
-  }, [liveMode]);
+  // v20.31.7：移除现场视频流（直播）模式，仅保留钉钉视频会议
 
   // 打开会议模态框
   const handleOpenMeetingModal = () => {
     setMeetingModalOpen(true);
     setMeetingInfo(null);
     setMeetingLoading(false);
-    setStreamStatus('idle');
-    setIsPlaying(false);
-    userPausedRef.current = false;
     if (selectedProjectId) {
       const project = projects.find(p => p.id === selectedProjectId);
       setMeetingTitle(project ? `${project.projectName} - 现场连线` : '');
@@ -2346,20 +2254,10 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
           {/* Overlay */}
           <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50" onClick={() => {
             setMeetingModalOpen(false);
-            // 关闭模态框时清除轮询和暂停视频流
+            // 关闭模态框时清除轮询
             if (meetingStatusTimer) {
               clearInterval(meetingStatusTimer);
               setMeetingStatusTimer(null);
-            }
-            if (disconnectTimerRef.current) {
-              clearTimeout(disconnectTimerRef.current);
-              disconnectTimerRef.current = null;
-            }
-            userPausedRef.current = false;
-            if (flvPlayerRef.current) {
-              flvPlayerRef.current.pause();
-              setIsPlaying(false);
-              setStreamStatus('idle');
             }
           }} />
 
@@ -2378,16 +2276,6 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
                     clearInterval(meetingStatusTimer);
                     setMeetingStatusTimer(null);
                   }
-                  if (disconnectTimerRef.current) {
-                    clearTimeout(disconnectTimerRef.current);
-                    disconnectTimerRef.current = null;
-                  }
-                  userPausedRef.current = false;
-                  if (flvPlayerRef.current) {
-                    flvPlayerRef.current.pause();
-                    setIsPlaying(false);
-                    setStreamStatus('idle');
-                  }
                 }}
                 className="w-8 h-8 rounded-full border border-red-400/50 text-red-400 hover:bg-red-500/20 hover:border-red-300 transition-all duration-300 flex items-center justify-center"
               >
@@ -2397,33 +2285,6 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
 
             {/* Body */}
             <div className="p-5 space-y-4">
-              {/* 模式切换 Tab */}
-              <div className="flex gap-2 mb-4 border-b border-slate-700/50">
-                <button
-                  onClick={() => setLiveMode('meeting')}
-                  className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 ${
-                    liveMode === 'meeting'
-                      ? 'border-red-500 text-red-400'
-                      : 'border-transparent text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  📹 钉钉视频会议
-                </button>
-                <button
-                  onClick={() => setLiveMode('stream')}
-                  className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 ${
-                    liveMode === 'stream'
-                      ? 'border-red-500 text-red-400'
-                      : 'border-transparent text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  📡 现场视频流
-                </button>
-              </div>
-
-              {/* 钉钉视频会议模式 */}
-              {liveMode === 'meeting' && (
-                <>
               {/* 未创建会议时显示表单 */}
               {!meetingInfo && (
                 <>
@@ -2576,16 +2437,6 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
                             clearInterval(meetingStatusTimer);
                             setMeetingStatusTimer(null);
                           }
-                          if (disconnectTimerRef.current) {
-                            clearTimeout(disconnectTimerRef.current);
-                            disconnectTimerRef.current = null;
-                          }
-                          userPausedRef.current = false;
-                          if (flvPlayerRef.current) {
-                            flvPlayerRef.current.pause();
-                            setIsPlaying(false);
-                            setStreamStatus('idle');
-                          }
                         }}
                         className="flex-1 flex items-center justify-center gap-2 py-2.5 rounded-lg bg-gradient-to-r from-red-600 to-red-500 text-white font-semibold text-sm hover:from-red-500 hover:to-red-400 transition-all duration-300 shadow-lg shadow-red-500/30"
                       >
@@ -2593,118 +2444,6 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
                         结束会议
                       </button>
                     )}
-                  </div>
-                </div>
-              )}
-                </>
-              )}
-
-              {/* 现场视频流模式 */}
-              {liveMode === 'stream' && (
-                <div className="space-y-3">
-                  {/* 播放器 */}
-                  <div className="relative bg-black rounded-lg overflow-hidden aspect-video">
-                    <video
-                      ref={videoRef}
-                      className="w-full h-full"
-                      playsInline
-                      muted={isMuted}
-                    />
-                    {/* 状态覆盖层 */}
-                    {streamStatus === 'loading' && (
-                      <div className="absolute inset-0 flex items-center justify-center bg-black/70">
-                        <Loader2 className="size-10 text-cyan-400 animate-spin" />
-                        <span className="ml-3 text-slate-300">加载直播流...</span>
-                      </div>
-                    )}
-                    {streamStatus === 'disconnected' && (
-                      <div className="absolute inset-0 flex items-center justify-center bg-black/70">
-                        <div className="text-center">
-                          <div className="text-red-400 text-4xl mb-2">📡</div>
-                          <p className="text-slate-300">现场信号已断开</p>
-                          <p className="text-slate-500 text-xs mt-1">请确认现场推流是否正常</p>
-                          <button
-                            onClick={() => {
-                              if (flvPlayerRef.current) {
-                                console.log('📋 手动重连视频流...');
-                                flvPlayerRef.current.load();
-                                setStreamStatus('loading');
-                                setIsPlaying(true);
-                              }
-                            }}
-                            className="mt-3 px-4 py-1.5 rounded-lg bg-cyan-600 text-white text-sm hover:bg-cyan-500 transition-colors"
-                          >
-                            🔄 重新连接
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                    {streamStatus === 'idle' && (
-                      <div className="absolute inset-0 flex items-center justify-center bg-black/70">
-                        <div className="text-center">
-                          <div className="text-slate-500 text-4xl mb-2">📺</div>
-                          <p className="text-slate-400">等待直播流</p>
-                          <p className="text-slate-500 text-xs mt-1">请现场人员启动推流</p>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* 控制栏 */}
-                  <div className="flex items-center gap-3">
-                    <button
-                      onClick={() => {
-                        if (flvPlayerRef.current) {
-                          // 无论播放/暂停，先清除断流计时器，避免覆盖用户操作
-                          if (disconnectTimerRef.current) {
-                            clearTimeout(disconnectTimerRef.current);
-                            disconnectTimerRef.current = null;
-                          }
-                          if (isPlaying) {
-                            flvPlayerRef.current.pause();
-                            userPausedRef.current = true;
-                          } else {
-                            flvPlayerRef.current.play();
-                            userPausedRef.current = false;
-                          }
-                          setIsPlaying(!isPlaying);
-                        }
-                      }}
-                      className="px-4 py-1.5 rounded-lg bg-slate-700 text-slate-200 text-sm hover:bg-slate-600 transition-colors"
-                    >
-                      {isPlaying ? '⏸ 暂停' : '▶ 播放'}
-                    </button>
-                    <button
-                      onClick={() => setIsMuted(!isMuted)}
-                      className="px-4 py-1.5 rounded-lg bg-slate-700 text-slate-200 text-sm hover:bg-slate-600 transition-colors"
-                    >
-                      {isMuted ? '🔇 取消静音' : '🔊 静音'}
-                    </button>
-                    <button
-                      onClick={() => {
-                        if (videoRef.current) {
-                          if (document.fullscreenElement) {
-                            document.exitFullscreen();
-                          } else {
-                            videoRef.current.requestFullscreen();
-                          }
-                        }
-                      }}
-                      className="px-4 py-1.5 rounded-lg bg-slate-700 text-slate-200 text-sm hover:bg-slate-600 transition-colors"
-                    >
-                      ⛶ 全屏
-                    </button>
-                    <span className="text-xs text-slate-500 ml-auto">
-                      状态: {streamStatus === 'playing' ? '🟢 播放中' : streamStatus === 'loading' ? '🟡 加载中' : streamStatus === 'disconnected' ? '🔴 已断开' : '⚪ 待连接'}
-                    </span>
-                  </div>
-
-                  {/* 推流提示 */}
-                  <div className="bg-slate-700/30 border border-slate-600/30 rounded-lg p-3">
-                    <p className="text-xs text-slate-400">
-                      📋 如需切换现场画面，请现场人员使用 Larix Broadcaster 或钉钉三方推流功能，
-                      推流地址：<span className="text-cyan-400 font-mono">rtmp://push.senyuzixun.com/live/site?auth_key=1785913086-0-0-6e2068f233e268cf3fcb7a625477af22</span>
-                    </p>
                   </div>
                 </div>
               )}
@@ -2884,7 +2623,7 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
           </div>
         </>
       )}
-    <div className="text-[10px] text-slate-600 text-center py-2">森宇集团 · 项目指挥大屏 · System v20.31.6</div>
+    <div className="text-[10px] text-slate-600 text-center py-2">森宇集团 · 项目指挥大屏 · System v20.31.7</div>
     </div>
   );
 }
