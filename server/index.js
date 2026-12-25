@@ -7808,56 +7808,15 @@ app.post('/api/meeting/close/:id', authMiddleware, requireNonGuest, async (req, 
   }
 });
 
-// 4. 钉钉事件回调接收地址（无需认证）
-app.post('/api/meeting/callback', async (req, res) => {
-  try {
-    console.log('📋 POST /api/meeting/callback - 钉钉会议事件回调');
-    console.log('📦 回调数据:', JSON.stringify(req.body).slice(0, 500));
-
-    const eventData = req.body;
-    // 处理会议状态变更事件
-    if (eventData && eventData.conferenceId) {
-      const meetingId = eventData.conferenceId;
-      const eventType = eventData.eventType || 'unknown';
-
-      console.log(`📋 会议事件: meetingId=${meetingId}, eventType=${eventType}`);
-
-      // 更新本地缓存
-      try {
-        const { data: cacheData } = await supabase
-          .from('system_config')
-          .select('value')
-          .eq('key', `meeting_${meetingId}`)
-          .maybeSingle();
-
-        const updatedValue = {
-          ...(cacheData?.value || {}),
-          meetingId,
-          status: eventData.status || 'updated',
-          participantCount: eventData.participantCount || 0,
-          lastEventAt: new Date().toISOString(),
-          lastEventType: eventType,
-        };
-
-        await supabase
-          .from('system_config')
-          .upsert({
-            key: `meeting_${meetingId}`,
-            value: updatedValue,
-            updated_at: new Date().toISOString(),
-          });
-        console.log(`✅ 会议回调缓存已更新: meetingId=${meetingId}, eventType=${eventType}`);
-      } catch (cacheErr) {
-        console.warn(`⚠️ 回调更新缓存失败: ${cacheErr.message}`);
-      }
-    }
-
-    // 钉钉回调要求返回加密的 "success"
-    res.json({ success: true });
-  } catch (err) {
-    console.error('❌ 会议回调处理失败:', err.message);
-    res.status(500).json({ success: false, error: err.message });
-  }
+// 4. 钉钉事件回调（v20.31.6 已下线：原端点无鉴权/无验签/无 AES 解密，匿名可篡改 meeting_* 缓存）
+// 保留带日志的 404 以利于排查；确认钉钉后台无回调订阅后可整段删除
+app.post('/api/meeting/callback', (req, res) => {
+  console.log('⚠️ [Meeting] /api/meeting/callback 已下线——v20.31.6 安全清理（原端点无鉴权无验签）');
+  return res.status(404).json({
+    success: false,
+    error: '会议回调端点已下线',
+    code: 'MEETING_CALLBACK_DEPRECATED',
+  });
 });
 
 // ============================================================

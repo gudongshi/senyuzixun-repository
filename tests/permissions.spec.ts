@@ -228,12 +228,21 @@ test.describe('v20.26.0 WBS 鉴权范围修复', () => {
     expect(resp.status()).toBe(404);
   });
 
-  test('无 token POST /api/meeting/callback → 不是 401', async ({ request }) => {
-    const resp = await request.post('/api/meeting/callback', {
-      data: {},
+  // v20.31.6: 会议回调端点已下线——匿名/带 token 请求均应返回 404
+  test('会议回调端点已下线 → 匿名/带 token POST /api/meeting/callback 均 404', async ({ request }) => {
+    const anon = await request.post('/api/meeting/callback', {
+      data: { conferenceId: 'test', status: 'closed' },
     });
-    expect(resp.status()).not.toBe(401);
-    expect(resp.status()).not.toBe(403);
+    expect(anon.status()).toBe(404);
+    const anonJson = await anon.json();
+    expect(anonJson.success).toBe(false);
+    expect(anonJson.code).toBe('MEETING_CALLBACK_DEPRECATED');
+
+    const authed = await request.post('/api/meeting/callback', {
+      headers: auth({ role: 'user' }),
+      data: { conferenceId: 'test', status: 'closed' },
+    });
+    expect(authed.status()).toBe(404);
   });
 
   test('guest token 调 WBS 路由 → 403', async ({ request }) => {
