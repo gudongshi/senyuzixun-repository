@@ -3591,8 +3591,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByTestId('nav-group-system')).toContainText('审批流设计');
     await page.getByTestId('nav-group-toggle-system').click();
 
-    // v20.31.8 版本号
-    await expect(page.getByText('System v20.31.8')).toBeVisible();
+    // v20.31.9 版本号
+    await expect(page.getByText('System v20.31.9')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
@@ -6493,5 +6493,82 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(previewModal).toHaveCount(0);
 
     console.log('✅ 冒烟测试通过：官网管理预览 HTML 清洗渲染 + 纯文本 + 编辑提示正常');
+  });
+
+  // ============================================================
+  // v20.31.9：会议在钉钉侧结束后，前端轮询同步为已关闭并停止轮询
+  // ============================================================
+  test('连线现场 → 轮询到会议 closed 后状态同步为已关闭并停止轮询', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await page.addInitScript(() => { window.open = () => null; });
+
+    let statusRequestCount = 0;
+    await page.route('**/api/meeting/create', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: {
+            meetingId: 'e2e-meeting-closed',
+            joinUrl: 'https://example.test/join',
+            meetingCode: '654321',
+            status: 'active',
+            participantCount: 0,
+          },
+        }),
+      })
+    );
+    await page.route('**/api/meeting/status/e2e-meeting-closed', (route) => {
+      statusRequestCount += 1;
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: {
+            meetingId: 'e2e-meeting-closed',
+            joinUrl: 'https://example.test/join',
+            meetingCode: '654321',
+            status: 'closed',
+            participantCount: 0,
+          },
+        }),
+      });
+    });
+
+    await page.goto('http://localhost:5173/', { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: '任务总览' }).waitFor({ state: 'visible', timeout: 15000 });
+    await page.getByRole('button', { name: '任务总览' }).click();
+    await page.getByRole('button', { name: '连线现场' }).click();
+    const modal = page.locator('div.fixed.z-50').filter({ hasText: '连线现场' });
+    const select = modal.locator('select');
+    // 等待项目列表加载（/api/projects）
+    await expect.poll(() => select.locator('option').count(), { timeout: 10000 }).toBeGreaterThan(1);
+    const firstProjectValue = await select.locator('option').evaluateAll((opts) => {
+      const found = opts.find((o) => (o as HTMLOptionElement).value);
+      return found ? (found as HTMLOptionElement).value : '';
+    });
+    expect(firstProjectValue).not.toBe('');
+    await select.selectOption(firstProjectValue);
+    await modal.getByRole('button', { name: '创建并连线' }).click();
+
+    // 创建后先显示进行中 + 会议号，等待 10s 轮询返回 closed
+    await expect(modal.getByText('654321')).toBeVisible({ timeout: 10000 });
+    await expect(modal.getByText('已关闭', { exact: true })).toBeVisible({ timeout: 15000 });
+    await expect(modal.getByRole('button', { name: '结束会议' })).toHaveCount(0);
+    await expect(modal.getByRole('button', { name: /复制入会链接/ })).toHaveCount(0);
+    const countAfterClosed = statusRequestCount;
+    expect(countAfterClosed).toBeGreaterThanOrEqual(1);
+
+    // 关闭后停止轮询
+    await page.waitForTimeout(11000);
+    expect(statusRequestCount).toBe(countAfterClosed);
+
+    await page.screenshot({ path: 'test-results/mcp-v20.31.9/e2e-meeting-closed-sync.png' });
+    console.log('✅ 冒烟测试通过：会议结束状态轮询同步 + 停止轮询');
   });
 });

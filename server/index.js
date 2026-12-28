@@ -23,6 +23,7 @@ const { createClient } = require('@supabase/supabase-js');
 const ws = require('ws');
 const cron = require('node-cron');
 const { requirePermission, requireNonGuest, requireSuperAdmin } = require('./permissions');
+const { normalizeDingTalkMeetingInfo } = require('./meetingInfo');
 
 // ============================================================
 // AI 表格配置（钉钉 AI 表格同步）
@@ -796,8 +797,12 @@ async function getDingTalkMeetingInfo(accessToken, meetingId) {
       timeout: 30000,
     }
   );
-  console.log(`✅ 会议信息查询成功: meetingId=${meetingId}, status=${response.data.status}`);
-  return response.data;
+  // v20.31.9：钉钉实际返回 { confInfo: { status: 0|1|2, activeNum, externalLinkUrl, roomCode, ... } }
+  const info = normalizeDingTalkMeetingInfo(response.data);
+  console.log(
+    `✅ 会议信息查询成功: meetingId=${meetingId}, rawStatus=${info.rawStatus}, status=${info.status}, participantCount=${info.participantCount}, hasConfInfo=${info.hasConfInfo}`
+  );
+  return info;
 }
 
 // 关闭钉钉会议
@@ -7592,23 +7597,36 @@ async function refreshMeetingCache(meetingId, cachedInfo) {
     return;
   }
   const dingInfo = await getDingTalkMeetingInfo(accessToken, meetingId);
+  // v20.31.9：使用归一化后的 status（0/2→active，1→closed），未知时不覆盖缓存旧状态
+  const nextStatus = dingInfo.status || cachedInfo?.status || 'active';
   const updatedValue = {
     ...(cachedInfo || {}),
     meetingId,
-    status: dingInfo.status || 'active',
-    participantCount: dingInfo.participantCount || 0,
+    status: nextStatus,
+    participantCount:
+      dingInfo.participantCount !== null && dingInfo.participantCount !== undefined
+        ? dingInfo.participantCount
+        : (cachedInfo?.participantCount || 0),
     joinUrl: dingInfo.joinUrl || cachedInfo?.joinUrl || '',
     meetingCode: dingInfo.meetingCode || cachedInfo?.meetingCode || '',
+    startTime: dingInfo.startTime || cachedInfo?.startTime || '',
+    endTime: dingInfo.endTime || cachedInfo?.endTime || '',
     lastRefreshedAt: new Date().toISOString(),
   };
-  await supabase
+  if (nextStatus === 'closed' && !updatedValue.closedAt) {
+    updatedValue.closedAt = dingInfo.endTime || new Date().toISOString();
+  }
+  const { error: cacheError } = await supabase
     .from('system_config')
     .upsert({
       key: `${MEETING_CACHE_PREFIX}${meetingId}`,
       value: updatedValue,
       updated_at: new Date().toISOString(),
-    });
-  console.log(`✅ 会议缓存已异步刷新: meetingId=${meetingId}`);
+    }, { onConflict: 'key' });
+  if (cacheError) throw cacheError;
+  console.log(
+    `✅ 会议缓存已异步刷新: meetingId=${meetingId}, rawStatus=${dingInfo.rawStatus}, status=${nextStatus}, participantCount=${updatedValue.participantCount}`
+  );
 }
 
 // 异步刷新钉钉最新状态：in-flight 去重 + 最小刷新间隔（不阻塞响应）
@@ -7788,13 +7806,14 @@ app.post('/api/meeting/create', authMiddleware, requireNonGuest, async (req, res
     };
 
     try {
-      await supabase
+      const { error: cacheError } = await supabase
         .from('system_config')
         .upsert({
           key: `meeting_${meetingId}`,
           value: cacheValue,
           updated_at: new Date().toISOString(),
-        });
+        }, { onConflict: 'key' });
+      if (cacheError) throw cacheError;
       console.log(`✅ 会议信息已缓存: key=meeting_${meetingId}`);
     } catch (cacheErr) {
       console.warn(`⚠️ 会议信息缓存失败（不影响创建结果）: ${cacheErr.message}`);
@@ -7941,13 +7960,14 @@ app.post('/api/meeting/close/:id', authMiddleware, requireNonGuest, async (req, 
         closedAt: new Date().toISOString(),
       };
 
-      await supabase
+      const { error: cacheError } = await supabase
         .from('system_config')
         .upsert({
           key: `${MEETING_CACHE_PREFIX}${meetingId}`,
           value: updatedValue,
           updated_at: new Date().toISOString(),
-        });
+        }, { onConflict: 'key' });
+      if (cacheError) throw cacheError;
       console.log(`✅ 会议缓存已更新为已关闭: meetingId=${meetingId}`);
     } catch (cacheErr) {
       console.warn(`⚠️ 更新会议缓存失败: ${cacheErr.message}`);

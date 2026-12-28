@@ -1866,10 +1866,9 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
           // 如果会议已关闭，停止轮询
           if (result.data.status === 'closed') {
             console.log(`📋 会议已关闭，停止轮询: meetingId=${meetingId}`);
-            if (meetingStatusTimer) {
-              clearInterval(meetingStatusTimer);
-              setMeetingStatusTimer(null);
-            }
+            // v20.31.9：回调闭包中的 meetingStatusTimer 是旧值(null)，必须用局部 timer 清理
+            clearInterval(timer);
+            setMeetingStatusTimer(null);
           }
         }
       } catch (err: any) {
@@ -2623,7 +2622,7 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
           </div>
         </>
       )}
-    <div className="text-[10px] text-slate-600 text-center py-2">森宇集团 · 项目指挥大屏 · System v20.31.8</div>
+    <div className="text-[10px] text-slate-600 text-center py-2">森宇集团 · 项目指挥大屏 · System v20.31.9</div>
     </div>
   );
 }
