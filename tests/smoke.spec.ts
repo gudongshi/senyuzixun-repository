@@ -3591,8 +3591,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByTestId('nav-group-system')).toContainText('审批流设计');
     await page.getByTestId('nav-group-toggle-system').click();
 
-    // v20.31.9 版本号
-    await expect(page.getByText('System v20.31.9')).toBeVisible();
+    // v20.31.10 版本号
+    await expect(page.getByText('System v20.31.10')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
@@ -6570,5 +6570,110 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
 
     await page.screenshot({ path: 'test-results/mcp-v20.31.9/e2e-meeting-closed-sync.png' });
     console.log('✅ 冒烟测试通过：会议结束状态轮询同步 + 停止轮询');
+  });
+
+  // ============================================================
+  // v20.31.10：创建会议时可搜索并多选公司员工，payload 传 inviteeUnionIds
+  // ============================================================
+  test('连线现场 → 搜索并多选邀请人 → 创建会议 payload 带 inviteeUnionIds', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await page.addInitScript(() => { window.open = () => null; });
+
+    let capturedCreateBody: any = null;
+    await page.route('**/api/dingtalk/contacts', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: [
+            { userId: 'u1', unionId: 'union-zhang', name: '张伟', department: '工程部' },
+            { userId: 'u2', unionId: 'union-li', name: '李娜', department: '财务部' },
+            { userId: 'u3', unionId: 'union-zhang-min', name: '张敏', department: '设计部' },
+          ],
+        }),
+      })
+    );
+    await page.route('**/api/meeting/create', (route) => {
+      capturedCreateBody = route.request().postDataJSON();
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: {
+            meetingId: 'e2e-meeting-invitee',
+            joinUrl: 'https://example.test/join',
+            meetingCode: '112233',
+            status: 'active',
+            participantCount: 0,
+          },
+        }),
+      });
+    });
+    await page.route('**/api/meeting/status/e2e-meeting-invitee', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: {
+            meetingId: 'e2e-meeting-invitee',
+            joinUrl: 'https://example.test/join',
+            meetingCode: '112233',
+            status: 'active',
+            participantCount: 0,
+          },
+        }),
+      })
+    );
+
+    await page.goto('http://localhost:5173/', { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: '任务总览' }).waitFor({ state: 'visible', timeout: 15000 });
+    await page.getByRole('button', { name: '任务总览' }).click();
+    await page.getByRole('button', { name: '连线现场' }).click();
+    const modal = page.locator('div.fixed.z-50').filter({ hasText: '连线现场' });
+    const select = modal.locator('select');
+    await expect.poll(() => select.locator('option').count(), { timeout: 10000 }).toBeGreaterThan(1);
+    const firstProjectValue = await select.locator('option').evaluateAll((opts) => {
+      const found = opts.find((o) => (o as HTMLOptionElement).value);
+      return found ? (found as HTMLOptionElement).value : '';
+    });
+    expect(firstProjectValue).not.toBe('');
+    await select.selectOption(firstProjectValue);
+
+    // 搜索「张」→ 下拉仅显示张姓员工
+    const search = modal.getByTestId('meeting-invitee-search');
+    await search.fill('张');
+    await search.focus();
+    await expect(modal.getByTestId('meeting-invitee-option-union-zhang')).toBeVisible({ timeout: 10000 });
+    await expect(modal.getByTestId('meeting-invitee-option-union-zhang-min')).toBeVisible();
+    await expect(modal.getByTestId('meeting-invitee-option-union-li')).toHaveCount(0);
+
+    // 选中张伟 → 标签显示
+    await modal.getByTestId('meeting-invitee-option-union-zhang').click();
+    await expect(modal.getByTestId('meeting-invitee-tag-union-zhang')).toBeVisible();
+    await expect(modal.getByTestId('meeting-invitee-tag-union-zhang')).toContainText('张伟');
+
+    // 再搜索「李」并选中李娜（多选）
+    await search.fill('李');
+    await search.focus();
+    await expect(modal.getByTestId('meeting-invitee-option-union-li')).toBeVisible({ timeout: 10000 });
+    await modal.getByTestId('meeting-invitee-option-union-li').click();
+    await expect(modal.getByTestId('meeting-invitee-tag-union-li')).toBeVisible();
+    await expect(modal.getByTestId('meeting-invitee-tag-union-zhang')).toBeVisible();
+
+    await page.screenshot({ path: 'test-results/mcp-v20.31.10/e2e-meeting-invitees.png' });
+
+    await modal.getByRole('button', { name: '创建并连线' }).click();
+    await expect(modal.getByText('112233')).toBeVisible({ timeout: 10000 });
+    expect(capturedCreateBody).not.toBeNull();
+    expect(capturedCreateBody.inviteeUnionIds).toEqual(['union-zhang', 'union-li']);
+    expect(capturedCreateBody.meetingTitle).toContain('- 现场连线');
+
+    console.log('✅ 冒烟测试通过：会议邀请人搜索多选 + inviteeUnionIds payload 正确');
   });
 });

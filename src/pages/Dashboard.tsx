@@ -734,6 +734,13 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
   const [meetingStatusTimer, setMeetingStatusTimer] = useState<NodeJS.Timeout | null>(null);
   const [meetingTitle, setMeetingTitle] = useState('');
   const [meetingDuration, setMeetingDuration] = useState(60);
+  // ---- v20.31.10 会议邀请人（公司员工搜索 + 多选）----
+  const [meetingContacts, setMeetingContacts] = useState<Array<{ unionId: string; name: string; department: string }>>([]);
+  const [meetingContactsLoading, setMeetingContactsLoading] = useState(false);
+  const [meetingContactsError, setMeetingContactsError] = useState('');
+  const [meetingInvitees, setMeetingInvitees] = useState<Array<{ unionId: string; name: string; department: string }>>([]);
+  const [inviteeKeyword, setInviteeKeyword] = useState('');
+  const [inviteeDropdownOpen, setInviteeDropdownOpen] = useState(false);
 
   // ---- 任务效能组织切换 ----
   const [rankingOrganization, setRankingOrganization] = useState<'森宇' | '风控中心'>('森宇');
@@ -1758,11 +1765,61 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
   // ============================================================
   // v20.31.7：移除现场视频流（直播）模式，仅保留钉钉视频会议
 
+  // v20.31.10：加载公司员工通讯录（含 unionId + 部门，用于会议邀请人选择）
+  const loadMeetingContacts = async () => {
+    setMeetingContactsLoading(true);
+    setMeetingContactsError('');
+    try {
+      const resp = await fetch('/api/dingtalk/contacts');
+      const result = await resp.json();
+      if (result.success && Array.isArray(result.data)) {
+        const list = result.data
+          .filter((c: any) => c && c.name && c.unionId)
+          .map((c: any) => ({
+            unionId: String(c.unionId),
+            name: String(c.name),
+            department: String(c.department || ''),
+          }));
+        setMeetingContacts(list);
+      } else {
+        setMeetingContacts([]);
+        setMeetingContactsError(result.error || '获取员工列表失败');
+        console.warn(`⚠️ 获取员工列表失败: ${result.error || '未知错误'}`);
+      }
+    } catch (err: any) {
+      setMeetingContacts([]);
+      setMeetingContactsError('获取员工列表失败，请稍后重试');
+      console.warn(`⚠️ 获取员工列表异常: ${err.message}`);
+    } finally {
+      setMeetingContactsLoading(false);
+    }
+  };
+
+  // 添加邀请人（多选）
+  const handleAddInvitee = (contact: { unionId: string; name: string; department: string }) => {
+    setMeetingInvitees(prev => (
+      prev.some(item => item.unionId === contact.unionId) ? prev : [...prev, contact]
+    ));
+    setInviteeKeyword('');
+    setInviteeDropdownOpen(false);
+  };
+
+  // 移除邀请人
+  const handleRemoveInvitee = (unionId: string) => {
+    setMeetingInvitees(prev => prev.filter(item => item.unionId !== unionId));
+  };
+
   // 打开会议模态框
   const handleOpenMeetingModal = () => {
     setMeetingModalOpen(true);
     setMeetingInfo(null);
     setMeetingLoading(false);
+    setMeetingInvitees([]);
+    setInviteeKeyword('');
+    setInviteeDropdownOpen(false);
+    if (meetingContacts.length === 0) {
+      loadMeetingContacts();
+    }
     if (selectedProjectId) {
       const project = projects.find(p => p.id === selectedProjectId);
       setMeetingTitle(project ? `${project.projectName} - 现场连线` : '');
@@ -1783,7 +1840,7 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
     }
 
     setMeetingLoading(true);
-    console.log(`📋 创建视频会议: projectId=${selectedProjectId}, meetingTitle="${meetingTitle}", duration=${meetingDuration}`);
+    console.log(`📋 创建视频会议: projectId=${selectedProjectId}, meetingTitle="${meetingTitle}", duration=${meetingDuration}, 邀请人=${meetingInvitees.length}`);
     try {
       const resp = await fetch('/api/meeting/create', {
         method: 'POST',
@@ -1792,7 +1849,7 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
           projectId: selectedProjectId,
           meetingTitle: meetingTitle.trim(),
           duration: meetingDuration,
-          inviteeUnionIds: [],
+          inviteeUnionIds: meetingInvitees.map(item => item.unionId),
         }),
       });
       const result = await resp.json();
@@ -2319,6 +2376,82 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
                     />
                   </div>
 
+                  {/* 邀请人（公司员工搜索 + 多选） */}
+                  <div>
+                    <label className="block text-slate-400 text-sm mb-1.5">邀请人</label>
+                    <div className="relative">
+                      <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
+                      <input
+                        type="text"
+                        data-testid="meeting-invitee-search"
+                        value={inviteeKeyword}
+                        onChange={(e) => {
+                          setInviteeKeyword(e.target.value);
+                          setInviteeDropdownOpen(true);
+                        }}
+                        onFocus={() => setInviteeDropdownOpen(true)}
+                        placeholder="搜索姓名或部门..."
+                        className="w-full bg-slate-700/80 border border-slate-600 rounded-lg pl-8 pr-3 py-2.5 text-slate-200 text-sm focus:outline-none focus:border-red-500/50 transition-colors"
+                      />
+                      {inviteeDropdownOpen && inviteeKeyword.trim() && (
+                        <div className="absolute left-0 right-0 top-full mt-1 max-h-48 overflow-y-auto bg-slate-800 border border-slate-600 rounded-lg shadow-xl z-20">
+                          {meetingContactsLoading ? (
+                            <div className="px-3 py-2 text-xs text-slate-400">加载员工列表中...</div>
+                          ) : (
+                            (() => {
+                              const kw = inviteeKeyword.trim().toLowerCase();
+                              const matches = meetingContacts.filter(c => {
+                                if (meetingInvitees.some(item => item.unionId === c.unionId)) return false;
+                                return c.name.toLowerCase().includes(kw) || c.department.toLowerCase().includes(kw);
+                              }).slice(0, 20);
+                              if (matches.length === 0) {
+                                return <div className="px-3 py-2 text-xs text-slate-500">未找到匹配员工</div>;
+                              }
+                              return matches.map(c => (
+                                <button
+                                  type="button"
+                                  key={c.unionId}
+                                  data-testid={`meeting-invitee-option-${c.unionId}`}
+                                  onMouseDown={(e) => e.preventDefault()}
+                                  onClick={() => handleAddInvitee(c)}
+                                  className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left text-sm text-slate-200 hover:bg-red-500/10 transition-colors"
+                                >
+                                  <span>{c.name}</span>
+                                  {c.department && <span className="text-xs text-slate-500">{c.department}</span>}
+                                </button>
+                              ));
+                            })()
+                          )}
+                        </div>
+                      )}
+                    </div>
+                    {meetingContactsError && (
+                      <div className="mt-1.5 text-xs text-amber-400">{meetingContactsError}</div>
+                    )}
+                    {meetingInvitees.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 mt-2">
+                        {meetingInvitees.map(inv => (
+                          <span
+                            key={inv.unionId}
+                            data-testid={`meeting-invitee-tag-${inv.unionId}`}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-500/15 border border-red-400/40 text-red-300 text-xs"
+                          >
+                            {inv.name}
+                            <button
+                              type="button"
+                              aria-label={`移除 ${inv.name}`}
+                              onClick={() => handleRemoveInvitee(inv.unionId)}
+                              className="hover:text-white transition-colors"
+                            >
+                              <X size={12} />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    <div className="mt-1.5 text-xs text-slate-500">可不选；所选员工将在钉钉会议创建时收到邀请</div>
+                  </div>
+
                   {/* 会议时长选择 */}
                   <div>
                     <label className="block text-slate-400 text-sm mb-1.5">会议时长</label>
@@ -2622,7 +2755,7 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
           </div>
         </>
       )}
-    <div className="text-[10px] text-slate-600 text-center py-2">森宇集团 · 项目指挥大屏 · System v20.31.9</div>
+    <div className="text-[10px] text-slate-600 text-center py-2">森宇集团 · 项目指挥大屏 · System v20.31.10</div>
     </div>
   );
 }

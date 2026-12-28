@@ -7451,6 +7451,23 @@ app.get('/api/dingtalk/contacts', authMiddleware, requireNonGuest, async (req, r
       return res.status(500).json({ success: false, error: '钉钉认证失败，请稍后重试' });
     }
 
+    // 部门 ID → 部门名称（v20.31.10：供会议邀请人列表展示部门）
+    const deptNameMap = new Map();
+    // 根部门名称
+    try {
+      const rootResp = await axios.post(
+        'https://oapi.dingtalk.com/topapi/v2/department/get',
+        { dept_id: 1 },
+        { params: { access_token: accessToken }, headers: { 'Content-Type': 'application/json' } }
+      );
+      if (rootResp.data.errcode === 0 && rootResp.data.result?.name) {
+        deptNameMap.set(1, rootResp.data.result.name);
+      }
+    } catch (rootErr) {
+      console.warn(`⚠️ 获取根部门信息失败: ${rootErr.message}`);
+    }
+    if (!deptNameMap.has(1)) deptNameMap.set(1, '森宇集团');
+
     // 递归获取所有子部门 ID（包含所有层级）
     async function getAllDepartmentIds(accessToken, parentDeptId) {
       const allDeptIds = [];
@@ -7464,6 +7481,7 @@ app.get('/api/dingtalk/contacts', authMiddleware, requireNonGuest, async (req, r
           const childDepts = deptResp.data.result;
           for (const dept of childDepts) {
             allDeptIds.push(dept.dept_id);
+            if (dept.name) deptNameMap.set(dept.dept_id, dept.name);
             // 递归获取子部门的子部门
             const nestedIds = await getAllDepartmentIds(accessToken, dept.dept_id);
             allDeptIds.push(...nestedIds);
@@ -7507,10 +7525,17 @@ app.get('/api/dingtalk/contacts', authMiddleware, requireNonGuest, async (req, r
                   userId: userId,
                   name: user.name || userId,
                   unionId: user.unionid || user.union_id || '',
+                  department: deptNameMap.get(deptId) || '',
                 });
                 // 更新姓名缓存
                 if (user.name && !userNameCache.has(userId)) {
                   userNameCache.set(userId, user.name);
+                }
+              } else {
+                // 跨部门成员：补齐缺失的部门名称（保持首次命中的部门）
+                const existing = memberMap.get(userId);
+                if (existing && !existing.department) {
+                  existing.department = deptNameMap.get(deptId) || '';
                 }
               }
             }
@@ -7733,8 +7758,16 @@ async function cleanupExpiredMeetings() {
 app.post('/api/meeting/create', authMiddleware, requireNonGuest, async (req, res) => {
   try {
     const { projectId, meetingTitle, startTime, duration, inviteeUnionIds } = req.body;
+    // v20.31.10：邀请人 unionId 列表规范化（非数组按空处理，去空去重）
+    const normalizedInviteeUnionIds = Array.isArray(inviteeUnionIds)
+      ? Array.from(new Set(
+          inviteeUnionIds
+            .filter((id) => typeof id === 'string' && id.trim())
+            .map((id) => id.trim())
+        ))
+      : [];
     console.log(`📋 POST /api/meeting/create - 创建视频会议: projectId=${projectId}, meetingTitle="${meetingTitle}"`);
-    console.log(`📋 邀请参会人员: ${inviteeUnionIds?.length || 0} 人`);
+    console.log(`📋 邀请参会人员: ${normalizedInviteeUnionIds.length} 人`);
 
     // 校验必填字段
     if (!projectId) {
@@ -7776,7 +7809,7 @@ app.post('/api/meeting/create', authMiddleware, requireNonGuest, async (req, res
         meetingTitle,
         startTime: meetingStartTime,
         endTime: meetingEndTime,
-        inviteeUnionIdList: inviteeUnionIds || [],
+        inviteeUnionIdList: normalizedInviteeUnionIds,
       });
     } catch (dingErr) {
       const errMsg = dingErr.response?.data || dingErr.message;
@@ -7788,7 +7821,7 @@ app.post('/api/meeting/create', authMiddleware, requireNonGuest, async (req, res
     const joinUrl = meetingResult.joinUrl || '';
     const meetingCode = meetingResult.meetingCode || '';
 
-    console.log(`✅ 会议创建成功: openId=${openId}, meetingId=${meetingId}, meetingCode=${meetingCode}, 已邀请 ${inviteeUnionIds?.length || 0} 人`);
+    console.log(`✅ 会议创建成功: openId=${openId}, meetingId=${meetingId}, meetingCode=${meetingCode}, 已邀请 ${normalizedInviteeUnionIds.length} 人`);
 
     // 将会议信息缓存到 system_config 表
     const cacheValue = {
