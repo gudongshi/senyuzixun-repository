@@ -2755,7 +2755,7 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
           </div>
         </>
       )}
-    <div className="text-[10px] text-slate-600 text-center py-2">森宇集团 · 项目指挥大屏 · System v20.31.10</div>
+    <div className="text-[10px] text-slate-600 text-center py-2">森宇集团 · 项目指挥大屏 · System v20.31.11</div>
     </div>
   );
 }

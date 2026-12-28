@@ -1,7 +1,7 @@
 {
   "name": "senyu-dashboard",
   "private": true,
-  "version": "20.31.10",
+  "version": "20.31.11",
   "type": "module",
   "scripts": {
     "dev": "vite",

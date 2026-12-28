@@ -736,8 +736,8 @@ async function syncAllProjectsToAITable() {
 
 // 创建钉钉视频会议
 async function createDingTalkMeeting(accessToken, userId, meetingData) {
-  const { meetingTitle, startTime, endTime, inviteeUnionIdList } = meetingData;
-  console.log(`📋 创建钉钉视频会议: userId=${userId}, title="${meetingTitle}", startTime=${startTime}, endTime=${endTime}, inviteeCount=${inviteeUnionIdList?.length || 0}`);
+  const { meetingTitle, startTime, endTime, inviteUserIds } = meetingData;
+  console.log(`📋 创建钉钉视频会议: userId=${userId}, title="${meetingTitle}", startTime=${startTime}, endTime=${endTime}, inviteeCount=${inviteUserIds?.length || 0}`);
 
   // 参数验证
   if (!userId) {
@@ -755,7 +755,8 @@ async function createDingTalkMeeting(accessToken, userId, meetingData) {
     startTime: startTime || new Date().toISOString(),
     endTime: endTime || new Date(Date.now() + 60 * 60 * 1000).toISOString(),
     userId: userId,
-    inviteeUnionIdList: inviteeUnionIdList || [],
+    // v20.31.11：钉钉官方字段为 inviteUserIds（不是 inviteeUnionIdList）
+    inviteUserIds: inviteUserIds || [],
   };
   const headers = {
     'x-acs-dingtalk-access-token': accessToken,
@@ -7809,7 +7810,7 @@ app.post('/api/meeting/create', authMiddleware, requireNonGuest, async (req, res
         meetingTitle,
         startTime: meetingStartTime,
         endTime: meetingEndTime,
-        inviteeUnionIdList: normalizedInviteeUnionIds,
+        inviteUserIds: normalizedInviteeUnionIds,
       });
     } catch (dingErr) {
       const errMsg = dingErr.response?.data || dingErr.message;
