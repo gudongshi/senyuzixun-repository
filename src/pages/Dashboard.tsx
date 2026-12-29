@@ -1850,6 +1850,8 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
           meetingTitle: meetingTitle.trim(),
           duration: meetingDuration,
           inviteeUnionIds: meetingInvitees.map(item => item.unionId),
+          // v20.31.12：invite 接口 inviteeList[].nick 必填，随请求附带邀请人姓名
+          invitees: meetingInvitees.map(item => ({ unionId: item.unionId, nick: item.name })),
         }),
       });
       const result = await resp.json();
@@ -2755,7 +2757,7 @@ export default function Dashboard({ onKioskChange }: DashboardProps = {}) {
           </div>
         </>
       )}
-    <div className="text-[10px] text-slate-600 text-center py-2">森宇集团 · 项目指挥大屏 · System v20.31.11</div>
+    <div className="text-[10px] text-slate-600 text-center py-2">森宇集团 · 项目指挥大屏 · System v20.31.12</div>
     </div>
   );
 }

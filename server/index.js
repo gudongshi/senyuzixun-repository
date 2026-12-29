@@ -785,6 +785,36 @@ async function createDingTalkMeeting(accessToken, userId, meetingData) {
   }
 }
 
+// v20.31.12：邀请用户入会（创建会议后补调，钉钉才会向被邀请人发送入会通知）
+async function inviteDingTalkMeetingUsers(accessToken, conferenceId, operatorUnionId, inviteeList) {
+  const url = `https://api.dingtalk.com/v1.0/conference/videoConferences/${conferenceId}/users/invite`;
+  const body = {
+    // 操作用户 unionId（不填时呼叫条无法显示邀请者姓名，但仍会发送通知）
+    unionId: operatorUnionId || '',
+    // inviteeList[].nick 为钉钉官方必填字段（被邀请人姓名）
+    inviteeList: inviteeList || [],
+  };
+  const headers = {
+    'x-acs-dingtalk-access-token': accessToken,
+    'Content-Type': 'application/json',
+  };
+
+  console.log(`📤 邀请用户入会请求: URL=${url}, method=POST, body=${JSON.stringify(body)}`);
+
+  try {
+    const response = await axios.post(url, body, { headers, timeout: 30000 });
+    console.log(`📥 邀请用户入会响应: status=${response.status}, data=${JSON.stringify(response.data)}`);
+    return response.data;
+  } catch (err) {
+    console.error(`❌ 钉钉邀请用户入会 API 调用失败: ${err.message}`);
+    if (err.response) {
+      console.error(`  状态码: ${err.response.status}`);
+      console.error(`  响应体: ${JSON.stringify(err.response.data)}`);
+    }
+    throw err;
+  }
+}
+
 // 查询钉钉会议信息
 async function getDingTalkMeetingInfo(accessToken, meetingId) {
   console.log(`📋 查询钉钉会议信息: meetingId=${meetingId}`);
@@ -7758,7 +7788,7 @@ async function cleanupExpiredMeetings() {
 // 1. 创建视频会议
 app.post('/api/meeting/create', authMiddleware, requireNonGuest, async (req, res) => {
   try {
-    const { projectId, meetingTitle, startTime, duration, inviteeUnionIds } = req.body;
+    const { projectId, meetingTitle, startTime, duration, inviteeUnionIds, invitees } = req.body;
     // v20.31.10：邀请人 unionId 列表规范化（非数组按空处理，去空去重）
     const normalizedInviteeUnionIds = Array.isArray(inviteeUnionIds)
       ? Array.from(new Set(
@@ -7767,6 +7797,16 @@ app.post('/api/meeting/create', authMiddleware, requireNonGuest, async (req, res
             .map((id) => id.trim())
         ))
       : [];
+    // v20.31.12：邀请人姓名映射（invite 接口 inviteeList[].nick 必填）
+    const inviteeNickMap = new Map();
+    if (Array.isArray(invitees)) {
+      for (const item of invitees) {
+        if (!item || typeof item !== 'object') continue;
+        const uid = typeof item.unionId === 'string' ? item.unionId.trim() : '';
+        const nick = typeof item.nick === 'string' ? item.nick.trim() : '';
+        if (uid && nick) inviteeNickMap.set(uid, nick);
+      }
+    }
     console.log(`📋 POST /api/meeting/create - 创建视频会议: projectId=${projectId}, meetingTitle="${meetingTitle}"`);
     console.log(`📋 邀请参会人员: ${normalizedInviteeUnionIds.length} 人`);
 
@@ -7823,6 +7863,25 @@ app.post('/api/meeting/create', authMiddleware, requireNonGuest, async (req, res
     const meetingCode = meetingResult.meetingCode || '';
 
     console.log(`✅ 会议创建成功: openId=${openId}, meetingId=${meetingId}, meetingCode=${meetingCode}, 已邀请 ${normalizedInviteeUnionIds.length} 人`);
+
+    // v20.31.12：创建会议只设置参会人列表，需补调「邀请用户入会」接口才会发送钉钉通知
+    // 失败仅告警，不阻断会议创建结果返回
+    if (meetingId && normalizedInviteeUnionIds.length > 0) {
+      try {
+        const inviteeList = normalizedInviteeUnionIds.map((id) => ({
+          unionId: id,
+          nick: inviteeNickMap.get(id) || id,
+        }));
+        await inviteDingTalkMeetingUsers(accessToken, meetingId, openId, inviteeList);
+        console.log(`✅ 会议邀请通知已发送: ${normalizedInviteeUnionIds.length} 人`);
+      } catch (inviteErr) {
+        const inviteErrBody = inviteErr.response?.data;
+        console.warn(
+          `⚠️ 会议邀请通知发送失败（不影响会议创建结果）: ${inviteErr.message}` +
+          (inviteErrBody ? `, 响应=${JSON.stringify(inviteErrBody)}` : '')
+        );
+      }
+    }
 
     // 将会议信息缓存到 system_config 表
     const cacheValue = {

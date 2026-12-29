@@ -3591,8 +3591,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByTestId('nav-group-system')).toContainText('审批流设计');
     await page.getByTestId('nav-group-toggle-system').click();
 
-    // v20.31.11 版本号
-    await expect(page.getByText('System v20.31.11')).toBeVisible();
+    // v20.31.12 版本号
+    await expect(page.getByText('System v20.31.12')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
@@ -6672,6 +6672,10 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(modal.getByText('112233')).toBeVisible({ timeout: 10000 });
     expect(capturedCreateBody).not.toBeNull();
     expect(capturedCreateBody.inviteeUnionIds).toEqual(['union-zhang', 'union-li']);
+    expect(capturedCreateBody.invitees).toEqual([
+      { unionId: 'union-zhang', nick: '张伟' },
+      { unionId: 'union-li', nick: '李娜' },
+    ]);
     expect(capturedCreateBody.meetingTitle).toContain('- 现场连线');
 
     console.log('✅ 冒烟测试通过：会议邀请人搜索多选 + inviteeUnionIds payload 正确');
