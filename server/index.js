@@ -2898,7 +2898,6 @@ const FIELD_MAP_TO_DB = {
   businessType: '业务类型',
   implementationStatus: '项目实施状态',
   projectDuration: '项目工期',
-  actualCost: '实际成本',
   expenseType: '支出类型',
   contract_id: 'contract_id',
 };
@@ -2934,7 +2933,6 @@ const FIELD_MAP_FROM_DB = {
   '业务类型': 'businessType',
   '项目实施状态': 'implementationStatus',
   '项目工期': 'projectDuration',
-  '实际成本': 'actualCost',
   '支出类型': 'expenseType',
   'ai_analysis_result': 'aiAnalysisResult',
 };
@@ -6748,13 +6746,11 @@ app.get('/api/stats/overview', authMiddleware, requireNonGuest, async (req, res)
       .map(project => {
         const projectName = project[FIELD_MAP_TO_DB.projectName] || '未知项目';
         const tc = parseFloat(project[FIELD_MAP_TO_DB.targetCost]) || 0;
-        const actualCostRaw = parseFloat(project[FIELD_MAP_TO_DB.actualCost]) || 0;
         const monthlyReport = latestMonthlyMap[project.id];
-        const cumulativeDirectCost = monthlyReport
+        // actualCost：取月报累计直接成本（projects 表无实际成本列；无月报时为 0）
+        const actualCost = monthlyReport
           ? (parseFloat(monthlyReport.cumulative_direct_cost) || 0)
           : 0;
-        // actualCost：优先取 projects.实际成本，否则取月报累计直接成本
-        const actualCost = actualCostRaw > 0 ? actualCostRaw : cumulativeDirectCost;
         const costProgress = tc > 0
           ? Math.round((actualCost / tc) * 10000) / 100
           : 0;
@@ -6774,12 +6770,11 @@ app.get('/api/stats/overview', authMiddleware, requireNonGuest, async (req, res)
         expenseCategoryMap[category] = { actualCost: 0, targetCost: 0 };
       }
       const tc = parseFloat(project[FIELD_MAP_TO_DB.targetCost]) || 0;
-      const actualCostRaw = parseFloat(project[FIELD_MAP_TO_DB.actualCost]) || 0;
       const monthlyReport = latestMonthlyMap[project.id];
-      const cumulativeDirectCost = monthlyReport
+      // actualCost：取月报累计直接成本（projects 表无实际成本列；无月报时为 0）
+      const actualCost = monthlyReport
         ? (parseFloat(monthlyReport.cumulative_direct_cost) || 0)
         : 0;
-      const actualCost = actualCostRaw > 0 ? actualCostRaw : cumulativeDirectCost;
       expenseCategoryMap[category].targetCost += tc;
       expenseCategoryMap[category].actualCost += actualCost;
     }
