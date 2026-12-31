@@ -116,6 +116,14 @@ function buildContentDisposition(disposition, fileName) {
   return `${disposition}; filename="file${asciiExt}"; filename*=UTF-8''${encodeRFC5987Value(name)}`;
 }
 
+// 仅将“无记录”识别为 404；列不存在/权限/连接等数据库错误必须按 500 记录并返回通用错误
+function isNoRowsError(error) {
+  if (!error) return false;
+  if (String(error.code || '') === 'PGRST116') return true;
+  const message = String(error.message || '').toLowerCase();
+  return message.includes('no rows') || message.includes('0 rows') || message.includes('returned no rows');
+}
+
 function parseRangeHeader(rangeHeader, totalLength) {
   if (!rangeHeader || !/^bytes=\d*-\d*$/.test(rangeHeader)) return null;
   const m = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader);
@@ -320,7 +328,7 @@ function createKnowledgeHandlers({ supabase, supabaseAdmin, ossClient, axios }) 
 
       if (error) {
         console.error('❌ [kb] 查询文档列表失败:', error);
-        return res.status(500).json({ success: false, error: error.message });
+        return res.status(500).json({ success: false, error: '查询文档列表失败，请稍后重试' });
       }
 
       const visible = filterKbDocumentsForUser(req.user, data || []);
@@ -341,13 +349,21 @@ function createKnowledgeHandlers({ supabase, supabaseAdmin, ossClient, axios }) 
         return res.status(500).json({ success: false, error: '服务端 Service Role 未配置' });
       }
 
+      // v21.0.5：kb_documents 实际无 file_size 列，禁止查询该列
       const { data: doc, error: findErr } = await client
         .from('kb_documents')
-        .select('id, file_name, file_url, storage_path, security_level, file_size')
+        .select('id, file_name, file_url, storage_path, security_level')
         .eq('id', id)
         .single();
 
-      if (findErr || !doc) {
+      if (findErr) {
+        if (isNoRowsError(findErr)) {
+          return res.status(404).json({ success: false, error: '文档不存在' });
+        }
+        console.error('❌ [kb] 查询文档失败:', findErr);
+        return res.status(500).json({ success: false, error: '查询文档失败，请稍后重试' });
+      }
+      if (!doc) {
         return res.status(404).json({ success: false, error: '文档不存在' });
       }
       if (!canAccessKbDocument(req.user, doc)) {
@@ -402,12 +418,20 @@ function createKnowledgeHandlers({ supabase, supabaseAdmin, ossClient, axios }) 
       if (!supabaseAdmin) {
         return res.status(500).json({ success: false, error: '服务端 Service Role 未配置' });
       }
+      // v21.0.5：kb_documents 实际无 file_size 列，禁止查询该列
       const { data: doc, error: findErr } = await client
         .from('kb_documents')
-        .select('id, file_name, file_url, storage_path, security_level, file_size')
+        .select('id, file_name, file_url, storage_path, security_level')
         .eq('id', id)
         .single();
-      if (findErr || !doc) {
+      if (findErr) {
+        if (isNoRowsError(findErr)) {
+          return res.status(404).json({ success: false, error: '文档不存在' });
+        }
+        console.error('❌ [kb] 查询文档失败:', findErr);
+        return res.status(500).json({ success: false, error: '查询文档失败，请稍后重试' });
+      }
+      if (!doc) {
         return res.status(404).json({ success: false, error: '文档不存在' });
       }
       if (!canAccessKbDocument(req.user, doc)) {
@@ -420,7 +444,6 @@ function createKnowledgeHandlers({ supabase, supabaseAdmin, ossClient, axios }) 
         rawPath: doc.storage_path,
         fileUrl: doc.file_url,
         fileName: doc.file_name,
-        fallbackSize: doc.file_size,
         scope: 'kb',
       });
     } catch (err) {
@@ -445,7 +468,14 @@ function createKnowledgeHandlers({ supabase, supabaseAdmin, ossClient, axios }) 
         .eq('id', id)
         .single();
 
-      if (findErr || !file) {
+      if (findErr) {
+        if (isNoRowsError(findErr)) {
+          return res.status(404).json({ success: false, error: '文件不存在' });
+        }
+        console.error('❌ [my-files] 查询文件失败:', findErr);
+        return res.status(500).json({ success: false, error: '查询文件失败，请稍后重试' });
+      }
+      if (!file) {
         return res.status(404).json({ success: false, error: '文件不存在' });
       }
       if (!isMyFileOwner(userId, file)) {
@@ -506,7 +536,14 @@ function createKnowledgeHandlers({ supabase, supabaseAdmin, ossClient, axios }) 
         .select('id, file_name, file_url, storage_path, uploader_id, file_size')
         .eq('id', id)
         .single();
-      if (findErr || !file) {
+      if (findErr) {
+        if (isNoRowsError(findErr)) {
+          return res.status(404).json({ success: false, error: '文件不存在' });
+        }
+        console.error('❌ [my-files] 查询文件失败:', findErr);
+        return res.status(500).json({ success: false, error: '查询文件失败，请稍后重试' });
+      }
+      if (!file) {
         return res.status(404).json({ success: false, error: '文件不存在' });
       }
       if (!isMyFileOwner(userId, file)) {
@@ -556,7 +593,14 @@ function createKnowledgeHandlers({ supabase, supabaseAdmin, ossClient, axios }) 
         .eq('id', id)
         .single();
 
-      if (findErr || !doc) {
+      if (findErr) {
+        if (isNoRowsError(findErr)) {
+          return res.status(404).json({ success: false, error: '文档不存在' });
+        }
+        console.error('❌ [office-preview] 查询文档失败:', findErr);
+        return res.status(500).json({ success: false, error: '查询文档失败，请稍后重试' });
+      }
+      if (!doc) {
         return res.status(404).json({ success: false, error: '文档不存在' });
       }
 
@@ -656,6 +700,7 @@ module.exports = {
   filterKbDocumentsForUser,
   resolveMyFilesUserId,
   isMyFileOwner,
+  isNoRowsError,
   isOssPath,
   extractSupabasePath,
   buildContentDisposition,
