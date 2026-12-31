@@ -2102,6 +2102,21 @@ const { createWbsRouter } = require('./wbs');
 app.use('/api', createWbsRouter({ supabase, supabaseAdmin, authMiddleware }));
 
 // ============================================================
+// v21.0.0：监理业务系统一期 A 路由（项目团队/权限 + 项目资料中心）
+// 挂载后提供 /api/supervision/*，详见 server/supervision.js
+// ============================================================
+const { createSupervisionRouter } = require('./supervision');
+app.use(
+  '/api/supervision',
+  createSupervisionRouter({
+    supabase,
+    supabaseAdmin,
+    authMiddleware,
+    ossClient,
+  }),
+);
+
+// ============================================================
 // AI 项目智能诊断（v20.10.0）
 //   POST /api/ai/diagnose-project  { projectId }
 //   复用现有 callAIText（DashScope / qwen-plus）配置

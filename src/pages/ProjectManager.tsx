@@ -18,6 +18,7 @@ import SiteHubManager from '../components/site/SiteHubManager';
 import PrintAllocation from '../components/print/PrintAllocation';
 import KnowledgeBase from './KnowledgeBase';
 import MyFiles from './MyFiles';
+import SupervisionWorkspace from './SupervisionWorkspace';
 import OAApproval from './OAApproval';
 import OAFlowDesigner from './OAFlowDesigner';
 import OARoleManager from './OARoleManager';
@@ -4698,6 +4699,13 @@ export default function ProjectManager() {
         {activePage === 'print' && (
           <div className="flex-1 flex flex-col min-h-screen">
             <PrintAllocation />
+          </div>
+        )}
+
+        {/* ── 监理业务工作区 v21.0.0 ── */}
+        {activePage === 'supervision' && (
+          <div className="flex-1 flex flex-col min-h-screen">
+            <SupervisionWorkspace />
           </div>
         )}
 

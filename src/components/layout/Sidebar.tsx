@@ -1,13 +1,13 @@
 ﻿import { useEffect, useState, type ReactNode } from 'react';
 import {
   LayoutDashboard, ClipboardList, ShieldCheck, Globe, Settings,
-  Menu, X, LogOut, ChevronLeft, ChevronDown, ChevronRight, Printer, BookOpen, FolderOpen, Receipt, FileText, FileSpreadsheet, Inbox, Users,
+  Menu, X, LogOut, ChevronLeft, ChevronDown, ChevronRight, Printer, BookOpen, FolderOpen, Receipt, FileText, FileSpreadsheet, Inbox, Users, HardHat,
 } from 'lucide-react';
 
 // ============================================================
 // 类型
 // ============================================================
-export type PageKey = 'home' | 'myReports' | 'reportApproval' | 'qualifications' | 'siteHub' | 'print' | 'knowledgeBase' | 'myFiles' | 'oaApproval' | 'oaFlowDesigner' | 'oaRoleManager' | 'invoiceExtractor' | 'contractExtractor' | 'contractLedger' | 'settings';
+export type PageKey = 'home' | 'supervision' | 'myReports' | 'reportApproval' | 'qualifications' | 'siteHub' | 'print' | 'knowledgeBase' | 'myFiles' | 'oaApproval' | 'oaFlowDesigner' | 'oaRoleManager' | 'invoiceExtractor' | 'contractExtractor' | 'contractLedger' | 'settings';
 
 export interface NavItem {
   key: PageKey;
@@ -25,6 +25,7 @@ export interface NavGroup {
 
 const NAV_ITEM_DEFS: Record<PageKey, NavItem> = {
   home:              { key: 'home',              label: '工作台首页',     icon: LayoutDashboard },
+  supervision:       { key: 'supervision',       label: '监理业务',       icon: HardHat },
   myReports:         { key: 'myReports',         label: '📄 我的周报',     icon: FileText },
   reportApproval:    { key: 'reportApproval',    label: '📥 周报审批',     icon: Inbox },
   qualifications:    { key: 'qualifications',    label: '人员资质',       icon: ShieldCheck },
@@ -47,6 +48,7 @@ export const NAV_GROUPS: NavGroup[] = [
     key: 'workbench',
     items: [
       NAV_ITEM_DEFS.home,
+      NAV_ITEM_DEFS.supervision,
       NAV_ITEM_DEFS.reportApproval,
     ],
   },
@@ -358,7 +360,7 @@ export default function Sidebar({
           {/* 底部：版本号
               ⚠️ 发版纪律：每次大的发版任务，必须顺手递增这里的版本号，
                  并保持与 package.json / README 等对外版本号一致。 */}
-          <div className="text-[10px] text-slate-400 text-center pb-1">System v20.31.13</div>
+          <div className="text-[10px] text-slate-400 text-center pb-1">System v21.0.0</div>
 
           {/* 折叠切换 */}
           <button
