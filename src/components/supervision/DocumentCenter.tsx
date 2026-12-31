@@ -246,28 +246,33 @@ export default function DocumentCenter({ projectId, permissions }: Props) {
     }
   };
 
-  const handleOpenSigned = async (
-    docId: number,
-    versionId: number,
-    mode: 'preview' | 'download',
-    fileName?: string,
-  ) => {
-    if (mode === 'preview' && !isPreviewableFile(fileName)) {
+  const openInNewTab = (url: string) => {
+    const a = document.createElement('a');
+    a.href = url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  // v21.0.3：预览改走同源预览代理（服务端内联返回，浏览器自动携带登录 Cookie，不再调用 signed-url）
+  const handlePreview = (docId: number, versionId: number, fileName?: string) => {
+    if (!isPreviewableFile(fileName)) {
       // 不能直接预览的格式绝不静默下载，明确提示改用下载
       toast.info(NON_PREVIEWABLE_HINT);
       return;
     }
+    openInNewTab(`/api/supervision/projects/${projectId}/documents/${docId}/versions/${versionId}/preview`);
+  };
+
+  // 下载仍走 signed-url?mode=download（附件下载）
+  const handleDownload = async (docId: number, versionId: number) => {
     try {
       const res = await apiRequest(
-        `/api/supervision/projects/${projectId}/documents/${docId}/versions/${versionId}/signed-url?mode=${mode}`,
+        `/api/supervision/projects/${projectId}/documents/${docId}/versions/${versionId}/signed-url?mode=download`,
       );
-      const a = document.createElement('a');
-      a.href = res.signedUrl;
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      openInNewTab(res.signedUrl);
     } catch (err: any) {
       toast.error(err.message || '生成文件链接失败');
     }
@@ -486,7 +491,7 @@ export default function DocumentCenter({ projectId, permissions }: Props) {
                           <button
                             type="button"
                             data-testid={`doc-preview-${doc.id}`}
-                            onClick={() => void handleOpenSigned(doc.id, lv.id, 'preview', lv.file_name)}
+                            onClick={() => handlePreview(doc.id, lv.id, lv.file_name)}
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 text-xs hover:bg-slate-50"
                           >
                             <Eye size={13} /> 预览
@@ -502,7 +507,7 @@ export default function DocumentCenter({ projectId, permissions }: Props) {
                         <button
                           type="button"
                           data-testid={`doc-download-${doc.id}`}
-                          onClick={() => void handleOpenSigned(doc.id, lv.id, 'download', lv.file_name)}
+                          onClick={() => void handleDownload(doc.id, lv.id)}
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 text-xs hover:bg-slate-50"
                         >
                           <Download size={13} /> {isPreviewableFile(lv.file_name) ? '下载' : '下载查看'}
@@ -874,7 +879,7 @@ export default function DocumentCenter({ projectId, permissions }: Props) {
                         {isPreviewableFile(v.file_name) ? (
                           <button
                             type="button"
-                            onClick={() => void handleOpenSigned(detail.id, v.id, 'preview', v.file_name)}
+                            onClick={() => handlePreview(detail.id, v.id, v.file_name)}
                             data-testid={`version-preview-${v.id}`}
                             className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 text-[11px] text-slate-600 hover:bg-slate-50"
                           >
@@ -890,7 +895,7 @@ export default function DocumentCenter({ projectId, permissions }: Props) {
                         )}
                         <button
                           type="button"
-                          onClick={() => void handleOpenSigned(detail.id, v.id, 'download', v.file_name)}
+                          onClick={() => void handleDownload(detail.id, v.id)}
                           data-testid={`version-download-${v.id}`}
                           className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 text-[11px] text-slate-600 hover:bg-slate-50"
                         >

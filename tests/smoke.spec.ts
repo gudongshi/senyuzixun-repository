@@ -66,11 +66,13 @@ async function mockSupervisionV2101(page: any) {
     ],
   };
 
-  await page.route('**/fake-signed/**', (route: any) =>
+  // v21.0.3：使用 context.route 以便新标签（预览/下载弹窗）请求也能命中 mock
+  const context = page.context();
+  await context.route('**/fake-signed/**', (route: any) =>
     route.fulfill({ status: 200, contentType: 'text/html', body: '<html><body>mock signed file</body></html>' })
   );
 
-  await page.route(/\/api\/supervision\//, async (route: any) => {
+  await context.route(/\/api\/supervision\//, async (route: any) => {
     const req = route.request();
     const method = req.method();
     const url = new URL(req.url());
@@ -163,8 +165,35 @@ async function mockSupervisionV2101(page: any) {
         expiresIn: 3600,
       });
     }
+    // v21.0.3：同源预览代理 mock（新标签直接打开，不再走 signed-url）
+    const docPreview = p.match(/^\/projects\/901\/documents\/(\d+)\/versions\/(\d+)\/preview$/);
+    if (docPreview && method === 'GET') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/html',
+        headers: {
+          'Content-Disposition': 'inline; filename="preview.pdf"',
+          'Cache-Control': 'private, no-store',
+          'X-Content-Type-Options': 'nosniff',
+        },
+        body: `<html><body>mock same-origin preview doc ${docPreview[1]} v${docPreview[2]}</body></html>`,
+      });
+    }
     if (p === '/templates' && method === 'GET') {
       return json(200, { success: true, data: state.templates, permissions: { canManageTemplates: true } });
+    }
+    const tplPreview = p.match(/^\/templates\/(\d+)\/preview$/);
+    if (tplPreview && method === 'GET') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/html',
+        headers: {
+          'Content-Disposition': 'inline; filename="template.pdf"',
+          'Cache-Control': 'private, no-store',
+          'X-Content-Type-Options': 'nosniff',
+        },
+        body: `<html><body>mock same-origin template preview ${tplPreview[1]}</body></html>`,
+      });
     }
     const tplSigned = p.match(/^\/templates\/(\d+)\/signed-url$/);
     if (tplSigned) {
@@ -3758,8 +3787,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByTestId('nav-group-system')).toContainText('审批流设计');
     await page.getByTestId('nav-group-toggle-system').click();
 
-    // v21.0.2 版本号
-    await expect(page.getByText('System v21.0.2')).toBeVisible();
+    // v21.0.3 版本号
+    await expect(page.getByText('System v21.0.3')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
@@ -7077,28 +7106,41 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByTestId('doc-preview-unsupported-502')).toContainText('该格式不支持在线预览，请下载后查看');
     await expect(page.getByTestId('doc-download-502')).toContainText('下载查看');
 
-    // PDF 预览：请求 mode=preview 并在新标签打开
+    // PDF 预览：直接打开同源预览代理（新标签），不再请求 signed-url / OSS 地址
     const [popup] = await Promise.all([
       page.context().waitForEvent('page'),
       page.getByTestId('doc-preview-501').click(),
     ]);
     await popup.waitForLoadState('domcontentloaded').catch(() => {});
-    expect(popup.url()).toContain('/fake-signed/doc-501-v601-preview');
+    expect(popup.url()).toBe('http://localhost:5173/api/supervision/projects/901/documents/501/versions/601/preview');
+    await expect(popup.locator('body')).toContainText('mock same-origin preview doc 501 v601');
     await popup.close();
-    expect(state.signedCalls).toContain('doc:501:601:preview');
+    expect(state.signedCalls.filter((c: string) => c.startsWith('doc:') && c.endsWith(':preview'))).toEqual([]);
 
-    // Word 下载查看：请求 mode=download
+    // Word 下载查看：仍请求 signed-url?mode=download
     const [popup2] = await Promise.all([
       page.context().waitForEvent('page'),
       page.getByTestId('doc-download-502').click(),
     ]);
     await popup2.waitForLoadState('domcontentloaded').catch(() => {});
+    expect(popup2.url()).toContain('/fake-signed/doc-502-v602-download');
     await popup2.close();
     expect(state.signedCalls).toContain('doc:502:602:download');
 
-    // 详情内编辑改回同名同编号 → 409 展示且保留用户输入
+    // 详情内历史版本预览同样走同源预览代理
     await page.getByTestId('doc-view-501').click();
     await expect(page.getByTestId('doc-detail')).toBeVisible({ timeout: 10000 });
+    const [vpopup] = await Promise.all([
+      page.context().waitForEvent('page'),
+      page.getByTestId('version-preview-601').click(),
+    ]);
+    await vpopup.waitForLoadState('domcontentloaded').catch(() => {});
+    expect(vpopup.url()).toBe('http://localhost:5173/api/supervision/projects/901/documents/501/versions/601/preview');
+    await expect(vpopup.locator('body')).toContainText('mock same-origin preview doc 501 v601');
+    await vpopup.close();
+    expect(state.signedCalls.filter((c: string) => c.startsWith('doc:') && c.endsWith(':preview'))).toEqual([]);
+
+    // 详情内编辑改回同名同编号 → 409 展示且保留用户输入
     await page.getByTestId('doc-edit-button').click();
     await page.getByTestId('edit-title').fill('验收Word资料');
     await page.getByTestId('edit-submit').click();
@@ -7134,15 +7176,17 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
       page.getByTestId('template-preview-701').click(),
     ]);
     await popup.waitForLoadState('domcontentloaded').catch(() => {});
-    expect(popup.url()).toContain('/fake-signed/template-701-preview');
+    expect(popup.url()).toBe('http://localhost:5173/api/supervision/templates/701/preview');
+    await expect(popup.locator('body')).toContainText('mock same-origin template preview 701');
     await popup.close();
-    expect(state.signedCalls).toContain('tpl:701:preview');
+    expect(state.signedCalls.filter((c: string) => c.startsWith('tpl:') && c.endsWith(':preview'))).toEqual([]);
 
     const [popup2] = await Promise.all([
       page.context().waitForEvent('page'),
       page.getByTestId('template-download-702').click(),
     ]);
     await popup2.waitForLoadState('domcontentloaded').catch(() => {});
+    expect(popup2.url()).toContain('/fake-signed/template-702-download');
     await popup2.close();
     expect(state.signedCalls).toContain('tpl:702:download');
 

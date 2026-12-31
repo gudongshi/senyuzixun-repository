@@ -489,7 +489,8 @@ try {
   const bucket    = process.env.OSS_BUCKET;
 
   if (region && keyId && keySecret && bucket) {
-    ossClient = new OSS({ region, accessKeyId: keyId, accessKeySecret: keySecret, bucket });
+    // v21.0.3：secure: true 使所有 OSS 签名 URL 使用 https://（原默认 http://）
+    ossClient = new OSS({ region, accessKeyId: keyId, accessKeySecret: keySecret, bucket, secure: true });
     console.log('✅ [OSS] 客户端已初始化, Bucket:', bucket, 'Region:', region);
   } else {
     console.warn('⚠️ [OSS] 未配置 OSS 凭证，附件上传功能不可用');

@@ -166,21 +166,31 @@ export default function TemplateLibrary({ onBack }: Props) {
     }
   };
 
-  const openSigned = async (tpl: any, mode: 'preview' | 'download') => {
-    if (mode === 'preview' && !isPreviewableFile(tpl.file_name)) {
+  const openInNewTab = (url: string) => {
+    const a = document.createElement('a');
+    a.href = url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  // v21.0.3：模板预览改走同源预览代理（服务端内联返回，浏览器自动携带登录 Cookie）
+  const openPreview = (tpl: any) => {
+    if (!isPreviewableFile(tpl.file_name)) {
       // 不能直接预览的格式绝不静默下载，明确提示改用下载
       toast.info(NON_PREVIEWABLE_HINT);
       return;
     }
+    openInNewTab(`/api/supervision/templates/${tpl.id}/preview`);
+  };
+
+  // 下载仍走 signed-url?mode=download（附件下载）
+  const openSigned = async (tpl: any, mode: 'download' = 'download') => {
     try {
       const res = await apiRequest(`/api/supervision/templates/${tpl.id}/signed-url?mode=${mode}`);
-      const a = document.createElement('a');
-      a.href = res.signedUrl;
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      openInNewTab(res.signedUrl);
     } catch (err: any) {
       toast.error(err.message || '生成模板链接失败');
     }
@@ -325,7 +335,7 @@ export default function TemplateLibrary({ onBack }: Props) {
                     <button
                       type="button"
                       data-testid={`template-preview-${tpl.id}`}
-                      onClick={() => void openSigned(tpl, 'preview')}
+                      onClick={() => openPreview(tpl)}
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs text-slate-600 hover:bg-slate-50"
                     >
                       <Eye size={13} /> 预览

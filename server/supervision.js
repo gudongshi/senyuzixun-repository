@@ -75,6 +75,24 @@ const MIME_BY_EXTENSION = {
 };
 const GENERIC_MIME_TYPES = new Set(['', 'application/octet-stream', 'binary/octet-stream']);
 
+// v21.0.3：同源预览代理白名单（按扩展名判定，不直接信任上传时记录的 mimetype）
+const PREVIEW_MIME_BY_EXTENSION = {
+  '.pdf': 'application/pdf',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.bmp': 'image/bmp',
+  '.txt': 'text/plain; charset=utf-8',
+  '.csv': 'text/csv; charset=utf-8',
+};
+
+function getPreviewMimeType(fileName) {
+  const ext = path.extname(String(fileName || '')).toLowerCase();
+  return PREVIEW_MIME_BY_EXTENSION[ext] || null;
+}
+
 function inferContentType(fileType, fileName) {
   const recorded = String(fileType || '').split(';')[0].trim().toLowerCase();
   if (recorded && !GENERIC_MIME_TYPES.has(recorded)) {
@@ -563,6 +581,134 @@ function createSupervisionRouter({ supabase, supabaseAdmin, authMiddleware, ossC
       },
     };
     return ossClient.signatureUrl(ossKey, signOpts);
+  }
+
+  // v21.0.3：同源预览代理——由本服务端读取 OSS 对象并直接内联返回，绕过 OSS 默认域名强制下载策略。
+  async function sendOssPreview(req, res, { ossKey, fileName, fallbackSize }) {
+    const contentType = getPreviewMimeType(fileName);
+    if (!contentType) {
+      res.status(415).json({
+        success: false,
+        code: 'PREVIEW_FORMAT_UNSUPPORTED',
+        error: '该格式不支持在线预览，请下载后查看',
+      });
+      return;
+    }
+    if (!ossClient) {
+      res.status(500).json({ success: false, error: '未配置 OSS' });
+      return;
+    }
+
+    const rawRange = typeof req.headers?.range === 'string' ? req.headers.range.trim() : '';
+    const rangeHeader = /^bytes=\d*-\d*$/.test(rawRange) ? rawRange : null;
+
+    let result;
+    try {
+      if (typeof ossClient.getStream === 'function') {
+        // 优先流式读取（不在内存中缓存整个文件）；透传 Range 以支持 PDF 浏览器分片读取
+        const options = {};
+        if (rangeHeader) options.headers = { Range: rangeHeader };
+        result = await ossClient.getStream(ossKey, options);
+      } else {
+        // 兼容降级：客户端无 getStream 时一次性读取 Buffer（受现有 20MB 单文件上限约束，内存峰值约等于文件大小）
+        const got = await ossClient.get(ossKey, rangeHeader ? { headers: { Range: rangeHeader } } : undefined);
+        const buf = got?.content;
+        if (!Buffer.isBuffer(buf)) throw new Error('OSS 返回内容不是 Buffer');
+        const { Readable } = require('stream');
+        result = {
+          stream: Readable.from(buf),
+          res: {
+            status: Number(got?.res?.status) || 200,
+            headers: got?.res?.headers || { 'content-length': String(buf.length) },
+          },
+        };
+      }
+    } catch (err) {
+      console.error('❌ [Supervision] 预览读取 OSS 失败:', err?.code || '', err?.message || err);
+      res.status(502).json({
+        success: false,
+        code: 'OSS_ERROR',
+        errorCode: err?.code || null,
+        error: '读取文件失败，请稍后重试或下载查看',
+      });
+      return;
+    }
+
+    const stream = result?.stream;
+    const ossRes = result?.res || {};
+    const ossHeaders = ossRes.headers || {};
+    const status = Number(ossRes.status) === 206 ? 206 : 200;
+    const contentLengthRaw = ossHeaders['content-length'] ?? ossHeaders['Content-Length'];
+    const contentLength = contentLengthRaw === undefined || contentLengthRaw === null || contentLengthRaw === ''
+      ? NaN
+      : Number(contentLengthRaw);
+    if (Number.isFinite(contentLength) && contentLength > MAX_DOCUMENT_BYTES) {
+      if (stream && typeof stream.destroy === 'function') stream.destroy();
+      res.status(413).json({ success: false, error: '文件大小不能超过 20MB' });
+      return;
+    }
+    if (!stream || typeof stream.pipe !== 'function') {
+      res.status(502).json({
+        success: false,
+        code: 'OSS_ERROR',
+        error: '读取文件失败，请稍后重试或下载查看',
+      });
+      return;
+    }
+
+    let contentLengthValue = null;
+    if (Number.isFinite(contentLength) && contentLength >= 0) {
+      contentLengthValue = contentLength;
+    } else if (
+      fallbackSize !== undefined &&
+      fallbackSize !== null &&
+      Number.isFinite(Number(fallbackSize)) &&
+      Number(fallbackSize) >= 0
+    ) {
+      contentLengthValue = Number(fallbackSize);
+    }
+
+    res.status(status);
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Content-Disposition', buildContentDisposition('inline', fileName));
+    if (contentLengthValue !== null) {
+      res.setHeader('Content-Length', String(contentLengthValue));
+    }
+    const contentRange = ossHeaders['content-range'] || ossHeaders['Content-Range'];
+    if (status === 206 && contentRange) {
+      res.setHeader('Content-Range', String(contentRange));
+    }
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+
+    let failed = false;
+    const failStream = (err) => {
+      if (failed) return;
+      failed = true;
+      console.error('❌ [Supervision] 预览流传输失败:', err?.message || err);
+      if (!res.headersSent) {
+        res.removeHeader('Content-Type');
+        res.removeHeader('Content-Disposition');
+        res.removeHeader('Content-Length');
+        res.removeHeader('Content-Range');
+        res.removeHeader('Accept-Ranges');
+        res.removeHeader('Cache-Control');
+        res.removeHeader('X-Content-Type-Options');
+        res.status(502).json({
+          success: false,
+          code: 'OSS_ERROR',
+          error: '读取文件失败，请稍后重试或下载查看',
+        });
+      } else {
+        res.destroy(err instanceof Error ? err : undefined);
+      }
+    };
+    stream.on('error', failStream);
+    res.on('close', () => {
+      if (stream && !stream.destroyed && typeof stream.destroy === 'function') stream.destroy();
+    });
+    stream.pipe(res);
   }
 
   router.use(authMiddleware, requireNonGuest);
@@ -1382,6 +1528,29 @@ function createSupervisionRouter({ supabase, supabaseAdmin, authMiddleware, ossC
     });
   }));
 
+  // v21.0.3：模板同源预览代理（权限/启用规则与 signed-url 完全一致）
+  router.get('/templates/:id/preview', asyncHandler(async (req, res) => {
+    const userCtx = getUserContext(req);
+    const templateId = parsePositiveInt(req.params.id);
+    if (!templateId) return res.status(400).json({ success: false, error: '无效的模板 ID' });
+
+    const { data: template, error } = await getDb()
+      .from(TABLE_TEMPLATES)
+      .select('*')
+      .eq('id', templateId)
+      .maybeSingle();
+    if (error) throw error;
+    if (!template || (!userCtx.isAdmin && !template.is_active)) {
+      return res.status(404).json({ success: false, error: '模板不存在或已停用' });
+    }
+
+    await sendOssPreview(req, res, {
+      ossKey: template.oss_key,
+      fileName: template.file_name,
+      fallbackSize: template.file_size,
+    });
+  }));
+
   // ============================================================
   // 项目资料
   // ============================================================
@@ -1931,6 +2100,42 @@ function createSupervisionRouter({ supabase, supabaseAdmin, authMiddleware, ossC
       mode,
       version_no: version.version_no,
       expiresIn: 3600,
+    });
+  }));
+
+  // v21.0.3：资料版本同源预览代理（复用本项目访问校验/资料未软删/版本归属校验，不改变权限矩阵）
+  router.get('/projects/:id/documents/:docId/versions/:versionId/preview', asyncHandler(async (req, res) => {
+    const projectId = parsePositiveInt(req.params.id);
+    const docId = parsePositiveInt(req.params.docId);
+    const versionId = parsePositiveInt(req.params.versionId);
+    if (!projectId || !docId || !versionId) {
+      return res.status(400).json({ success: false, error: '无效的参数' });
+    }
+    const ctx = await getProjectAccessOr403(req, res, projectId);
+    if (!ctx) return;
+
+    const { data: doc, error: docErr } = await getDb()
+      .from(TABLE_DOCUMENTS)
+      .select('id, project_id, is_deleted')
+      .eq('id', docId)
+      .eq('project_id', projectId)
+      .maybeSingle();
+    if (docErr) throw docErr;
+    if (!doc || doc.is_deleted) return res.status(404).json({ success: false, error: '资料不存在' });
+
+    const { data: version, error: verErr } = await getDb()
+      .from(TABLE_VERSIONS)
+      .select('*')
+      .eq('id', versionId)
+      .eq('document_id', docId)
+      .maybeSingle();
+    if (verErr) throw verErr;
+    if (!version) return res.status(404).json({ success: false, error: '资料版本不存在' });
+
+    await sendOssPreview(req, res, {
+      ossKey: version.oss_key,
+      fileName: version.file_name,
+      fallbackSize: version.file_size,
     });
   }));
 
