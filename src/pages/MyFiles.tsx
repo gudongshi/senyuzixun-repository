@@ -247,17 +247,28 @@ export default function MyFiles() {
   };
 
   // ════════════════════════════════════════════════════════
-  // v14.2: 判断文件是否支持浏览器预览（PDF/图片/文本/Office 文档）
+  // v14.2/v21.0.4: 判断文件是否支持浏览器预览（PDF/图片/文本/Office 文档）
   const isPreviewable = (fileName: string): boolean => {
     const ext = fileName.split('.').pop()?.toLowerCase() || '';
-    return ['pdf', 'jpg', 'jpeg', 'png', 'gif', 'svg', 'webp', 'txt', 'docx', 'xlsx', 'xls'].includes(ext);
+    // v21.0.4：出于安全考虑移除 svg 预览（svg 仅提示下载查看）
+    return ['pdf', 'jpg', 'jpeg', 'png', 'gif', 'webp', 'txt', 'docx', 'xlsx', 'xls'].includes(ext);
   };
 
-  // v14.2: 预览 — PDF/图片/文本用新窗口，Office 文档用弹窗
+  const openInNewTab = (url: string) => {
+    const a = document.createElement('a');
+    a.href = url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  // v14.2/v21.0.4: 预览 — PDF/图片/文本同源预览代理新窗口，Office 文档用弹窗
   // ════════════════════════════════════════════════════════
-  const handlePreview = async (file: PersonalFile) => {
+  const handlePreview = (file: PersonalFile) => {
     if (!isPreviewable(file.file_name)) {
-      toast.error('该格式不支持浏览器预览，请使用"下载"按钮查看');
+      toast.error('该格式不支持在线预览，请下载查看');
       return;
     }
 
@@ -268,20 +279,8 @@ export default function MyFiles() {
       return;
     }
 
-    // PDF/图片/文本 → 新窗口
-    try {
-      const resp = await fetch(`/api/my-files/${file.id}/preview`);
-      const json = await resp.json();
-      console.log('🔍 [MyFiles PREVIEW 前端] 后端返回:', JSON.stringify(json));
-      if (json.success && json.signedUrl) {
-        console.log('🔍 [MyFiles PREVIEW 前端] 即将 window.open:', json.signedUrl);
-        window.open(json.signedUrl, '_blank', 'noopener,noreferrer');
-      } else {
-        toast.error('预览失败: ' + (json.error || '未知错误'));
-      }
-    } catch (err: any) {
-      toast.error('请求异常: ' + (err.message || '无法连接服务器'));
-    }
+    // PDF/图片/文本 → 同源预览代理新标签（服务端内联返回，浏览器自动携带登录 Cookie）
+    openInNewTab(`/api/my-files/${file.id}/preview-stream`);
   };
 
   // v13.1: 下载（独立函数，不走 isPreviewable，100% 用 signedUrl）

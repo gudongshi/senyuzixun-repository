@@ -368,7 +368,11 @@ export default function TemplateLibrary({ onBack }: Props) {
                       <button
                         type="button"
                         onClick={() => void handleToggleActive(tpl)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs text-slate-600 hover:bg-slate-50"
+                        className={
+                          tpl.is_active
+                            ? 'inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-xs text-amber-800 hover:bg-amber-50 hover:border-amber-400'
+                            : 'inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-blue-600 bg-blue-600 text-xs font-medium text-white hover:bg-blue-700 hover:border-blue-700'
+                        }
                       >
                         <Power size={13} /> {tpl.is_active ? '停用' : '启用'}
                       </button>

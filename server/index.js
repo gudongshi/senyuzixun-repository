@@ -24,6 +24,7 @@ const ws = require('ws');
 const cron = require('node-cron');
 const { requirePermission, requireNonGuest, requireSuperAdmin } = require('./permissions');
 const { normalizeDingTalkMeetingInfo } = require('./meetingInfo');
+const knowledgePreview = require('./knowledgePreview');
 
 // ============================================================
 // AI 表格配置（钉钉 AI 表格同步）
@@ -9890,27 +9891,11 @@ const kbUpload = multer({
   },
 });
 
-// GET /api/kb/documents — 文档列表
-app.get('/api/kb/documents', authMiddleware, requirePermission('can_view_kb'), async (req, res) => {
-  try {
-    const client = supabaseAdmin || supabase;
-    const { data, error } = await client
-      .from('kb_documents')
-      .select('*')
-      .order('created_at', { ascending: false });
+// v21.0.4：知识库/个人库权限校验 + 同源预览代理处理器（详见 server/knowledgePreview.js）
+const knowledgeHandlers = knowledgePreview.createKnowledgeHandlers({ supabase, supabaseAdmin, ossClient, axios });
 
-    if (error) {
-      console.error('❌ [kb] 查询文档列表失败:', error);
-      return res.status(500).json({ success: false, error: error.message });
-    }
-
-    console.log(`📚 [kb] 查询文档列表: ${data?.length || 0} 条`);
-    res.json({ success: true, data });
-  } catch (err) {
-    console.error('❌ [kb] 查询文档列表异常:', err.message);
-    res.status(500).json({ success: false, error: '查询文档列表失败' });
-  }
-});
+// GET /api/kb/documents — 文档列表（非高管过滤机密文档）
+app.get('/api/kb/documents', authMiddleware, requirePermission('can_view_kb'), knowledgeHandlers.listKbDocuments);
 
 // POST /api/kb/documents — 上传文档（v16.5: 支持 FormData + JSON OSS 元数据）
 app.post('/api/kb/documents', authMiddleware, requirePermission('can_edit_kb'), kbUpload.single('file'), enforceUploadSizeLimit, async (req, res) => {
@@ -10656,101 +10641,11 @@ app.post('/api/kb/ask', authMiddleware, requirePermission('can_view_kb'), async 
   }
 });
 
-// GET /api/kb/documents/:id/preview — v16.6：OSS + Supabase 双模式签名
-app.get('/api/kb/documents/:id/preview', authMiddleware, requirePermission('can_view_kb'), async (req, res) => {
-  try {
-    const { id } = req.params;
-    const client = supabaseAdmin || supabase;
-    if (!supabaseAdmin) {
-      return res.status(500).json({ success: false, error: '服务端 Service Role 未配置' });
-    }
+// GET /api/kb/documents/:id/preview — 签名下载（?download=1，保留兼容）；密级校验在签名前
+app.get('/api/kb/documents/:id/preview', authMiddleware, requirePermission('can_view_kb'), knowledgeHandlers.kbSignedPreview);
 
-    // 查记录
-    const { data: doc, error: findErr } = await client
-      .from('kb_documents')
-      .select('id, file_name, file_url, storage_path')
-      .eq('id', id)
-      .single();
-
-    if (findErr || !doc) {
-      return res.status(404).json({ success: false, error: '文档不存在' });
-    }
-
-    console.log('====== [kb] PREVIEW 接口 v16.6 ======');
-    console.log('1. 请求的文档 ID:', req.params.id);
-
-    // v16.6: OSS 前缀检测
-    const rawPath = (doc.storage_path || doc.file_url || '').toString();
-    const OSS_PREFIXES = ['kb_documents/', 'personal_kb/', 'oa_attachments/'];
-    const isOssFile = OSS_PREFIXES.some(p => rawPath.startsWith(p));
-
-    if (isOssFile && ossClient) {
-      // ══ OSS 签名模式 ══
-      const ossKey = rawPath.replace(/^\/+/, '');
-      console.log('2. [OSS模式] 签名路径:', ossKey);
-
-      const signOpts = { expires: 3600 };
-      if (req.query.download && doc.file_name) {
-        signOpts.response = { 'content-disposition': `attachment; filename="${encodeURIComponent(doc.file_name)}"` };
-      }
-
-      const signedUrl = ossClient.signatureUrl(ossKey, signOpts);
-      console.log('3. [OSS模式] 签名成功:', signedUrl.slice(0, 80) + '...');
-      console.log('===================================');
-      return res.json({ success: true, signedUrl, file_name: doc.file_name || '' });
-    }
-
-    // ══ Supabase 签名模式（旧文件）════
-    console.log('2. [Supabase模式] 记录:', JSON.stringify({ file_name: doc.file_name, storage_path: doc.storage_path }));
-
-    let supabasePath = doc.storage_path || '';
-    if (!supabasePath) {
-      try {
-        const urlObj = new URL(doc.file_url);
-        const m = urlObj.pathname.match(/\/kb_files\/(.+)$/);
-        if (m) supabasePath = decodeURIComponent(m[1]);
-      } catch (_) {}
-    }
-
-    const cleanPath = String(supabasePath).replace(/^\/+/, '').replace(/^kb_files\//, '');
-    console.log('3. [Supabase模式] 桶名: kb_files, 路径:', cleanPath);
-
-    if (!cleanPath || cleanPath === 'undefined' || cleanPath === 'null') {
-      console.error('❌ [Supabase模式] 路径为空！');
-      return res.status(500).json({
-        success: false,
-        error: '文件路径为空。storage_path=' + (doc.storage_path || '(空)') + ' file_url=' + (doc.file_url || '(空)'),
-      });
-    }
-
-    const signOpts = {};
-    if (req.query.download && doc.file_name) {
-      signOpts.download = doc.file_name;
-    }
-
-    const { data: signedData, error: signedErr } = await client.storage
-      .from('kb_files')
-      .createSignedUrl(cleanPath, 3600, signOpts);
-
-    if (signedErr) {
-      return res.status(500).json({
-        success: false,
-        error: 'Supabase 签名失败: ' + (signedErr.message || JSON.stringify(signedErr)),
-        detail: { bucket: 'kb_files', path: cleanPath },
-      });
-    }
-
-    if (!signedData?.signedUrl) {
-      return res.status(500).json({ success: false, error: '签名链接为空' });
-    }
-
-    console.log('===================================');
-    res.json({ success: true, signedUrl: signedData.signedUrl, file_name: doc.file_name || '' });
-  } catch (err) {
-    console.error('❌ [kb] 预览异常:', err.message);
-    res.status(500).json({ success: false, error: '获取预览链接失败' });
-  }
-});
+// GET /api/kb/documents/:id/preview-stream — v21.0.4 同源内联预览代理（OSS 流式 / Supabase 服务端读取）
+app.get('/api/kb/documents/:id/preview-stream', authMiddleware, requirePermission('can_view_kb'), knowledgeHandlers.kbPreviewStream);
 
 // ============================================================
 // v12.4 个人知识库 API
@@ -10765,11 +10660,8 @@ const myFilesUpload = multer({
 app.get('/api/my-files', authMiddleware, async (req, res) => {
   try {
     // v12.7: 使用 authMiddleware 注入的 req.user，而非重新解析 JWT（兼容 mock token）
-    let userId = req.user?.userId || '';
-    if (!userId && process.env.NODE_ENV !== 'production') {
-      userId = 'dev';
-      console.log('🔧 [MyFiles DEV] 使用默认 mock 用户: dev');
-    }
+    // v21.0.4：统一走 resolveMyFilesUserId（仅非生产环境保留 'dev' 兜底，生产不放宽）
+    const userId = knowledgePreview.resolveMyFilesUserId(req);
     console.log('🔍 [MyFiles GET] 当前用户 ID:', userId);
 
     const client = supabaseAdmin || supabase;
@@ -10932,10 +10824,8 @@ app.delete('/api/my-files/:id', authMiddleware, async (req, res) => {
     }
 
     // v12.7: 使用 req.user
-    let userId = req.user?.userId || '';
-    if (!userId && process.env.NODE_ENV !== 'production') {
-      userId = 'dev';
-    }
+    // v21.0.4：统一归属判定（生产环境空 userId 不得匹配空 uploader_id）
+    const userId = knowledgePreview.resolveMyFilesUserId(req);
     console.log('🔍 [MyFiles DELETE] 当前用户 ID:', userId);
 
     // 先查记录，校验所有权 — v12.9 读 storage_path
@@ -10949,7 +10839,7 @@ app.delete('/api/my-files/:id', authMiddleware, async (req, res) => {
       return res.status(404).json({ success: false, error: '文件不存在' });
     }
 
-    if (file.uploader_id !== userId) {
+    if (!knowledgePreview.isMyFileOwner(userId, file)) {
       return res.status(403).json({ success: false, error: '无权删除他人文件' });
     }
 
@@ -10989,203 +10879,16 @@ app.delete('/api/my-files/:id', authMiddleware, async (req, res) => {
   }
 });
 
-// GET /api/my-files/:id/preview — v16.6：OSS + Supabase 双模式签名
-app.get('/api/my-files/:id/preview', authMiddleware, async (req, res) => {
-  try {
-    const { id } = req.params;
-    const client = supabaseAdmin || supabase;
-    if (!supabaseAdmin) {
-      return res.status(500).json({ success: false, error: '服务端 Service Role 未配置' });
-    }
+// GET /api/my-files/:id/preview — 签名下载（?download=1，保留兼容）；仅文件主人可访问
+app.get('/api/my-files/:id/preview', authMiddleware, knowledgeHandlers.myFilesSignedPreview);
 
-    let userId = req.user?.userId || '';
-    if (!userId && process.env.NODE_ENV !== 'production') {
-      userId = 'dev';
-    }
-
-    // 查记录 — v16.6: 补选 file_name
-    const { data: file, error: findErr } = await client
-      .from('personal_files')
-      .select('id, file_name, file_url, storage_path, uploader_id')
-      .eq('id', id)
-      .single();
-
-    if (findErr || !file) {
-      return res.status(404).json({ success: false, error: '文件不存在' });
-    }
-
-    console.log('====== [my-files] PREVIEW 接口 v16.6 ======');
-    console.log('1. 请求的文件 ID:', req.params.id);
-
-    // v16.6: OSS 前缀检测 — 直传路径以 personal_kb/ / oa_attachments/ / kb_documents/ 开头
-    const rawPath = (file.storage_path || file.file_url || '').toString();
-    const OSS_PREFIXES = ['personal_kb/', 'oa_attachments/', 'kb_documents/'];
-    const isOssFile = OSS_PREFIXES.some(p => rawPath.startsWith(p));
-
-    if (isOssFile && ossClient) {
-      // ══ OSS 签名模式 ══
-      const ossKey = rawPath.replace(/^\/+/, '');
-      console.log('2. [OSS模式] 签名路径:', ossKey);
-
-      const signOpts = { expires: 3600 };
-      if (req.query.download && file.file_name) {
-        signOpts.response = { 'content-disposition': `attachment; filename="${encodeURIComponent(file.file_name)}"` };
-      }
-
-      const signedUrl = ossClient.signatureUrl(ossKey, signOpts);
-      console.log('3. [OSS模式] 签名成功:', signedUrl.slice(0, 80) + '...');
-      console.log('===================================');
-      return res.json({ success: true, signedUrl, file_name: file.file_name || '' });
-    }
-
-    // ══ Supabase 签名模式（旧文件）════
-    console.log('2. [Supabase模式] 记录:', JSON.stringify({ file_name: file.file_name, storage_path: file.storage_path }));
-
-    let supabasePath = file.storage_path || '';
-    if (!supabasePath) {
-      try {
-        const urlObj = new URL(file.file_url);
-        const m = urlObj.pathname.match(/\/my_files\/(.+)$/);
-        if (m) supabasePath = decodeURIComponent(m[1]);
-      } catch (_) {}
-    }
-
-    const cleanPath = String(supabasePath).replace(/^\/+/, '').replace(/^my_files\//, '');
-    console.log('3. [Supabase模式] 桶名: my_files, 路径:', cleanPath);
-
-    if (!cleanPath || cleanPath === 'undefined' || cleanPath === 'null') {
-      console.error('❌ [Supabase模式] 路径为空！');
-      return res.status(500).json({ success: false, error: '文件路径为空，无法生成签名链接。storage_path=' + (file.storage_path || '(空)') });
-    }
-
-    const signOpts = {};
-    if (req.query.download && file.file_name) {
-      signOpts.download = file.file_name;
-    }
-
-    const { data: signedData, error: signedErr } = await client.storage
-      .from('my_files')
-      .createSignedUrl(cleanPath, 3600, signOpts);
-
-    if (signedErr) {
-      return res.status(500).json({
-        success: false,
-        error: 'Supabase 签名失败: ' + (signedErr.message || JSON.stringify(signedErr)),
-        detail: { bucket: 'my_files', path: cleanPath },
-      });
-    }
-
-    if (!signedData?.signedUrl) {
-      return res.status(500).json({ success: false, error: '签名链接为空' });
-    }
-
-    console.log('===================================');
-    res.json({ success: true, signedUrl: signedData.signedUrl, file_name: file.file_name || '' });
-  } catch (err) {
-    console.error('❌ [my-files] 预览异常:', err.message);
-    res.status(500).json({ success: false, error: '获取预览链接失败' });
-  }
-});
+// GET /api/my-files/:id/preview-stream — v21.0.4 同源内联预览代理（仅文件主人）
+app.get('/api/my-files/:id/preview-stream', authMiddleware, knowledgeHandlers.myFilesPreviewStream);
 
 // ============================================================
 // v14.2 Office 文档在线预览 API（docx → HTML via mammoth, xlsx/xls → HTML table via xlsx）
 // ============================================================
-app.get('/api/office-preview/:source/:id', authMiddleware, async (req, res) => {
-  try {
-    const { source, id } = req.params;
-    const client = supabaseAdmin || supabase;
-    if (!supabaseAdmin) {
-      return res.status(500).json({ success: false, error: '服务端 Service Role 未配置' });
-    }
-
-    // 根据 source 确定表、桶、字段
-    const isKB = source === 'kb';
-    if (!isKB && source !== 'my-files') {
-      return res.status(400).json({ success: false, error: '无效的来源类型，仅支持 kb 或 my-files' });
-    }
-
-    const table = isKB ? 'kb_documents' : 'personal_files';
-    const bucket = isKB ? 'kb_files' : 'my_files';
-
-    // 查记录
-    const { data: doc, error: findErr } = await client
-      .from(table)
-      .select(isKB ? 'id, file_name, file_url, storage_path' : 'id, file_name, file_url, storage_path, uploader_id')
-      .eq('id', id)
-      .single();
-
-    if (findErr || !doc) {
-      return res.status(404).json({ success: false, error: '文档不存在' });
-    }
-
-    // 校验文件扩展名
-    const fileName = doc.file_name || '';
-    const ext = fileName.split('.').pop()?.toLowerCase() || '';
-    if (!['docx', 'xlsx', 'xls'].includes(ext)) {
-      return res.status(400).json({ success: false, error: `该文件格式(${ext || '未知'})不支持在线预览，仅支持 docx/xlsx/xls` });
-    }
-
-    // 解析 storage_path
-    let rawPath = doc.storage_path || '';
-    if (!rawPath) {
-      try {
-        const urlObj = new URL(doc.file_url);
-        const m = urlObj.pathname.match(new RegExp(`/${bucket}/(.+)$`));
-        if (m) rawPath = decodeURIComponent(m[1]);
-      } catch (_) {}
-    }
-    const cleanPath = String(rawPath).replace(/^\/+/, '').replace(new RegExp(`^${bucket}/`), '');
-    if (!cleanPath || cleanPath === 'undefined' || cleanPath === 'null') {
-      return res.status(500).json({ success: false, error: '文件路径为空，无法访问' });
-    }
-
-    // 生成签名 URL
-    const { data: signedData, error: signedErr } = await client.storage
-      .from(bucket)
-      .createSignedUrl(cleanPath, 3600);
-
-    if (signedErr || !signedData?.signedUrl) {
-      return res.status(500).json({ success: false, error: '生成签名链接失败' });
-    }
-
-    // 下载文件到内存
-    console.log(`📥 [office-preview] 下载文件: ${fileName} (${ext})`);
-    const fileResp = await axios.get(signedData.signedUrl, { responseType: 'arraybuffer' });
-    const fileBuffer = Buffer.from(fileResp.data);
-
-    // 根据扩展名转换为 HTML
-    let html = '';
-    if (ext === 'docx') {
-      const mammoth = require('mammoth');
-      const result = await mammoth.convertToHtml({ buffer: fileBuffer });
-      html = result.value || '';
-      if (result.messages && result.messages.length > 0) {
-        console.warn('⚠️ [office-preview] mammoth 转换提示:', JSON.stringify(result.messages));
-      }
-    } else if (ext === 'xlsx' || ext === 'xls') {
-      const XLSX = require('xlsx');
-      const workbook = XLSX.read(fileBuffer, { type: 'buffer' });
-      const sheetNames = workbook.SheetNames || [];
-      if (sheetNames.length === 0) {
-        return res.status(500).json({ success: false, error: 'Excel 文件中没有任何工作表' });
-      }
-      // 多 sheet：依次渲染为 HTML table
-      const parts = [];
-      for (const sheetName of sheetNames) {
-        const sheet = workbook.Sheets[sheetName];
-        const tableHtml = XLSX.utils.sheet_to_html(sheet, { id: `xlsx-sheet-${sheetName.replace(/\s+/g, '-')}` });
-        parts.push(`<h3 class="xlsx-sheet-title">${sheetName}</h3>`, tableHtml);
-      }
-      html = parts.join('\n');
-    }
-
-    console.log(`✅ [office-preview] 转换完成: ${fileName}, HTML 长度: ${html.length}`);
-    res.json({ success: true, html, file_name: fileName });
-  } catch (err) {
-    console.error('❌ [office-preview] 异常:', err.message);
-    res.status(500).json({ success: false, error: '解析 Office 文档失败: ' + err.message });
-  }
-});
+app.get('/api/office-preview/:source/:id', authMiddleware, knowledgeHandlers.officePreview);
 
 // ============================================================
 // v16.1 OA 审批 API — 前端直传 OSS 方案（@alicloud/pop-core）

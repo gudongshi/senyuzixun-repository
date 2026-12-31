@@ -475,15 +475,26 @@ export default function KnowledgeBase() {
   // ════════════════════════════════════════════════════════
   const isPreviewable = (fileName: string): boolean => {
     const ext = fileName.split('.').pop()?.toLowerCase() || '';
-    return ['pdf', 'jpg', 'jpeg', 'png', 'gif', 'svg', 'webp', 'docx', 'xlsx', 'xls'].includes(ext);
+    // v21.0.4：出于安全考虑移除 svg 预览（svg 仅提示下载查看）
+    return ['pdf', 'jpg', 'jpeg', 'png', 'gif', 'webp', 'docx', 'xlsx', 'xls'].includes(ext);
+  };
+
+  const openInNewTab = (url: string) => {
+    const a = document.createElement('a');
+    a.href = url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
   };
 
   // ════════════════════════════════════════════════════════
-  // v14.2: 预览 — PDF/图片用新窗口，Office 文档用弹窗
+  // v14.2/v21.0.4: 预览 — PDF/图片同源预览代理新窗口，Office 文档用弹窗
   // ════════════════════════════════════════════════════════
-  const handlePreview = async (doc: KbDocument) => {
+  const handlePreview = (doc: KbDocument) => {
     if (!isPreviewable(doc.file_name)) {
-      toast.error('该格式不支持浏览器预览，请使用"下载"按钮查看');
+      toast.error('该格式不支持在线预览，请下载查看');
       return;
     }
 
@@ -494,20 +505,8 @@ export default function KnowledgeBase() {
       return;
     }
 
-    // PDF/图片 → 新窗口
-    try {
-      const resp = await fetch(`/api/kb/documents/${doc.id}/preview`);
-      const json = await resp.json();
-      console.log('🔍 [KB PREVIEW 前端] 后端返回:', JSON.stringify(json));
-      if (json.success && json.signedUrl) {
-        console.log('🔍 [KB PREVIEW 前端] 即将 window.open:', json.signedUrl);
-        window.open(json.signedUrl, '_blank', 'noopener,noreferrer');
-      } else {
-        toast.error('预览失败: ' + (json.error || '未知错误'));
-      }
-    } catch (err: any) {
-      toast.error('请求异常: ' + (err.message || '无法连接服务器'));
-    }
+    // PDF/图片 → 同源预览代理新标签（服务端内联返回，浏览器自动携带登录 Cookie）
+    openInNewTab(`/api/kb/documents/${doc.id}/preview-stream`);
   };
 
   // ════════════════════════════════════════════════════════

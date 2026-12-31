@@ -63,6 +63,7 @@ async function mockSupervisionV2101(page: any) {
     templates: [
       { id: 701, name: '验收PDF模板', form_code: 'YS-T-01', version: 'v1.0', file_name: '模板.pdf', file_type: 'application/pdf', file_size: 1000, is_active: true, category_name: '合同/立项资料', uploaded_by_name: '验收测试', created_at: now },
       { id: 702, name: '验收Excel模板', form_code: 'YS-T-02', version: 'v1.0', file_name: '台账.xlsx', file_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', file_size: 1200, is_active: true, category_name: '合同/立项资料', uploaded_by_name: '验收测试', created_at: now },
+      { id: 703, name: '验收停用模板', form_code: 'YS-T-03', version: 'v1.0', file_name: '停用模板.pdf', file_type: 'application/pdf', file_size: 800, is_active: false, category_name: '合同/立项资料', uploaded_by_name: '验收测试', created_at: now },
     ],
   };
 
@@ -3787,8 +3788,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByTestId('nav-group-system')).toContainText('审批流设计');
     await page.getByTestId('nav-group-toggle-system').click();
 
-    // v21.0.3 版本号
-    await expect(page.getByText('System v21.0.3')).toBeVisible();
+    // v21.0.4 版本号
+    await expect(page.getByText('System v21.0.4')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
@@ -7171,6 +7172,31 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByTestId('template-preview-unsupported-702')).toContainText('该格式不支持在线预览，请下载后查看');
     await expect(page.getByTestId('template-download-702')).toContainText('下载查看');
 
+    // v21.0.4：启用/停用按钮配色区分明显（启用模板→白底琥珀描边「停用」；停用模板→品牌蓝实心「启用」；删除保持红色）
+    const row701 = page.getByTestId('template-row-701');
+    const toggleStop = row701.getByRole('button', { name: '停用' });
+    await expect(toggleStop).toBeVisible();
+    const toggleStopClass = (await toggleStop.getAttribute('class')) || '';
+    expect(toggleStopClass).toContain('bg-white');
+    expect(toggleStopClass).toContain('border-amber-300');
+    expect(toggleStopClass).toContain('text-amber-800');
+    expect(toggleStopClass).not.toMatch(/red/);
+
+    const row703 = page.getByTestId('template-row-703');
+    const toggleEnable = row703.getByRole('button', { name: '启用' });
+    await expect(toggleEnable).toBeVisible();
+    const toggleEnableClass = (await toggleEnable.getAttribute('class')) || '';
+    expect(toggleEnableClass).toContain('bg-blue-600');
+    expect(toggleEnableClass).toContain('text-white');
+    const toggleStopBg = await toggleStop.evaluate((el) => getComputedStyle(el).backgroundColor);
+    const toggleEnableBg = await toggleEnable.evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(toggleStopBg).not.toBe(toggleEnableBg);
+
+    const deleteBtn = row703.getByRole('button', { name: '删除' });
+    const deleteClass = (await deleteBtn.getAttribute('class')) || '';
+    expect(deleteClass).toContain('border-red-200');
+    expect(deleteClass).toContain('text-red-600');
+
     const [popup] = await Promise.all([
       page.context().waitForEvent('page'),
       page.getByTestId('template-preview-701').click(),
@@ -7241,5 +7267,227 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await page.screenshot({ path: 'test-results/v21.0.1-templates-mobile-390.png', fullPage: true });
 
     console.log('✅ 冒烟测试通过：v21.0.1 手机 390 无横向滚动 + 底部安全留白');
+  });
+
+  test('v21.0.4 企业知识库 → PDF/图片同源预览、SVG 提示、Office 弹窗、下载保持', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+    const context = page.context();
+    const previewStreamCalls: string[] = [];
+    const previewCalls: string[] = [];
+    const officeCalls: string[] = [];
+    const baseDoc = {
+      file_url: 'kb_documents/mock.pdf', category: '监理', doc_type: '报告', security_level: '公开',
+      uploader: '验收测试', uploader_id: 'admin', department: '工程部', status: '已入库',
+      vectorize_status: 'done', created_at: '2026-12-31T07:00:00Z',
+    };
+    const kbDocs = [
+      { ...baseDoc, id: 801, file_name: '企业公开.pdf' },
+      { ...baseDoc, id: 802, file_name: '企业现场图.png', file_url: 'kb_documents/mock.png' },
+      { ...baseDoc, id: 803, file_name: '企业台账.xlsx', file_url: 'kb_docs/mock.xlsx' },
+      { ...baseDoc, id: 804, file_name: '企业图标.svg', file_url: 'kb_documents/mock.svg' },
+    ];
+    await context.route(/\/api\/kb\/documents$/, (route: any) => {
+      if (route.request().method() === 'GET') {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, data: kbDocs }) });
+      }
+      return route.fallback();
+    });
+    await context.route(/\/api\/kb\/documents\/\d+\/preview-stream$/, (route: any) => {
+      const u = new URL(route.request().url());
+      previewStreamCalls.push(u.pathname);
+      const id = u.pathname.match(/documents\/(\d+)\/preview-stream/)?.[1];
+      return route.fulfill({ status: 200, contentType: 'text/html', body: `<html><body>mock kb preview-stream doc ${id}</body></html>` });
+    });
+    await context.route(/\/api\/kb\/documents\/\d+\/preview(\?.*)?$/, (route: any) => {
+      const u = new URL(route.request().url());
+      previewCalls.push(u.pathname + u.search);
+      const id = u.pathname.match(/documents\/(\d+)\/preview/)?.[1];
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, signedUrl: `http://localhost:5173/fake-kb-signed/doc-${id}`, file_name: '企业公开.pdf' }),
+      });
+    });
+    await context.route('**/fake-kb-signed/**', (route: any) =>
+      route.fulfill({ status: 200, contentType: 'text/plain', body: 'mock download bytes' })
+    );
+    await context.route(/\/api\/office-preview\/kb\/\d+$/, (route: any) => {
+      const u = new URL(route.request().url());
+      officeCalls.push(u.pathname);
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, html: '<p>mock office html kb-803</p>', file_name: '企业台账.xlsx' }),
+      });
+    });
+
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await expandSidebarGroup(page, 'business');
+    await page.click('text=📚 企业知识库');
+    await expect(page.locator('tr').filter({ hasText: '企业公开.pdf' })).toBeVisible({ timeout: 15000 });
+
+    const row801 = page.locator('tr').filter({ hasText: '企业公开.pdf' });
+    const row802 = page.locator('tr').filter({ hasText: '企业现场图.png' });
+    const row803 = page.locator('tr').filter({ hasText: '企业台账.xlsx' });
+    const row804 = page.locator('tr').filter({ hasText: '企业图标.svg' });
+
+    // PDF 预览：同源 preview-stream 新标签，不调用旧 /preview
+    const [popupPdf] = await Promise.all([
+      context.waitForEvent('page'),
+      row801.getByTitle('在线预览').click(),
+    ]);
+    await popupPdf.waitForLoadState('domcontentloaded').catch(() => {});
+    expect(popupPdf.url()).toBe('http://localhost:5173/api/kb/documents/801/preview-stream');
+    await expect(popupPdf.locator('body')).toContainText('mock kb preview-stream doc 801');
+    await popupPdf.close();
+
+    // 图片预览：同源 preview-stream 新标签
+    const [popupImg] = await Promise.all([
+      context.waitForEvent('page'),
+      row802.getByTitle('在线预览').click(),
+    ]);
+    await popupImg.waitForLoadState('domcontentloaded').catch(() => {});
+    expect(popupImg.url()).toBe('http://localhost:5173/api/kb/documents/802/preview-stream');
+    await popupImg.close();
+    expect(previewCalls).toEqual([]);
+    expect(previewStreamCalls).toEqual([
+      '/api/kb/documents/801/preview-stream',
+      '/api/kb/documents/802/preview-stream',
+    ]);
+
+    // SVG：不打开预览，提示下载查看
+    await row804.getByTitle('在线预览').click();
+    await expect(page.getByText('该格式不支持在线预览，请下载查看')).toBeVisible({ timeout: 5000 });
+    expect(context.pages().length).toBe(1);
+    expect(previewStreamCalls.some((u) => u.includes('/804/'))).toBe(false);
+
+    // Office：继续打开 OfficePreviewModal（不走预览流）
+    await row803.getByTitle('在线预览').click();
+    await expect(page.getByText('mock office html kb-803')).toBeVisible({ timeout: 10000 });
+    expect(officeCalls).toContain('/api/office-preview/kb/803');
+    expect(context.pages().length).toBe(1);
+    await page.locator('div.fixed.inset-0 button[title="关闭"]').first().click();
+    await expect(page.getByText('mock office html kb-803')).toHaveCount(0);
+
+    // 下载仍走原有 /preview?download=1 流程
+    await row801.getByTitle('下载（签名 URL）').click();
+    await expect.poll(() => previewCalls.some((u) => u === '/api/kb/documents/801/preview?download=1'), { timeout: 10000 }).toBe(true);
+    expect(previewCalls).not.toContain('/api/kb/documents/801/preview');
+    expect(previewCalls).not.toContain('/api/kb/documents/802/preview');
+
+    await page.screenshot({ path: 'test-results/v21.0.4-kb-desktop-1440.png', fullPage: true });
+    console.log('✅ 冒烟测试通过：v21.0.4 企业知识库预览流/SVG 提示/Office 弹窗/下载');
+  });
+
+  test('v21.0.4 个人知识库 → PDF/TXT 同源预览、SVG 提示、Office 弹窗、下载保持', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+    const context = page.context();
+    const previewStreamCalls: string[] = [];
+    const previewCalls: string[] = [];
+    const officeCalls: string[] = [];
+    const baseFile = {
+      file_url: 'personal_kb/u1/mock.pdf', file_size: 1024, uploader_id: 'admin', created_at: '2026-12-31T07:00:00Z',
+    };
+    const myFiles = [
+      { ...baseFile, id: 901, file_name: '个人报告.pdf' },
+      { ...baseFile, id: 902, file_name: '个人笔记.txt', file_url: 'personal_kb/u1/note.txt' },
+      { ...baseFile, id: 903, file_name: '个人台账.xlsx', file_url: 'my_files/mock.xlsx' },
+      { ...baseFile, id: 904, file_name: '个人图标.svg', file_url: 'personal_kb/u1/icon.svg' },
+    ];
+    await context.route(/\/api\/my-files$/, (route: any) => {
+      if (route.request().method() === 'GET') {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, data: myFiles }) });
+      }
+      return route.fallback();
+    });
+    await context.route(/\/api\/my-files\/\d+\/preview-stream$/, (route: any) => {
+      const u = new URL(route.request().url());
+      previewStreamCalls.push(u.pathname);
+      const id = u.pathname.match(/my-files\/(\d+)\/preview-stream/)?.[1];
+      return route.fulfill({ status: 200, contentType: 'text/html', body: `<html><body>mock my-files preview-stream file ${id}</body></html>` });
+    });
+    await context.route(/\/api\/my-files\/\d+\/preview(\?.*)?$/, (route: any) => {
+      const u = new URL(route.request().url());
+      previewCalls.push(u.pathname + u.search);
+      const id = u.pathname.match(/my-files\/(\d+)\/preview/)?.[1];
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, signedUrl: `http://localhost:5173/fake-my-signed/file-${id}`, file_name: '个人报告.pdf' }),
+      });
+    });
+    await context.route('**/fake-my-signed/**', (route: any) =>
+      route.fulfill({ status: 200, contentType: 'text/plain', body: 'mock personal download bytes' })
+    );
+    await context.route(/\/api\/office-preview\/my-files\/\d+$/, (route: any) => {
+      const u = new URL(route.request().url());
+      officeCalls.push(u.pathname);
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, html: '<p>mock office html my-903</p>', file_name: '个人台账.xlsx' }),
+      });
+    });
+
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await expandSidebarGroup(page, 'business');
+    await page.click('text=🗂️ 个人知识库');
+    await expect(page.locator('tr').filter({ hasText: '个人报告.pdf' })).toBeVisible({ timeout: 15000 });
+
+    const row901 = page.locator('tr').filter({ hasText: '个人报告.pdf' });
+    const row902 = page.locator('tr').filter({ hasText: '个人笔记.txt' });
+    const row903 = page.locator('tr').filter({ hasText: '个人台账.xlsx' });
+    const row904 = page.locator('tr').filter({ hasText: '个人图标.svg' });
+
+    const [popupPdf] = await Promise.all([
+      context.waitForEvent('page'),
+      row901.getByTitle('预览').click(),
+    ]);
+    await popupPdf.waitForLoadState('domcontentloaded').catch(() => {});
+    expect(popupPdf.url()).toBe('http://localhost:5173/api/my-files/901/preview-stream');
+    await expect(popupPdf.locator('body')).toContainText('mock my-files preview-stream file 901');
+    await popupPdf.close();
+
+    const [popupTxt] = await Promise.all([
+      context.waitForEvent('page'),
+      row902.getByTitle('预览').click(),
+    ]);
+    await popupTxt.waitForLoadState('domcontentloaded').catch(() => {});
+    expect(popupTxt.url()).toBe('http://localhost:5173/api/my-files/902/preview-stream');
+    await popupTxt.close();
+    expect(previewCalls).toEqual([]);
+    expect(previewStreamCalls).toEqual([
+      '/api/my-files/901/preview-stream',
+      '/api/my-files/902/preview-stream',
+    ]);
+
+    // SVG：不打开预览，提示下载查看
+    await row904.getByTitle('预览').click();
+    await expect(page.getByText('该格式不支持在线预览，请下载查看')).toBeVisible({ timeout: 5000 });
+    expect(context.pages().length).toBe(1);
+    expect(previewStreamCalls.some((u) => u.includes('/904/'))).toBe(false);
+
+    // Office：继续打开 OfficePreviewModal
+    await row903.getByTitle('预览').click();
+    await expect(page.getByText('mock office html my-903')).toBeVisible({ timeout: 10000 });
+    expect(officeCalls).toContain('/api/office-preview/my-files/903');
+    expect(context.pages().length).toBe(1);
+    await page.locator('div.fixed.inset-0 button[title="关闭"]').first().click();
+    await expect(page.getByText('mock office html my-903')).toHaveCount(0);
+
+    // 下载仍走原有 /preview?download=1
+    await row901.getByTitle('下载（签名 URL）').click();
+    await expect.poll(() => previewCalls.some((u) => u === '/api/my-files/901/preview?download=1'), { timeout: 10000 }).toBe(true);
+    expect(previewCalls).not.toContain('/api/my-files/901/preview');
+    expect(previewCalls).not.toContain('/api/my-files/902/preview');
+
+    await page.screenshot({ path: 'test-results/v21.0.4-myfiles-desktop-1440.png', fullPage: true });
+    console.log('✅ 冒烟测试通过：v21.0.4 个人知识库预览流/SVG 提示/Office 弹窗/下载');
   });
 });
