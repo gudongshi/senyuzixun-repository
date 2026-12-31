@@ -551,16 +551,15 @@ function createSupervisionRouter({ supabase, supabaseAdmin, authMiddleware, ossC
     }
   }
 
-  function signFileUrl(ossKey, fileName, mode, fileType) {
+  function signFileUrl(ossKey, fileName, mode) {
     const disposition = mode === 'download' ? 'attachment' : 'inline';
-    const contentType = inferContentType(fileType, fileName);
-    // preview 与 download 都显式设置 content-disposition 与 content-type：
-    // preview 走 inline（浏览器内联打开），download 走 attachment（保留正确文件名）
+    // v21.0.2：阿里云 OSS GET 签名不支持 response-content-type（0017-00000902: Can not override response header on content-type），禁止再加。
+    // 文件 Content-Type 由上传时 putOssFile 写入的对象元数据提供，不要通过 GET 签名覆盖。
+    // preview 走 inline（浏览器内联打开），download 走 attachment（保留正确文件名）；仅设置 content-disposition 与 expires。
     const signOpts = {
       expires: 3600,
       response: {
         'content-disposition': buildContentDisposition(disposition, fileName),
-        'content-type': contentType,
       },
     };
     return ossClient.signatureUrl(ossKey, signOpts);
@@ -1371,7 +1370,7 @@ function createSupervisionRouter({ supabase, supabaseAdmin, authMiddleware, ossC
     }
     const mode = req.query.mode === 'download' ? 'download' : 'preview';
     const contentType = inferContentType(template.file_type, template.file_name);
-    const signedUrl = signFileUrl(template.oss_key, template.file_name, mode, template.file_type);
+    const signedUrl = signFileUrl(template.oss_key, template.file_name, mode);
     res.json({
       success: true,
       signedUrl,
@@ -1922,7 +1921,7 @@ function createSupervisionRouter({ supabase, supabaseAdmin, authMiddleware, ossC
 
     const mode = req.query.mode === 'download' ? 'download' : 'preview';
     const contentType = inferContentType(version.file_type, version.file_name);
-    const signedUrl = signFileUrl(version.oss_key, version.file_name, mode, version.file_type);
+    const signedUrl = signFileUrl(version.oss_key, version.file_name, mode);
     res.json({
       success: true,
       signedUrl,
