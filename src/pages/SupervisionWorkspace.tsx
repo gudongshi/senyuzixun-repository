@@ -74,7 +74,7 @@ export default function SupervisionWorkspace() {
 
   return (
     <div
-      className="w-full max-w-full overflow-x-hidden px-3 sm:px-4 md:px-6 pt-16 lg:pt-6 pb-10"
+      className="w-full max-w-full overflow-x-hidden px-3 sm:px-4 md:px-6 pt-16 lg:pt-6 pb-40"
       data-testid="supervision-page"
     >
       {view === 'templates' ? (
@@ -206,7 +206,9 @@ export default function SupervisionWorkspace() {
                   </div>
                   <div className="mt-3 flex items-center justify-between gap-2 flex-wrap">
                     <div className="flex items-center gap-2 text-[11px] text-slate-500">
-                      <span className="inline-flex items-center gap-1"><Users size={13} /> {p.memberCount || 0} 条角色记录</span>
+                      <span className="inline-flex items-center gap-1">
+                        <Users size={13} /> {p.memberUserCount ?? 0} 人 / {p.memberCount || 0} 个角色记录
+                      </span>
                     </div>
                     <button
                       type="button"

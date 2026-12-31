@@ -4,7 +4,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { apiRequest, isMigrationRequiredError, jsonRequest } from './supervisionApi';
-import { buildCategoryOptions, formatDateTime, formatFileSize } from './supervisionConfig';
+import { buildCategoryOptions, formatDateTime, formatFileSize, isPreviewableFile, NON_PREVIEWABLE_HINT } from './supervisionConfig';
 
 interface Props {
   onBack: () => void;
@@ -167,6 +167,11 @@ export default function TemplateLibrary({ onBack }: Props) {
   };
 
   const openSigned = async (tpl: any, mode: 'preview' | 'download') => {
+    if (mode === 'preview' && !isPreviewableFile(tpl.file_name)) {
+      // 不能直接预览的格式绝不静默下载，明确提示改用下载
+      toast.info(NON_PREVIEWABLE_HINT);
+      return;
+    }
     try {
       const res = await apiRequest(`/api/supervision/templates/${tpl.id}/signed-url?mode=${mode}`);
       const a = document.createElement('a');
@@ -316,19 +321,30 @@ export default function TemplateLibrary({ onBack }: Props) {
                   </div>
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
+                  {isPreviewableFile(tpl.file_name) ? (
+                    <button
+                      type="button"
+                      data-testid={`template-preview-${tpl.id}`}
+                      onClick={() => void openSigned(tpl, 'preview')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs text-slate-600 hover:bg-slate-50"
+                    >
+                      <Eye size={13} /> 预览
+                    </button>
+                  ) : (
+                    <span
+                      data-testid={`template-preview-unsupported-${tpl.id}`}
+                      className="inline-flex items-center px-2 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-700"
+                    >
+                      {NON_PREVIEWABLE_HINT}
+                    </span>
+                  )}
                   <button
                     type="button"
-                    onClick={() => void openSigned(tpl, 'preview')}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs text-slate-600 hover:bg-slate-50"
-                  >
-                    <Eye size={13} /> 预览
-                  </button>
-                  <button
-                    type="button"
+                    data-testid={`template-download-${tpl.id}`}
                     onClick={() => void openSigned(tpl, 'download')}
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs text-slate-600 hover:bg-slate-50"
                   >
-                    <Download size={13} /> 下载
+                    <Download size={13} /> {isPreviewableFile(tpl.file_name) ? '下载' : '下载查看'}
                   </button>
                   {canManage && (
                     <>

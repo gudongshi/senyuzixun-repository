@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { Bot, Loader2, Send, Users, X } from 'lucide-react';
@@ -111,6 +111,52 @@ interface ChatMessage {
   content: string;
 }
 
+// v21.0.1：AI 悬浮球可拖动 + 位置持久化
+const AI_BALL_SIZE = 56;
+const AI_BALL_EDGE_MARGIN = 4;
+const AI_BALL_DRAG_THRESHOLD = 5;
+const AI_BALL_POS_STORAGE_KEY = 'senyu_ai_ball_position_v1';
+
+interface BallPosition {
+  left: number;
+  top: number;
+}
+
+function clampBallPosition(left: number, top: number): BallPosition {
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 0;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 0;
+  const minLeft = Math.min(AI_BALL_EDGE_MARGIN, Math.max(0, vw - AI_BALL_SIZE));
+  const minTop = Math.min(AI_BALL_EDGE_MARGIN, Math.max(0, vh - AI_BALL_SIZE));
+  const maxLeft = Math.max(minLeft, vw - AI_BALL_SIZE - AI_BALL_EDGE_MARGIN);
+  const maxTop = Math.max(minTop, vh - AI_BALL_SIZE - AI_BALL_EDGE_MARGIN);
+  return {
+    left: Math.min(Math.max(left, minLeft), maxLeft),
+    top: Math.min(Math.max(top, minTop), maxTop),
+  };
+}
+
+function loadSavedBallPosition(): BallPosition | null {
+  try {
+    const raw = window.localStorage.getItem(AI_BALL_POS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (Number.isFinite(parsed?.left) && Number.isFinite(parsed?.top)) {
+      return clampBallPosition(parsed.left, parsed.top);
+    }
+  } catch (_) {
+    // 忽略损坏的本地存储
+  }
+  return null;
+}
+
+function saveBallPosition(pos: BallPosition) {
+  try {
+    window.localStorage.setItem(AI_BALL_POS_STORAGE_KEY, JSON.stringify(pos));
+  } catch (_) {
+    // 忽略本地存储不可用
+  }
+}
+
 export default function GlobalAiAssistant() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -127,6 +173,141 @@ export default function GlobalAiAssistant() {
 
   const chatMessagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const ballRef = useRef<HTMLButtonElement>(null);
+  const dragStateRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    offsetX: number;
+    offsetY: number;
+    moved: boolean;
+    lastPos: BallPosition | null;
+  } | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const suppressClickRef = useRef(false);
+  const [ballPos, setBallPos] = useState<BallPosition | null>(() => loadSavedBallPosition());
+  const [ballDragging, setBallDragging] = useState(false);
+
+  // ---- 窗口缩放/旋转时把球限制在可视区域内 ----
+  useEffect(() => {
+    const handleResize = () => {
+      setBallPos((prev) => {
+        if (!prev) return prev;
+        const next = clampBallPosition(prev.left, prev.top);
+        if (next.left === prev.left && next.top === prev.top) return prev;
+        saveBallPosition(next);
+        return next;
+      });
+    };
+    const handleOrientation = () => {
+      handleResize();
+      // 部分移动端旋转后视口尺寸延迟更新，补一次校正
+      window.setTimeout(handleResize, 200);
+    };
+    window.addEventListener('resize', handleResize);
+    window.addEventListener('orientationchange', handleOrientation);
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      window.removeEventListener('orientationchange', handleOrientation);
+      dragCleanupRef.current?.();
+    };
+  }, []);
+
+  const handleBallPointerDown = useCallback((event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    if (ballDragging) return;
+    const rect = ballRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    event.preventDefault();
+    dragStateRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      offsetX: event.clientX - rect.left,
+      offsetY: event.clientY - rect.top,
+      moved: false,
+      lastPos: null,
+    };
+
+    const previousUserSelect = document.body.style.userSelect;
+    document.body.style.userSelect = 'none';
+    document.body.style.setProperty('-webkit-user-select', 'none');
+
+    const preventTouchScroll = (ev: TouchEvent) => {
+      if (dragStateRef.current) ev.preventDefault();
+    };
+
+    const onPointerMove = (ev: PointerEvent) => {
+      const state = dragStateRef.current;
+      if (!state || ev.pointerId !== state.pointerId) return;
+      const dx = ev.clientX - state.startX;
+      const dy = ev.clientY - state.startY;
+      if (!state.moved && Math.hypot(dx, dy) <= AI_BALL_DRAG_THRESHOLD) return;
+      if (!state.moved) {
+        state.moved = true;
+        setBallDragging(true);
+      }
+      ev.preventDefault();
+      const next = clampBallPosition(
+        ev.clientX - state.offsetX,
+        ev.clientY - state.offsetY,
+      );
+      state.lastPos = next;
+      setBallPos(next);
+    };
+
+    const finishDrag = (ev: PointerEvent) => {
+      const state = dragStateRef.current;
+      if (!state || ev.pointerId !== state.pointerId) return;
+      const moved = state.moved;
+      const lastPos = state.lastPos;
+      dragStateRef.current = null;
+      cleanup();
+      if (moved) {
+        // 拖动结束：保存位置，并抑制随后的 click，避免误触打开聊天
+        suppressClickRef.current = true;
+        window.setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 50);
+        if (lastPos) saveBallPosition(clampBallPosition(lastPos.left, lastPos.top));
+      } else {
+        // 未移动（≤5px）视为点击，打开 AI 助手
+        setChatOpen(true);
+      }
+    };
+
+    const onPointerCancel = (ev: PointerEvent) => {
+      const state = dragStateRef.current;
+      if (!state || ev.pointerId !== state.pointerId) return;
+      dragStateRef.current = null;
+      cleanup();
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', finishDrag);
+      window.removeEventListener('pointercancel', onPointerCancel);
+      window.removeEventListener('touchmove', preventTouchScroll);
+      document.body.style.userSelect = previousUserSelect;
+      document.body.style.setProperty('-webkit-user-select', '');
+      dragCleanupRef.current = null;
+      setBallDragging(false);
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', finishDrag);
+    window.addEventListener('pointercancel', onPointerCancel);
+    window.addEventListener('touchmove', preventTouchScroll, { passive: false });
+    dragCleanupRef.current = cleanup;
+  }, [ballDragging]);
+
+  const handleBallClick = useCallback(() => {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
+    }
+    setChatOpen(true);
+  }, []);
 
   // 大屏（Dashboard）已有独立的 AI 助手，避免出现两个悬浮球
   const isDashboard = location.pathname === '/';
@@ -375,15 +556,39 @@ export default function GlobalAiAssistant() {
       {/* AI 悬浮球 —— 全局可用 */}
       {/* ============================================================ */}
       <button
-        onClick={() => setChatOpen(true)}
-        className={`fixed z-[9999] w-14 h-14 rounded-full bg-gradient-to-br from-cyan-500 to-blue-700 shadow-lg shadow-blue-500/40 flex items-center justify-center transition-all duration-300 hover:scale-110 hover:shadow-blue-500/60 group bottom-20 right-8 ${
-          ballHidden ? 'opacity-0 pointer-events-none' : 'opacity-100'
-        }`}
+        ref={ballRef}
+        type="button"
+        data-testid="global-ai-ball"
+        data-dragging={ballDragging ? 'true' : 'false'}
+        onPointerDown={handleBallPointerDown}
+        onClick={handleBallClick}
+        onContextMenu={(e) => e.preventDefault()}
+        onDragStart={(e) => e.preventDefault()}
+        style={
+          ballPos
+            ? {
+                left: ballPos.left,
+                top: ballPos.top,
+                right: 'auto',
+                bottom: 'auto',
+                touchAction: 'none',
+                userSelect: 'none',
+                WebkitUserSelect: 'none',
+              }
+            : { touchAction: 'none', userSelect: 'none', WebkitUserSelect: 'none' }
+        }
+        className={`fixed z-[9999] w-14 h-14 rounded-full bg-gradient-to-br from-cyan-500 to-blue-700 shadow-lg shadow-blue-500/40 flex items-center justify-center select-none touch-none group ${
+          ballPos ? '' : 'bottom-20 right-8'
+        } ${
+          ballDragging
+            ? 'cursor-grabbing transition-none'
+            : 'cursor-grab transition-all duration-300 hover:scale-110 hover:shadow-blue-500/60'
+        } ${ballHidden ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
         title="AI 智能助手"
       >
-        <span className="absolute inset-0 rounded-full bg-cyan-400/30 animate-ping [animation-duration:3s]" />
-        <Bot className="size-7 text-white relative z-10" />
-        <span className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-emerald-400 border-2 border-white animate-pulse" />
+        <span className="absolute inset-0 rounded-full bg-cyan-400/30 animate-ping [animation-duration:3s] pointer-events-none" />
+        <Bot className="size-7 text-white relative z-10 pointer-events-none" draggable={false} />
+        <span className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-emerald-400 border-2 border-white animate-pulse pointer-events-none" />
       </button>
 
       {/* ============================================================ */}

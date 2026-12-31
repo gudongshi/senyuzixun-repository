@@ -135,3 +135,19 @@ export function suggestDocNumber(categoryCode: string | undefined, existingTotal
   const seq = String(Math.max(0, existingTotal) + 1).padStart(3, '0');
   return `${prefix}-${datePart}-${seq}`;
 }
+
+/** v21.0.1：浏览器可直接内联预览的格式（PDF/图片/文本） */
+const PREVIEWABLE_EXTENSIONS = new Set(['pdf', 'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'txt', 'csv']);
+
+export const NON_PREVIEWABLE_HINT = '该格式不支持在线预览，请下载后查看';
+
+export function getFileExtension(fileName?: string | null): string {
+  const name = String(fileName || '').trim();
+  const idx = name.lastIndexOf('.');
+  if (idx < 0 || idx === name.length - 1) return '';
+  return name.slice(idx + 1).toLowerCase();
+}
+
+export function isPreviewableFile(fileName?: string | null): boolean {
+  return PREVIEWABLE_EXTENSIONS.has(getFileExtension(fileName));
+}

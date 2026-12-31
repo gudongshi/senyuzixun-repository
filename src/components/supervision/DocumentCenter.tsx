@@ -6,10 +6,12 @@ import { toast } from 'sonner';
 import { apiRequest, isMigrationRequiredError, jsonRequest } from './supervisionApi';
 import {
   FALLBACK_STATUSES,
+  NON_PREVIEWABLE_HINT,
   buildCategoryOptions,
   formatDateTime,
   formatFileSize,
   getStatusBadgeClass,
+  isPreviewableFile,
   suggestDocNumber,
 } from './supervisionConfig';
 
@@ -83,6 +85,7 @@ export default function DocumentCenter({ projectId, permissions }: Props) {
     remark: '',
   });
   const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploadError, setUploadError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const [detailId, setDetailId] = useState<number | null>(null);
@@ -91,6 +94,7 @@ export default function DocumentCenter({ projectId, permissions }: Props) {
   const [detailError, setDetailError] = useState('');
   const [showEdit, setShowEdit] = useState(false);
   const [editForm, setEditForm] = useState<any>({});
+  const [editError, setEditError] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
   const [showVersionForm, setShowVersionForm] = useState(false);
   const [versionFile, setVersionFile] = useState<File | null>(null);
@@ -168,6 +172,7 @@ export default function DocumentCenter({ projectId, permissions }: Props) {
       remark: '',
     });
     setUploadFile(null);
+    setUploadError('');
     setUploadOpen(true);
   };
 
@@ -177,6 +182,7 @@ export default function DocumentCenter({ projectId, permissions }: Props) {
     if (!uploadForm.category_id) return toast.error('请选择资料分类');
     if (!uploadFile) return toast.error('请选择要上传的文件');
     setSubmitting(true);
+    setUploadError('');
     try {
       const fd = new FormData();
       fd.append('title', uploadForm.title.trim());
@@ -189,10 +195,14 @@ export default function DocumentCenter({ projectId, permissions }: Props) {
       await apiRequest(`/api/supervision/projects/${projectId}/documents`, { method: 'POST', body: fd });
       toast.success('资料上传成功');
       setUploadOpen(false);
+      setUploadError('');
       await loadDocuments(1);
       setPage(1);
     } catch (err: any) {
-      toast.error(err.message || '上传资料失败');
+      // 失败时保留用户已填内容，仅提示错误（含 409 同名同编号提示）
+      const message = err.message || '上传资料失败';
+      setUploadError(message);
+      toast.error(message);
     } finally {
       setSubmitting(false);
     }
@@ -203,6 +213,7 @@ export default function DocumentCenter({ projectId, permissions }: Props) {
     setDetail(null);
     setDetailError('');
     setShowEdit(false);
+    setEditError('');
     setShowVersionForm(false);
     setVersionFile(null);
     setVersionNote('');
@@ -235,7 +246,17 @@ export default function DocumentCenter({ projectId, permissions }: Props) {
     }
   };
 
-  const handleOpenSigned = async (docId: number, versionId: number, mode: 'preview' | 'download') => {
+  const handleOpenSigned = async (
+    docId: number,
+    versionId: number,
+    mode: 'preview' | 'download',
+    fileName?: string,
+  ) => {
+    if (mode === 'preview' && !isPreviewableFile(fileName)) {
+      // 不能直接预览的格式绝不静默下载，明确提示改用下载
+      toast.info(NON_PREVIEWABLE_HINT);
+      return;
+    }
     try {
       const res = await apiRequest(
         `/api/supervision/projects/${projectId}/documents/${docId}/versions/${versionId}/signed-url?mode=${mode}`,
@@ -257,6 +278,7 @@ export default function DocumentCenter({ projectId, permissions }: Props) {
     if (!detailId) return;
     if (!editForm.title.trim()) return toast.error('请填写资料标题');
     setSavingEdit(true);
+    setEditError('');
     try {
       await apiRequest(
         `/api/supervision/projects/${projectId}/documents/${detailId}`,
@@ -274,7 +296,10 @@ export default function DocumentCenter({ projectId, permissions }: Props) {
       await refreshDetail();
       await loadDocuments(page);
     } catch (err: any) {
-      toast.error(err.message || '修改资料失败');
+      // 失败时保留编辑表单内容，并展示服务端 409 等错误
+      const message = err.message || '修改资料失败';
+      setEditError(message);
+      toast.error(message);
     } finally {
       setSavingEdit(false);
     }
@@ -385,7 +410,7 @@ export default function DocumentCenter({ projectId, permissions }: Props) {
               onClick={openUpload}
               className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700"
             >
-              <Upload size={15} /> 上传资料
+              <Upload size={15} /> 上传新资料
             </button>
           )}
           {!canUpload && !migrationRequired && (
@@ -457,21 +482,30 @@ export default function DocumentCenter({ projectId, permissions }: Props) {
                     </button>
                     {lv && (
                       <>
-                        <button
-                          type="button"
-                          data-testid={`doc-preview-${doc.id}`}
-                          onClick={() => void handleOpenSigned(doc.id, lv.id, 'preview')}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 text-xs hover:bg-slate-50"
-                        >
-                          <Eye size={13} /> 预览
-                        </button>
+                        {isPreviewableFile(lv.file_name) ? (
+                          <button
+                            type="button"
+                            data-testid={`doc-preview-${doc.id}`}
+                            onClick={() => void handleOpenSigned(doc.id, lv.id, 'preview', lv.file_name)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 text-xs hover:bg-slate-50"
+                          >
+                            <Eye size={13} /> 预览
+                          </button>
+                        ) : (
+                          <span
+                            data-testid={`doc-preview-unsupported-${doc.id}`}
+                            className="inline-flex items-center px-2 py-1 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-700"
+                          >
+                            {NON_PREVIEWABLE_HINT}
+                          </span>
+                        )}
                         <button
                           type="button"
                           data-testid={`doc-download-${doc.id}`}
-                          onClick={() => void handleOpenSigned(doc.id, lv.id, 'download')}
+                          onClick={() => void handleOpenSigned(doc.id, lv.id, 'download', lv.file_name)}
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 text-xs hover:bg-slate-50"
                         >
-                          <Download size={13} /> 下载
+                          <Download size={13} /> {isPreviewableFile(lv.file_name) ? '下载' : '下载查看'}
                         </button>
                       </>
                     )}
@@ -507,10 +541,16 @@ export default function DocumentCenter({ projectId, permissions }: Props) {
         )}
       </div>
 
-      {/* 上传资料弹窗 */}
+      {/* 上传新资料弹窗 */}
       {uploadOpen && (
-        <Modal title="上传项目资料" onClose={() => { if (!submitting) setUploadOpen(false); }}>
+        <Modal title="上传新资料" onClose={() => { if (!submitting) setUploadOpen(false); }}>
           <form onSubmit={handleUploadSubmit} className="space-y-3" data-testid="doc-upload-form">
+            <div
+              data-testid="doc-upload-new-hint"
+              className="rounded-lg border border-blue-100 bg-blue-50 px-3 py-2 text-xs text-blue-800 leading-relaxed break-words"
+            >
+              给已有资料补新版本：请打开该资料详情 → 点击『新增版本』；此处上传会新建一条资料。
+            </div>
             <div>
               <label className="block text-xs text-slate-500 mb-1">资料标题 *</label>
               <input
@@ -603,6 +643,14 @@ export default function DocumentCenter({ projectId, permissions }: Props) {
                 className="block w-full text-sm text-slate-600 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-blue-50 file:text-blue-700 file:text-sm"
               />
             </div>
+            {uploadError && (
+              <div
+                data-testid="doc-upload-error"
+                className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-600 break-words"
+              >
+                {uploadError}
+              </div>
+            )}
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -653,7 +701,7 @@ export default function DocumentCenter({ projectId, permissions }: Props) {
                   <button
                     type="button"
                     data-testid="doc-edit-button"
-                    onClick={() => setShowEdit((v) => !v)}
+                    onClick={() => { setShowEdit((v) => !v); setEditError(''); }}
                     className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50"
                   >
                     <Edit3 size={13} /> 编辑资料
@@ -748,8 +796,16 @@ export default function DocumentCenter({ projectId, permissions }: Props) {
                       className={inputClass}
                     />
                   </div>
+                  {editError && (
+                    <div
+                      data-testid="doc-edit-error"
+                      className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-600 break-words"
+                    >
+                      {editError}
+                    </div>
+                  )}
                   <div className="flex justify-end gap-2">
-                    <button type="button" onClick={() => setShowEdit(false)} className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs text-slate-600">取消</button>
+                    <button type="button" onClick={() => { setShowEdit(false); setEditError(''); }} className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs text-slate-600">取消</button>
                     <button
                       type="submit"
                       data-testid="edit-submit"
@@ -815,21 +871,30 @@ export default function DocumentCenter({ projectId, permissions }: Props) {
                         {v.change_note ? ` · ${v.change_note}` : ''}
                       </div>
                       <div className="flex items-center gap-2 flex-wrap">
+                        {isPreviewableFile(v.file_name) ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleOpenSigned(detail.id, v.id, 'preview', v.file_name)}
+                            data-testid={`version-preview-${v.id}`}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 text-[11px] text-slate-600 hover:bg-slate-50"
+                          >
+                            <Eye size={12} /> 预览
+                          </button>
+                        ) : (
+                          <span
+                            data-testid={`version-preview-unsupported-${v.id}`}
+                            className="inline-flex items-center px-2 py-1 rounded bg-amber-50 border border-amber-200 text-[11px] text-amber-700"
+                          >
+                            {NON_PREVIEWABLE_HINT}
+                          </span>
+                        )}
                         <button
                           type="button"
-                          onClick={() => void handleOpenSigned(detail.id, v.id, 'preview')}
-                          data-testid={`version-preview-${v.id}`}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 text-[11px] text-slate-600 hover:bg-slate-50"
-                        >
-                          <Eye size={12} /> 预览
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleOpenSigned(detail.id, v.id, 'download')}
+                          onClick={() => void handleOpenSigned(detail.id, v.id, 'download', v.file_name)}
                           data-testid={`version-download-${v.id}`}
                           className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 text-[11px] text-slate-600 hover:bg-slate-50"
                         >
-                          <Download size={12} /> 下载
+                          <Download size={12} /> {isPreviewableFile(v.file_name) ? '下载' : '下载查看'}
                         </button>
                       </div>
                     </div>

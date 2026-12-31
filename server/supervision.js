@@ -48,6 +48,96 @@ const TABLE_VERSIONS = 'supervision_document_versions';
 
 const MAX_DOCUMENT_BYTES = 20 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+
+// v21.0.1：签名 URL 的 Content-Type 推断（优先使用记录中的 file_type/mimetype，缺失或泛化时按扩展名推断）
+const MIME_BY_EXTENSION = {
+  '.pdf': 'application/pdf',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.ppt': 'application/vnd.ms-powerpoint',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.txt': 'text/plain; charset=utf-8',
+  '.csv': 'text/csv; charset=utf-8',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.bmp': 'image/bmp',
+  '.heic': 'image/heic',
+  '.heif': 'image/heif',
+  '.zip': 'application/zip',
+  '.rar': 'application/vnd.rar',
+  '.7z': 'application/x-7z-compressed',
+  '.dwg': 'application/acad',
+};
+const GENERIC_MIME_TYPES = new Set(['', 'application/octet-stream', 'binary/octet-stream']);
+
+function inferContentType(fileType, fileName) {
+  const recorded = String(fileType || '').split(';')[0].trim().toLowerCase();
+  if (recorded && !GENERIC_MIME_TYPES.has(recorded)) {
+    // 保留原始参数（如 charset）
+    const raw = String(fileType || '').trim();
+    if (raw.toLowerCase().startsWith(recorded)) return raw;
+    return recorded;
+  }
+  const ext = path.extname(String(fileName || '')).toLowerCase();
+  return MIME_BY_EXTENSION[ext] || 'application/octet-stream';
+}
+
+function encodeRFC5987Value(value) {
+  return encodeURIComponent(String(value || '')).replace(
+    /['()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+}
+
+function buildContentDisposition(disposition, fileName) {
+  const name = String(fileName || 'file');
+  const ext = path.extname(name);
+  const asciiExt = /^\.[a-z0-9]{1,10}$/i.test(ext) ? ext.toLowerCase() : '';
+  // filename 仅作 ASCII 兼容回退，真实（含中文）文件名通过 RFC 5987 filename* 以 UTF-8 传递
+  return `${disposition}; filename="file${asciiExt}"; filename*=UTF-8''${encodeRFC5987Value(name)}`;
+}
+
+function normalizeTitleForCompare(value) {
+  return String(value ?? '').trim().toLowerCase();
+}
+
+function normalizeDocNumberForCompare(value) {
+  return String(value ?? '').trim();
+}
+
+const DUPLICATE_DOCUMENT_MESSAGE =
+  '该分类下已有同名同编号资料：如为新版本请在原资料详情点击「新增版本」；如确需新建请修改标题或填写不同资料编号';
+
+async function findDuplicateDocument(getDb, { projectId, categoryId, title, docNumber, excludeDocId }) {
+  let query = getDb()
+    .from(TABLE_DOCUMENTS)
+    .select('id, title, doc_number, category_id')
+    .eq('project_id', projectId)
+    .eq('is_deleted', false);
+  if (categoryId === null || categoryId === undefined) {
+    query = query.is('category_id', null);
+  } else {
+    query = query.eq('category_id', categoryId);
+  }
+  const { data, error } = await query;
+  if (error) throw error;
+  const targetTitle = normalizeTitleForCompare(title);
+  const targetNumber = normalizeDocNumberForCompare(docNumber);
+  return (
+    (data || []).find((row) => {
+      if (excludeDocId && Number(row.id) === Number(excludeDocId)) return false;
+      return (
+        normalizeTitleForCompare(row.title) === targetTitle &&
+        normalizeDocNumberForCompare(row.doc_number) === targetNumber
+      );
+    }) || null
+  );
+}
 const IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.heic', '.heif'];
 const ALLOWED_EXTENSIONS = [
   '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.txt', '.csv',
@@ -461,13 +551,18 @@ function createSupervisionRouter({ supabase, supabaseAdmin, authMiddleware, ossC
     }
   }
 
-  function signFileUrl(ossKey, fileName, mode) {
-    const signOpts = { expires: 3600 };
-    if (mode === 'download' && fileName) {
-      signOpts.response = {
-        'content-disposition': `attachment; filename="${encodeURIComponent(fileName)}"`,
-      };
-    }
+  function signFileUrl(ossKey, fileName, mode, fileType) {
+    const disposition = mode === 'download' ? 'attachment' : 'inline';
+    const contentType = inferContentType(fileType, fileName);
+    // preview 与 download 都显式设置 content-disposition 与 content-type：
+    // preview 走 inline（浏览器内联打开），download 走 attachment（保留正确文件名）
+    const signOpts = {
+      expires: 3600,
+      response: {
+        'content-disposition': buildContentDisposition(disposition, fileName),
+        'content-type': contentType,
+      },
+    };
     return ossClient.signatureUrl(ossKey, signOpts);
   }
 
@@ -519,6 +614,7 @@ function createSupervisionRouter({ supabase, supabaseAdmin, authMiddleware, ossC
       items.push({
         ...mapProjectSummary(project),
         memberCount: rows.length,
+        memberUserCount: new Set(rows.map((r) => Number(r.sys_user_id))).size,
         myRoles: access.memberRoles,
         permissions: access.permissions,
       });
@@ -559,6 +655,7 @@ function createSupervisionRouter({ supabase, supabaseAdmin, authMiddleware, ossC
       data: {
         ...mapProjectSummary(project),
         memberCount: membersResult.rows.length,
+        memberUserCount: new Set(membersResult.rows.map((r) => Number(r.sys_user_id))).size,
         myRoles: access.memberRoles,
         permissions: access.permissions,
         membersTableReady: membersResult.available,
@@ -1273,8 +1370,17 @@ function createSupervisionRouter({ supabase, supabaseAdmin, authMiddleware, ossC
       return res.status(404).json({ success: false, error: '模板不存在或已停用' });
     }
     const mode = req.query.mode === 'download' ? 'download' : 'preview';
-    const signedUrl = signFileUrl(template.oss_key, template.file_name, mode);
-    res.json({ success: true, signedUrl, file_name: template.file_name, expiresIn: 3600 });
+    const contentType = inferContentType(template.file_type, template.file_name);
+    const signedUrl = signFileUrl(template.oss_key, template.file_name, mode, template.file_type);
+    res.json({
+      success: true,
+      signedUrl,
+      file_name: template.file_name,
+      content_type: contentType,
+      file_type: template.file_type || null,
+      mode,
+      expiresIn: 3600,
+    });
   }));
 
   // ============================================================
@@ -1462,6 +1568,22 @@ function createSupervisionRouter({ supabase, supabaseAdmin, authMiddleware, ossC
       return res.status(400).json({ success: false, error: `资料状态只能是：${DOC_STATUSES.join(' / ')}` });
     }
 
+    // v21.0.1：应用层查重必须放在写入 OSS 之前，避免被 409 拦下后留下孤儿 OSS 对象
+    const normalizedDocNumber = req.body?.doc_number ? String(req.body.doc_number).trim() : null;
+    const duplicate = await findDuplicateDocument(getDb, {
+      projectId,
+      categoryId,
+      title,
+      docNumber: normalizedDocNumber,
+    });
+    if (duplicate) {
+      return res.status(409).json({
+        success: false,
+        code: 'SUPERVISION_DOCUMENT_DUPLICATE',
+        error: DUPLICATE_DOCUMENT_MESSAGE,
+      });
+    }
+
     const displayName = normalizeFileName(req.file.originalname, req.body?.file_name);
     const ext = path.extname(displayName).toLowerCase() || '.bin';
     const ossKey = `supervision/projects/${projectId}/documents/${Date.now()}-${randomUUID()}${ext}`;
@@ -1473,7 +1595,7 @@ function createSupervisionRouter({ supabase, supabaseAdmin, authMiddleware, ossC
         project_id: projectId,
         category_id: categoryId,
         title,
-        doc_number: req.body?.doc_number ? String(req.body.doc_number).trim() : null,
+        doc_number: normalizedDocNumber,
         doc_date: docDate,
         status,
         remark: req.body?.remark ? String(req.body.remark).trim() : null,
@@ -1596,6 +1718,38 @@ function createSupervisionRouter({ supabase, supabaseAdmin, authMiddleware, ossC
     if (Object.keys(update).length === 0) {
       return res.status(400).json({ success: false, error: '没有需要更新的字段' });
     }
+
+    // v21.0.1：PUT 同样做同名同编号查重（排除当前资料自身）；仅当标题/分类/编号发生变化时校验
+    const effectiveTitle = update.title !== undefined ? update.title : doc.title;
+    const effectiveCategoryId =
+      update.category_id !== undefined ? update.category_id : doc.category_id;
+    const effectiveDocNumber =
+      update.doc_number !== undefined ? update.doc_number : doc.doc_number;
+    const sameCategory =
+      (effectiveCategoryId === null || effectiveCategoryId === undefined)
+        ? (doc.category_id === null || doc.category_id === undefined)
+        : Number(effectiveCategoryId) === Number(doc.category_id);
+    const identityChanged =
+      normalizeTitleForCompare(effectiveTitle) !== normalizeTitleForCompare(doc.title) ||
+      normalizeDocNumberForCompare(effectiveDocNumber) !== normalizeDocNumberForCompare(doc.doc_number) ||
+      !sameCategory;
+    if (identityChanged) {
+      const duplicate = await findDuplicateDocument(getDb, {
+        projectId,
+        categoryId: effectiveCategoryId,
+        title: effectiveTitle,
+        docNumber: effectiveDocNumber,
+        excludeDocId: docId,
+      });
+      if (duplicate) {
+        return res.status(409).json({
+          success: false,
+          code: 'SUPERVISION_DOCUMENT_DUPLICATE',
+          error: DUPLICATE_DOCUMENT_MESSAGE,
+        });
+      }
+    }
+
     update.updated_by = ctx.userCtx.stableKey || ctx.userCtx.auditKey;
     update.updated_by_name = ctx.userCtx.name || '';
 
@@ -1767,11 +1921,15 @@ function createSupervisionRouter({ supabase, supabaseAdmin, authMiddleware, ossC
     if (!version) return res.status(404).json({ success: false, error: '资料版本不存在' });
 
     const mode = req.query.mode === 'download' ? 'download' : 'preview';
-    const signedUrl = signFileUrl(version.oss_key, version.file_name, mode);
+    const contentType = inferContentType(version.file_type, version.file_name);
+    const signedUrl = signFileUrl(version.oss_key, version.file_name, mode, version.file_type);
     res.json({
       success: true,
       signedUrl,
       file_name: version.file_name,
+      content_type: contentType,
+      file_type: version.file_type || null,
+      mode,
       version_no: version.version_no,
       expiresIn: 3600,
     });

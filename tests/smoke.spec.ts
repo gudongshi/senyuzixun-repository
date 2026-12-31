@@ -18,6 +18,173 @@ async function expandSidebarGroup(page: any, groupKey: string) {
   }
 }
 
+/** v21.0.1：监理业务 UI 回归 mock（不依赖真实数据库/OSS，不改线上数据） */
+async function mockSupervisionV2101(page: any) {
+  const now = '2026-12-31T02:00:00Z';
+  const roles = [
+    { code: 'project_lead', name: '项目总负责人', readOnly: false },
+    { code: 'project_manager', name: '项目经理', readOnly: false },
+    { code: 'chief_supervisor', name: '总监理工程师', readOnly: false },
+    { code: 'supervisor_rep', name: '总监理工程师代表', readOnly: false },
+    { code: 'professional_supervisor', name: '专业监理工程师', readOnly: false },
+    { code: 'safety_supervisor', name: '安全监理', readOnly: false },
+    { code: 'site_supervisor', name: '现场监理/监理员', readOnly: false },
+    { code: 'document_controller', name: '资料员', readOnly: false },
+    { code: 'company_management', name: '公司管理层（只读）', readOnly: true },
+  ];
+  const user11 = { id: 11, name: '测试员工甲', department: '工程部', position: '监理工程师', status: 'active' };
+  const user12 = { id: 12, name: '测试员工乙', department: '资料部', position: '资料员', status: 'active' };
+  const user13 = { id: 13, name: '测试员工丙', department: '工程部', position: '实习生', status: 'active' };
+  const state: any = {
+    signedCalls: [] as string[],
+    nextMemberId: 400,
+    members: [
+      { id: 301, project_id: 901, sys_user_id: 11, role_code: 'safety_supervisor', role_name: '安全监理', is_readonly_role: false, created_by_name: '验收测试', created_at: now, user: user11 },
+      { id: 302, project_id: 901, sys_user_id: 11, role_code: 'site_supervisor', role_name: '现场监理/监理员', is_readonly_role: false, created_by_name: '验收测试', created_at: now, user: user11 },
+      { id: 303, project_id: 901, sys_user_id: 12, role_code: 'document_controller', role_name: '资料员', is_readonly_role: false, created_by_name: '验收测试', created_at: now, user: user12 },
+    ],
+    users: [user11, user12, user13],
+    docs: [
+      {
+        id: 501, project_id: 901, category_id: 1, category_name: '合同/立项资料', title: '验收PDF资料', doc_number: 'YS-001',
+        doc_date: '2026-12-31', status: '草稿', remark: '', is_deleted: false, created_by_name: '验收测试', created_at: now, updated_at: now,
+        version_count: 1,
+        latest_version: { id: 601, document_id: 501, version_no: 1, file_name: '验收报告.pdf', file_type: 'application/pdf', file_size: 2048, change_note: '初始版本', uploaded_by_name: '验收测试', created_at: now },
+        permissions: { canModify: true, canAddVersion: true, canDelete: true },
+      },
+      {
+        id: 502, project_id: 901, category_id: 1, category_name: '合同/立项资料', title: '验收Word资料', doc_number: 'YS-002',
+        doc_date: '2026-12-31', status: '草稿', remark: '', is_deleted: false, created_by_name: '验收测试', created_at: now, updated_at: now,
+        version_count: 1,
+        latest_version: { id: 602, document_id: 502, version_no: 1, file_name: '会议纪要.docx', file_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', file_size: 4096, change_note: '初始版本', uploaded_by_name: '验收测试', created_at: now },
+        permissions: { canModify: true, canAddVersion: true, canDelete: true },
+      },
+    ],
+    templates: [
+      { id: 701, name: '验收PDF模板', form_code: 'YS-T-01', version: 'v1.0', file_name: '模板.pdf', file_type: 'application/pdf', file_size: 1000, is_active: true, category_name: '合同/立项资料', uploaded_by_name: '验收测试', created_at: now },
+      { id: 702, name: '验收Excel模板', form_code: 'YS-T-02', version: 'v1.0', file_name: '台账.xlsx', file_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', file_size: 1200, is_active: true, category_name: '合同/立项资料', uploaded_by_name: '验收测试', created_at: now },
+    ],
+  };
+
+  await page.route('**/fake-signed/**', (route: any) =>
+    route.fulfill({ status: 200, contentType: 'text/html', body: '<html><body>mock signed file</body></html>' })
+  );
+
+  await page.route(/\/api\/supervision\//, async (route: any) => {
+    const req = route.request();
+    const method = req.method();
+    const url = new URL(req.url());
+    const p = url.pathname.replace('/api/supervision', '');
+    const json = (status: number, body: any) =>
+      route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    const dupError = '该分类下已有同名同编号资料：如为新版本请在原资料详情点击「新增版本」；如确需新建请修改标题或填写不同资料编号';
+
+    if (p === '/meta' && method === 'GET') {
+      return json(200, { success: true, data: { roles, statuses: ['草稿', '已生效', '已归档', '作废'], maxUploadBytes: 20971520, maxImageBytes: 10485760, allowedExtensions: ['.pdf', '.docx'] } });
+    }
+    if (p === '/categories' && method === 'GET') {
+      return json(200, { success: true, data: [{ id: 1, name: '合同/立项资料', code: 'contract_init', parent_id: null, sort_order: 0, is_active: true }] });
+    }
+    if (p === '/projects' && method === 'GET') {
+      const userCount = new Set(state.members.map((m: any) => Number(m.sys_user_id))).size;
+      return json(200, {
+        success: true,
+        data: [{
+          id: 901, name: '【验收测试-v21.0.1】监理测试项目', contractNumber: 'YS-HT-001', serviceCategory: '监理', businessType: '工程监理',
+          status: '进行中', projectLeader: '测试负责人', createdAt: now,
+          memberCount: state.members.length, memberUserCount: userCount, myRoles: [], permissions: { canView: true },
+        }],
+        meta: { total: 1, supervisionProjectTotal: 1, membersTableReady: true },
+      });
+    }
+    if (p === '/projects/901' && method === 'GET') {
+      const userCount = new Set(state.members.map((m: any) => Number(m.sys_user_id))).size;
+      return json(200, {
+        success: true,
+        data: {
+          id: 901, name: '【验收测试-v21.0.1】监理测试项目', contractNumber: 'YS-HT-001', serviceCategory: '监理', businessType: '工程监理',
+          status: '进行中', projectLeader: '测试负责人', createdAt: now,
+          memberCount: state.members.length, memberUserCount: userCount, myRoles: [],
+          permissions: { isAdmin: true, isExecutive: true, isProjectLeader: false, isMember: false, memberRoles: [], canView: true, canDownload: true, canUpload: true, canCreateDocument: true, canManageTeam: true, canManageTemplates: true },
+          membersTableReady: true,
+          meta: { roles, statuses: ['草稿', '已生效', '已归档', '作废'], maxUploadBytes: 20971520, allowedExtensions: ['.pdf', '.docx'] },
+        },
+      });
+    }
+    if (p === '/projects/901/members' && method === 'GET') {
+      return json(200, { success: true, data: { members: state.members, implicit_leader: { name: '测试负责人', role_code: 'project_lead', role_name: '项目总负责人', implicit: true, note: '兼容入口' }, permissions: { canView: true, canManageTeam: true }, migration_required: false } });
+    }
+    if (p === '/projects/901/members' && method === 'POST') {
+      const body = req.postDataJSON();
+      if (state.members.some((m: any) => Number(m.sys_user_id) === Number(body.sys_user_id) && m.role_code === body.role_code)) {
+        return json(409, { success: false, error: '该成员已拥有此角色，无需重复添加' });
+      }
+      const u = state.users.find((x: any) => Number(x.id) === Number(body.sys_user_id));
+      const roleDef = roles.find((r: any) => r.code === body.role_code);
+      const row = { id: state.nextMemberId++, project_id: 901, sys_user_id: body.sys_user_id, role_code: body.role_code, role_name: roleDef?.name || body.role_code, is_readonly_role: roleDef?.readOnly === true, created_by_name: '验收测试', created_at: now, user: u };
+      state.members.push(row);
+      return json(201, { success: true, data: row });
+    }
+    if (/^\/projects\/901\/members\/\d+$/.test(p) && method === 'DELETE') {
+      const id = Number(p.split('/').pop());
+      state.members = state.members.filter((m: any) => Number(m.id) !== id);
+      return json(200, { success: true, message: '成员已移除' });
+    }
+    if (p === '/projects/901/users/search' && method === 'GET') {
+      return json(200, { success: true, data: state.users });
+    }
+    if (p === '/projects/901/documents' && method === 'GET') {
+      return json(200, { success: true, data: state.docs, pagination: { page: 1, limit: 20, total: state.docs.length, totalPages: 1 } });
+    }
+    if (p === '/projects/901/documents' && method === 'POST') {
+      return json(409, { success: false, code: 'SUPERVISION_DOCUMENT_DUPLICATE', error: dupError });
+    }
+    if (/^\/projects\/901\/documents\/\d+$/.test(p) && method === 'GET') {
+      const id = Number(p.split('/').pop());
+      const doc = state.docs.find((d: any) => Number(d.id) === id);
+      return json(200, { success: true, data: { ...doc, versions: [doc.latest_version] } });
+    }
+    if (/^\/projects\/901\/documents\/\d+$/.test(p) && method === 'PUT') {
+      return json(409, { success: false, code: 'SUPERVISION_DOCUMENT_DUPLICATE', error: dupError });
+    }
+    const signedMatch = p.match(/^\/projects\/901\/documents\/(\d+)\/versions\/(\d+)\/signed-url$/);
+    if (signedMatch) {
+      const mode = url.searchParams.get('mode') === 'download' ? 'download' : 'preview';
+      const docId = Number(signedMatch[1]);
+      const verId = Number(signedMatch[2]);
+      state.signedCalls.push(`doc:${docId}:${verId}:${mode}`);
+      const doc = state.docs.find((d: any) => Number(d.id) === docId);
+      return json(200, {
+        success: true,
+        signedUrl: `http://localhost:5173/fake-signed/doc-${docId}-v${verId}-${mode}`,
+        file_name: doc?.latest_version?.file_name || 'file.pdf',
+        content_type: doc?.latest_version?.file_type || 'application/pdf',
+        mode,
+        expiresIn: 3600,
+      });
+    }
+    if (p === '/templates' && method === 'GET') {
+      return json(200, { success: true, data: state.templates, permissions: { canManageTemplates: true } });
+    }
+    const tplSigned = p.match(/^\/templates\/(\d+)\/signed-url$/);
+    if (tplSigned) {
+      const mode = url.searchParams.get('mode') === 'download' ? 'download' : 'preview';
+      const tplId = Number(tplSigned[1]);
+      state.signedCalls.push(`tpl:${tplId}:${mode}`);
+      return json(200, {
+        success: true,
+        signedUrl: `http://localhost:5173/fake-signed/template-${tplId}-${mode}`,
+        file_name: state.templates.find((t: any) => Number(t.id) === tplId)?.file_name || 'file.pdf',
+        mode,
+        expiresIn: 3600,
+      });
+    }
+    return json(404, { success: false, error: `mock not found: ${method} ${p}` });
+  });
+
+  return state;
+}
+
 /** v20.30.0：Phase C2「测试4」分支模板 fixture（默认分支故意放在数组首位，用于验证渲染排序） */
 const TEST4_FLOW_DETAIL = {
   id: 70,
@@ -3591,8 +3758,8 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     await expect(page.getByTestId('nav-group-system')).toContainText('审批流设计');
     await page.getByTestId('nav-group-toggle-system').click();
 
-    // v21.0.0 版本号
-    await expect(page.getByText('System v21.0.0')).toBeVisible();
+    // v21.0.1 版本号
+    await expect(page.getByText('System v21.0.1')).toBeVisible();
 
     // 首张卡片：标题纯黑、数字品牌蓝
     const firstCard = page.locator('.saas-card').first();
@@ -6679,5 +6846,356 @@ test.describe('森宇集团项目指挥大屏 — 冒烟测试', () => {
     expect(capturedCreateBody.meetingTitle).toContain('- 现场连线');
 
     console.log('✅ 冒烟测试通过：会议邀请人搜索多选 + inviteeUnionIds payload 正确');
+  });
+
+  // ============================================================
+  // v21.0.1 修复回归：AI 悬浮球拖动 / 监理业务 UX 修复
+  // ============================================================
+  test('v21.0.1 全局 AI 悬浮球 → 拖动/点击阈值/刷新保持/resize 限制/手机触屏拖动/大屏不显示', async ({ page, browser }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+    await page.goto('http://localhost:5173/clients', { waitUntil: 'domcontentloaded' });
+    const ball = page.getByTestId('global-ai-ball');
+    await expect(ball).toBeVisible({ timeout: 15000 });
+    await page.evaluate(() => localStorage.removeItem('senyu_ai_ball_position_v1'));
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(ball).toBeVisible({ timeout: 15000 });
+
+    // 1) 鼠标拖动 > 5px：移动球、不打开聊天、保存 localStorage
+    const before = await ball.boundingBox();
+    expect(before).not.toBeNull();
+    const startX = before!.x + before!.width / 2;
+    const startY = before!.y + before!.height / 2;
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.mouse.move(startX - 200, startY - 140, { steps: 6 });
+    await page.mouse.up();
+    // 鼠标移开，等 hover 缩放过渡结束，避免影响位置测量
+    await page.mouse.move(10, 10);
+    await page.waitForTimeout(400);
+    await expect(page.getByPlaceholder('输入你的问题...')).toHaveCount(0);
+    const moved = await ball.boundingBox();
+    expect(moved).not.toBeNull();
+    expect(Math.abs(moved!.x - before!.x)).toBeGreaterThan(100);
+    expect(Math.abs(moved!.y - before!.y)).toBeGreaterThan(80);
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('senyu_ai_ball_position_v1') || 'null'));
+    expect(saved).not.toBeNull();
+    expect(Math.abs(saved.left - moved!.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(saved.top - moved!.y)).toBeLessThanOrEqual(1);
+    // 拖动结束恢复页面文字选择能力
+    const userSelectAfter = await page.evaluate(() => document.body.style.userSelect);
+    expect(userSelectAfter).toBe('');
+
+    // 2) 刷新后保持位置
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(ball).toBeVisible({ timeout: 15000 });
+    await page.waitForTimeout(200);
+    const afterReload = await ball.boundingBox();
+    expect(afterReload).not.toBeNull();
+    expect(Math.abs(afterReload!.x - moved!.x)).toBeLessThanOrEqual(2);
+    expect(Math.abs(afterReload!.y - moved!.y)).toBeLessThanOrEqual(2);
+
+    // 3) 未移动（≤5px）的点击仍打开 AI 助手
+    const p = await ball.boundingBox();
+    const cx = p!.x + p!.width / 2;
+    const cy = p!.y + p!.height / 2;
+    await page.mouse.move(cx, cy);
+    await page.mouse.down();
+    await page.mouse.move(cx + 2, cy + 2);
+    await page.mouse.up();
+    await expect(page.getByPlaceholder('输入你的问题...')).toBeVisible({ timeout: 5000 });
+    await page.locator('div.fixed.inset-0[class*="bg-slate-900"]').click({ position: { x: 10, y: 10 } });
+    await expect(page.getByPlaceholder('输入你的问题...')).toHaveCount(0);
+
+    // 4) resize 后限制在可视区域内
+    await page.setViewportSize({ width: 500, height: 400 });
+    await page.waitForTimeout(300);
+    const clamped = await ball.boundingBox();
+    expect(clamped).not.toBeNull();
+    expect(clamped!.x).toBeGreaterThanOrEqual(0);
+    expect(clamped!.y).toBeGreaterThanOrEqual(0);
+    expect(clamped!.x + clamped!.width).toBeLessThanOrEqual(500.5);
+    expect(clamped!.y + clamped!.height).toBeLessThanOrEqual(400.5);
+    const savedClamped = await page.evaluate(() => JSON.parse(localStorage.getItem('senyu_ai_ball_position_v1') || 'null'));
+    expect(savedClamped.left).toBeGreaterThanOrEqual(0);
+    expect(savedClamped.top).toBeGreaterThanOrEqual(0);
+
+    // 5) 手机 390 触屏拖动（pointerType=touch）：不触发聊天、不滚动页面
+    const mobileCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    await mobileCtx.addCookies([{ name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' }]);
+    const mpage = await mobileCtx.newPage();
+    await mpage.goto('http://localhost:5173/clients', { waitUntil: 'domcontentloaded' });
+    const mball = mpage.getByTestId('global-ai-ball');
+    await expect(mball).toBeVisible({ timeout: 15000 });
+    const mb = await mball.boundingBox();
+    expect(mb).not.toBeNull();
+    const mcx = mb!.x + mb!.width / 2;
+    const mcy = mb!.y + mb!.height / 2;
+    await mball.dispatchEvent('pointerdown', {
+      bubbles: true, cancelable: true, pointerId: 7, pointerType: 'touch', isPrimary: true, button: 0,
+      clientX: mcx, clientY: mcy,
+    });
+    await mpage.evaluate(({ x, y }) => {
+      window.dispatchEvent(new PointerEvent('pointermove', {
+        bubbles: true, cancelable: true, pointerId: 7, pointerType: 'touch', isPrimary: true, clientX: x, clientY: y,
+      }));
+    }, { x: mcx - 150, y: mcy - 220 });
+    await mpage.evaluate(({ x, y }) => {
+      window.dispatchEvent(new PointerEvent('pointerup', {
+        bubbles: true, cancelable: true, pointerId: 7, pointerType: 'touch', isPrimary: true, clientX: x, clientY: y,
+      }));
+    }, { x: mcx - 150, y: mcy - 220 });
+    await mpage.waitForTimeout(150);
+    const mAfter = await mball.boundingBox();
+    expect(mAfter).not.toBeNull();
+    expect(Math.abs(mAfter!.x - mb!.x)).toBeGreaterThan(80);
+    expect(Math.abs(mAfter!.y - mb!.y)).toBeGreaterThan(120);
+    await expect(mpage.getByPlaceholder('输入你的问题...')).toHaveCount(0);
+    expect(await mpage.evaluate(() => window.scrollY)).toBe(0);
+    const mSaved = await mpage.evaluate(() => JSON.parse(localStorage.getItem('senyu_ai_ball_position_v1') || 'null'));
+    expect(mSaved).not.toBeNull();
+    await mpage.screenshot({ path: 'test-results/v21.0.1-ai-ball-mobile-dragged.png' });
+    await mobileCtx.close();
+
+    // 6) 大屏页面仍不显示悬浮球
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('http://localhost:5173/', { waitUntil: 'domcontentloaded' });
+    await page.getByRole('heading', { name: /森宇集团·项目作战管控指挥大屏/ }).waitFor({ state: 'visible', timeout: 20000 });
+    await expect(page.getByTestId('global-ai-ball')).toHaveCount(0);
+
+    console.log('✅ 冒烟测试通过：v21.0.1 AI 悬浮球拖动/阈值/持久化/resize/触屏/大屏隐藏');
+  });
+
+  test('v21.0.1 监理业务 → 团队成员多角色交互、统计与移除角色记录', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+    const state = await mockSupervisionV2101(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await page.getByTestId('nav-item-supervision').click();
+    await page.getByTestId('supervision-enter-901').click();
+    await page.getByTestId('supervision-tab-team').click();
+
+    await expect(page.getByTestId('team-member-count')).toContainText('2 人 / 3 个角色记录', { timeout: 10000 });
+    await expect(page.getByTestId('team-add-user-11')).toBeVisible({ timeout: 10000 });
+
+    // 搜索结果展示项目内已有角色
+    await expect(page.getByTestId('team-user-existing-roles-11')).toContainText('安全监理');
+    await expect(page.getByTestId('team-user-existing-roles-11')).toContainText('现场监理/监理员');
+    await expect(page.getByTestId('team-user-existing-roles-12')).toContainText('资料员');
+
+    // 默认选中「现场监理/监理员」：用户 11 已有该角色 → 禁用「已有此角色」；12 有其他角色 → 「追加角色」；13 无角色 → 「添加」
+    const add11 = page.getByTestId('team-add-user-11');
+    const add12 = page.getByTestId('team-add-user-12');
+    const add13 = page.getByTestId('team-add-user-13');
+    await expect(add11).toHaveText('已有此角色');
+    await expect(add11).toBeDisabled();
+    await expect(add12).toHaveText('追加角色');
+    await expect(add12).toBeEnabled();
+    await expect(add13).toHaveText('添加');
+
+    // 切换角色下拉框后按钮状态/文案实时更新
+    await page.getByTestId('team-add-role').selectOption('document_controller');
+    await expect(add12).toHaveText('已有此角色');
+    await expect(add12).toBeDisabled();
+    await expect(add11).toHaveText('追加角色');
+    await expect(add11).toBeEnabled();
+
+    await page.getByTestId('team-add-role').selectOption('safety_supervisor');
+    await expect(add11).toHaveText('已有此角色');
+    await expect(add12).toHaveText('追加角色');
+    await expect(add13).toHaveText('添加');
+
+    // 追加角色：点击后成员记录 +1，统计变为 2 人 / 4 个角色记录
+    await add12.click();
+    await expect(page.getByTestId('team-member-count')).toContainText('2 人 / 4 个角色记录', { timeout: 10000 });
+    await expect(page.getByTestId('team-user-existing-roles-12')).toContainText('安全监理');
+
+    // 移除按钮有可读文字与 aria-label，确认框说明移除的是角色记录
+    const remove303 = page.getByTestId('team-remove-303');
+    await expect(remove303).toContainText('移除该角色记录');
+    await expect(remove303).toHaveAttribute('aria-label', /移除该角色记录.*测试员工乙.*资料员/);
+    page.once('dialog', async (dialog) => {
+      expect(dialog.message()).toContain('确认移除该角色记录');
+      expect(dialog.message()).toContain('不影响该用户在本项目的其他角色');
+      await dialog.accept();
+    });
+    await remove303.click();
+    // 剩余：员工甲 2 条角色 + 员工乙 安全监理 1 条 → 2 人 / 3 个角色记录
+    await expect(page.getByTestId('team-member-count')).toContainText('2 人 / 3 个角色记录', { timeout: 10000 });
+    await expect(page.getByTestId('team-member-303')).toHaveCount(0);
+    await expect(page.getByTestId('team-member-301')).toBeVisible();
+    await expect(page.getByTestId('team-member-302')).toBeVisible();
+
+    await page.screenshot({ path: 'test-results/v21.0.1-team-desktop-1440.png', fullPage: true });
+    console.log('✅ 冒烟测试通过：v21.0.1 团队成员多角色 UX / 统计 / 移除角色记录');
+  });
+
+  test('v21.0.1 监理业务 → 资料上传提示/同名 409 不丢内容/预览下载分支/编辑 409', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+    const state = await mockSupervisionV2101(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await page.getByTestId('nav-item-supervision').click();
+    await page.getByTestId('supervision-enter-901').click();
+    await page.getByTestId('supervision-tab-docs').click();
+    await expect(page.getByTestId('doc-row-501')).toBeVisible({ timeout: 10000 });
+
+    // 上传入口文案与弹窗提示
+    await expect(page.getByTestId('docs-upload-button')).toContainText('上传新资料');
+    await page.getByTestId('docs-upload-button').click();
+    const hint = page.getByTestId('doc-upload-new-hint');
+    await expect(hint).toContainText('给已有资料补新版本：请打开该资料详情 → 点击『新增版本』；此处上传会新建一条资料。');
+
+    // 提交同名同编号 → 409 错误在弹窗内明确提示，且不清空已填内容
+    await page.getByTestId('upload-title').fill('验收PDF资料');
+    await page.getByTestId('upload-doc-number').fill('YS-001');
+    await page.getByTestId('upload-file').setInputFiles({
+      name: '验收测试上传.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4 test'),
+    });
+    await page.getByTestId('upload-submit').click();
+    const uploadErr = page.getByTestId('doc-upload-error');
+    await expect(uploadErr).toBeVisible({ timeout: 10000 });
+    await expect(uploadErr).toContainText('该分类下已有同名同编号资料');
+    await expect(uploadErr).toContainText('新增版本');
+    await expect(uploadErr).toContainText('修改标题或填写不同资料编号');
+    await expect(page.getByTestId('upload-title')).toHaveValue('验收PDF资料');
+    await expect(page.getByTestId('upload-doc-number')).toHaveValue('YS-001');
+    await page.getByTestId('supervision-modal').locator('button').first().click();
+
+    // PDF 可预览；Word 不支持在线预览 → 明确提示 + 下载查看
+    await expect(page.getByTestId('doc-preview-501')).toContainText('预览');
+    await expect(page.getByTestId('doc-preview-502')).toHaveCount(0);
+    await expect(page.getByTestId('doc-preview-unsupported-502')).toContainText('该格式不支持在线预览，请下载后查看');
+    await expect(page.getByTestId('doc-download-502')).toContainText('下载查看');
+
+    // PDF 预览：请求 mode=preview 并在新标签打开
+    const [popup] = await Promise.all([
+      page.context().waitForEvent('page'),
+      page.getByTestId('doc-preview-501').click(),
+    ]);
+    await popup.waitForLoadState('domcontentloaded').catch(() => {});
+    expect(popup.url()).toContain('/fake-signed/doc-501-v601-preview');
+    await popup.close();
+    expect(state.signedCalls).toContain('doc:501:601:preview');
+
+    // Word 下载查看：请求 mode=download
+    const [popup2] = await Promise.all([
+      page.context().waitForEvent('page'),
+      page.getByTestId('doc-download-502').click(),
+    ]);
+    await popup2.waitForLoadState('domcontentloaded').catch(() => {});
+    await popup2.close();
+    expect(state.signedCalls).toContain('doc:502:602:download');
+
+    // 详情内编辑改回同名同编号 → 409 展示且保留用户输入
+    await page.getByTestId('doc-view-501').click();
+    await expect(page.getByTestId('doc-detail')).toBeVisible({ timeout: 10000 });
+    await page.getByTestId('doc-edit-button').click();
+    await page.getByTestId('edit-title').fill('验收Word资料');
+    await page.getByTestId('edit-submit').click();
+    const editErr = page.getByTestId('doc-edit-error');
+    await expect(editErr).toBeVisible({ timeout: 10000 });
+    await expect(editErr).toContainText('该分类下已有同名同编号资料');
+    await expect(page.getByTestId('edit-title')).toHaveValue('验收Word资料');
+    await expect(page.getByTestId('doc-edit-form')).toBeVisible();
+
+    await page.screenshot({ path: 'test-results/v21.0.1-docs-desktop-1440.png', fullPage: true });
+    console.log('✅ 冒烟测试通过：v21.0.1 资料上传提示/同名 409/预览下载分支/编辑 409');
+  });
+
+  test('v21.0.1 监理业务 → 模板库预览与下载分支', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+    const state = await mockSupervisionV2101(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=工作台首页', { timeout: 15000 });
+    await page.getByTestId('nav-item-supervision').click();
+    await page.getByTestId('supervision-templates-button').click();
+    await expect(page.getByTestId('template-row-701')).toBeVisible({ timeout: 10000 });
+
+    await expect(page.getByTestId('template-preview-701')).toContainText('预览');
+    await expect(page.getByTestId('template-preview-702')).toHaveCount(0);
+    await expect(page.getByTestId('template-preview-unsupported-702')).toContainText('该格式不支持在线预览，请下载后查看');
+    await expect(page.getByTestId('template-download-702')).toContainText('下载查看');
+
+    const [popup] = await Promise.all([
+      page.context().waitForEvent('page'),
+      page.getByTestId('template-preview-701').click(),
+    ]);
+    await popup.waitForLoadState('domcontentloaded').catch(() => {});
+    expect(popup.url()).toContain('/fake-signed/template-701-preview');
+    await popup.close();
+    expect(state.signedCalls).toContain('tpl:701:preview');
+
+    const [popup2] = await Promise.all([
+      page.context().waitForEvent('page'),
+      page.getByTestId('template-download-702').click(),
+    ]);
+    await popup2.waitForLoadState('domcontentloaded').catch(() => {});
+    await popup2.close();
+    expect(state.signedCalls).toContain('tpl:702:download');
+
+    await page.screenshot({ path: 'test-results/v21.0.1-templates-desktop-1440.png', fullPage: true });
+    console.log('✅ 冒烟测试通过：v21.0.1 模板库预览/下载分支');
+  });
+
+  test('v21.0.1 监理业务 → 手机 390 无横向滚动 + 底部安全留白（AI 球不挡最后一行）', async ({ page }) => {
+    await page.context().addCookies([
+      { name: COOKIE_NAME, value: COOKIE_VALUE, domain: 'localhost', path: '/' },
+    ]);
+    await mockSupervisionV2101(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('http://localhost:5173/project-manager', { waitUntil: 'domcontentloaded' });
+    const openMenuBtn = page.getByRole('button', { name: '打开菜单' });
+    await expect(openMenuBtn).toBeVisible({ timeout: 15000 });
+    await openMenuBtn.click();
+    // 移动端抽屉导航按钮未带 data-testid，按可见文案点击
+    await page.locator('aside').getByRole('button', { name: '监理业务' }).click();
+    await expect(page.getByTestId('supervision-project-list')).toBeVisible({ timeout: 10000 });
+    const noHScroll = async (label: string) => {
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      expect(overflow, `${label} 横向滚动`).toBeLessThanOrEqual(1);
+    };
+    await noHScroll('监理列表 390');
+    await page.getByTestId('supervision-enter-901').click();
+    await expect(page.getByTestId('supervision-workspace')).toBeVisible({ timeout: 10000 });
+    await noHScroll('项目概览 390');
+    await page.getByTestId('supervision-tab-team').click();
+    await expect(page.getByTestId('team-member-count')).toBeVisible({ timeout: 10000 });
+    await page.waitForTimeout(500);
+    await noHScroll('项目团队 390');
+    await page.screenshot({ path: 'test-results/v21.0.1-team-mobile-390.png', fullPage: true });
+    await page.getByTestId('supervision-tab-docs').click();
+    await expect(page.getByTestId('doc-row-502')).toBeVisible({ timeout: 10000 });
+    await noHScroll('项目资料 390');
+    await page.screenshot({ path: 'test-results/v21.0.1-docs-mobile-390.png', fullPage: true });
+
+    // 滚到页面底部：最后一行操作按钮应在 AI 球默认位置上方
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await page.waitForTimeout(300);
+    const lastBtn = await page.getByTestId('doc-download-502').boundingBox();
+    const ball = await page.getByTestId('global-ai-ball').boundingBox();
+    expect(lastBtn).not.toBeNull();
+    expect(ball).not.toBeNull();
+    expect(lastBtn!.y + lastBtn!.height).toBeLessThanOrEqual(ball!.y + 1);
+
+    await page.getByTestId('workspace-back-button').click();
+    await page.getByTestId('supervision-templates-button').click();
+    await expect(page.getByTestId('template-row-701')).toBeVisible({ timeout: 10000 });
+    await noHScroll('模板库 390');
+    await page.screenshot({ path: 'test-results/v21.0.1-templates-mobile-390.png', fullPage: true });
+
+    console.log('✅ 冒烟测试通过：v21.0.1 手机 390 无横向滚动 + 底部安全留白');
   });
 });

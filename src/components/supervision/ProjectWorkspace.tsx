@@ -108,7 +108,9 @@ export default function ProjectWorkspace({ projectId, onBack }: Props) {
             <div className="text-xs text-slate-500 mt-1 flex flex-wrap gap-x-3 gap-y-0.5">
               <span>合同编号：{project.contractNumber || '-'}</span>
               <span>项目负责人：{project.projectLeader || '-'}</span>
-              <span>团队成员：{project.memberCount || 0} 条角色记录</span>
+              <span>
+                团队成员：{project.memberUserCount ?? 0} 人 / {project.memberCount || 0} 个角色记录
+              </span>
             </div>
             {(project.myRoles?.length > 0) && (
               <div className="flex items-center gap-1.5 flex-wrap mt-2">

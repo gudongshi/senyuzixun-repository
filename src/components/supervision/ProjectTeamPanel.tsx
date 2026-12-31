@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Search, Plus, Trash2, RefreshCw, Users, Shield } from 'lucide-react';
 import { toast } from 'sonner';
 import { apiRequest, isMigrationRequiredError, jsonRequest } from './supervisionApi';
 import {
   FALLBACK_ROLES,
   getRoleBadgeClass,
+  getRoleName,
   formatDateTime,
   type SupervisionRoleDef,
 } from './supervisionConfig';
@@ -48,6 +49,25 @@ export default function ProjectTeamPanel({ projectId, projectLeader, permissions
   const [addRole, setAddRole] = useState('site_supervisor');
   const [busyId, setBusyId] = useState<number | null>(null);
   const [addingUserId, setAddingUserId] = useState<number | null>(null);
+
+  // v21.0.1：按用户聚合本项目已有角色（同一用户可拥有多个角色记录）
+  const rolesByUserId = useMemo(() => {
+    const map = new Map<number, { code: string; name: string }[]>();
+    for (const m of members) {
+      const uid = Number(m.sys_user_id);
+      if (!map.has(uid)) map.set(uid, []);
+      const list = map.get(uid)!;
+      if (!list.some((r) => r.code === m.role_code)) {
+        list.push({ code: m.role_code, name: m.role_name || getRoleName(roleList, m.role_code) });
+      }
+    }
+    return map;
+  }, [members, roleList]);
+
+  const uniqueMemberUserCount = useMemo(
+    () => new Set(members.map((m) => Number(m.sys_user_id))).size,
+    [members],
+  );
 
   const loadMembers = useCallback(async () => {
     setLoading(true);
@@ -102,13 +122,15 @@ export default function ProjectTeamPanel({ projectId, projectLeader, permissions
   }, [keyword, canManageTeam, migrationRequired, projectId, loading]);
 
   const handleAdd = async (userId: number) => {
+    const existingRoles = rolesByUserId.get(Number(userId)) || [];
+    if (existingRoles.some((r) => r.code === addRole)) return;
     setAddingUserId(userId);
     try {
       await apiRequest(
         `/api/supervision/projects/${projectId}/members`,
         jsonRequest('POST', { sys_user_id: userId, role_code: addRole }),
       );
-      toast.success('成员已添加');
+      toast.success(existingRoles.length > 0 ? '已追加角色' : '成员已添加');
       await loadMembers();
     } catch (err: any) {
       toast.error(err.message || '添加成员失败');
@@ -136,17 +158,23 @@ export default function ProjectTeamPanel({ projectId, projectLeader, permissions
 
   const handleRemove = async (member: MemberRow) => {
     const name = member.user?.name || `用户#${member.sys_user_id}`;
-    if (!window.confirm(`确认将「${name}（${member.role_name}）」移出项目团队？`)) return;
+    if (
+      !window.confirm(
+        `确认移除该角色记录？将移除「${name}（${member.role_name}）」这一条角色记录，不影响该用户在本项目的其他角色。`,
+      )
+    ) {
+      return;
+    }
     setBusyId(member.id);
     try {
       await apiRequest(
         `/api/supervision/projects/${projectId}/members/${member.id}`,
         { method: 'DELETE' },
       );
-      toast.success('成员已移除');
+      toast.success('角色记录已移除');
       await loadMembers();
     } catch (err: any) {
-      toast.error(err.message || '移除成员失败');
+      toast.error(err.message || '移除角色记录失败');
     } finally {
       setBusyId(null);
     }
@@ -226,31 +254,63 @@ export default function ProjectTeamPanel({ projectId, projectLeader, permissions
               </select>
             </div>
           </div>
+          <div className="mt-2 text-[11px] text-slate-400 leading-relaxed">
+            同一成员可拥有多个角色，每个角色独立一条记录；选择已有角色会禁用添加，选择新角色将「追加角色」。
+          </div>
           <div className="mt-3 max-h-60 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-100">
             {searching && <div className="p-3 text-xs text-slate-400">搜索中…</div>}
             {!searching && searchResults.length === 0 && (
               <div className="p-3 text-xs text-slate-400">未找到用户，请输入姓名或部门关键字</div>
             )}
-            {!searching && searchResults.map((u) => (
-              <div key={u.id} className="p-2.5 flex items-center gap-2 flex-wrap">
-                <div className="min-w-0 flex-1">
-                  <div className="text-sm text-slate-800 truncate">{u.name || `用户#${u.id}`}</div>
-                  <div className="text-[11px] text-slate-400 truncate">
-                    {[u.department, u.position].filter(Boolean).join(' · ') || '—'}
-                    {u.status === 'inactive' ? ' · 已停用' : ''}
+            {!searching && searchResults.map((u) => {
+              const existingRoles = rolesByUserId.get(Number(u.id)) || [];
+              const hasSelectedRole = existingRoles.some((r) => r.code === addRole);
+              const isInactive = u.status === 'inactive';
+              const isAdding = addingUserId === u.id;
+              const buttonLabel = isAdding
+                ? '添加中…'
+                : hasSelectedRole
+                  ? '已有此角色'
+                  : existingRoles.length > 0
+                    ? '追加角色'
+                    : '添加';
+              return (
+                <div key={u.id} className="p-2.5 flex items-center gap-2 flex-wrap">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm text-slate-800 truncate">{u.name || `用户#${u.id}`}</div>
+                    <div className="text-[11px] text-slate-400 truncate">
+                      {[u.department, u.position].filter(Boolean).join(' · ') || '—'}
+                      {isInactive ? ' · 已停用' : ''}
+                    </div>
+                    {existingRoles.length > 0 && (
+                      <div
+                        data-testid={`team-user-existing-roles-${u.id}`}
+                        className="mt-1 flex items-center gap-1 flex-wrap"
+                      >
+                        <span className="text-[10px] text-slate-400">本项目已有角色：</span>
+                        {existingRoles.map((r) => (
+                          <span
+                            key={r.code}
+                            className={`text-[10px] px-1.5 py-0.5 rounded-full border ${getRoleBadgeClass(r.code)}`}
+                          >
+                            {r.name}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
+                  <button
+                    type="button"
+                    data-testid={`team-add-user-${u.id}`}
+                    disabled={isAdding || isInactive || hasSelectedRole}
+                    onClick={() => void handleAdd(u.id)}
+                    className="shrink-0 px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    {buttonLabel}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  data-testid={`team-add-user-${u.id}`}
-                  disabled={addingUserId === u.id || u.status === 'inactive'}
-                  onClick={() => void handleAdd(u.id)}
-                  className="shrink-0 px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-50"
-                >
-                  {addingUserId === u.id ? '添加中…' : '添加'}
-                </button>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -267,7 +327,9 @@ export default function ProjectTeamPanel({ projectId, projectLeader, permissions
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-800">
             <Users size={16} className="text-blue-600" />
             团队成员
-            <span className="text-xs font-normal text-slate-400">{members.length} 条角色记录</span>
+            <span data-testid="team-member-count" className="text-xs font-normal text-slate-400">
+              {uniqueMemberUserCount} 人 / {members.length} 个角色记录
+            </span>
           </div>
           <button
             type="button"
@@ -330,10 +392,11 @@ export default function ProjectTeamPanel({ projectId, projectLeader, permissions
                         data-testid={`team-remove-${m.id}`}
                         disabled={busyId === m.id}
                         onClick={() => void handleRemove(m)}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 disabled:opacity-50"
-                        title="移除成员"
+                        aria-label={`移除该角色记录：${m.user?.name || `用户#${m.sys_user_id}`}（${m.role_name}）`}
+                        title="移除该角色记录"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 text-xs text-red-600 hover:bg-red-50 disabled:opacity-50 whitespace-nowrap"
                       >
-                        <Trash2 size={15} />
+                        <Trash2 size={13} /> 移除该角色记录
                       </button>
                     </>
                   )}
